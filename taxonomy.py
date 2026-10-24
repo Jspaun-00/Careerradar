@@ -56,7 +56,7 @@ DEFAULT_CONFIG = {
         "does not hold an undergraduate technical/engineering degree (e.g. BS in Engineering, Computer Science, or STEM)."
     ),
     "apps_script_webhook_url": os.getenv("APPS_SCRIPT_WEBHOOK_URL", "https://script.google.com/macros/s/YOUR_APPS_SCRIPT_WEBHOOK_URL/exec"),
-    "gemini_gem_url": os.getenv("GEMINI_GEM_URL", "https://gemini.google.com/app"),
+    "gemini_gem_url": os.getenv("GEMINI_GEM_URL", "https://gemini.google.com/gem/ed42d7de8afc"),
     "profiles": [
         {
             "id": "seattle_wa",

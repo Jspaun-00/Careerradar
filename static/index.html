@@ -904,7 +904,7 @@
 
       const conciseTitle = shortenJobTitle(job.company, job.title);
 
-      const geminiUrl = (appState.config && appState.config.gemini_gem_url) || "";
+      const geminiUrl = (state.config && state.config.gemini_gem_url) || "";
 
       window.postMessage({
         type: "CAREER_RADAR_CATER_RESUME",
@@ -996,7 +996,7 @@
 
           const dlLink = document.createElement("a");
           dlLink.href = blobUrl;
-          const candidateName = (appState.config && appState.config.candidate_name) || "Candidate";
+          const candidateName = (state.config && state.config.candidate_name) || "Candidate";
           dlLink.download = data.filename || `Resume_${candidateName}_${resolvedTitle}.pdf`;
           document.body.appendChild(dlLink);
           dlLink.click();

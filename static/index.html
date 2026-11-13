@@ -996,8 +996,7 @@
 
           const dlLink = document.createElement("a");
           dlLink.href = blobUrl;
-          const candidateName = (state.config && state.config.candidate_name) || "Candidate";
-          dlLink.download = data.filename || `Resume_${candidateName}_${resolvedTitle}.pdf`;
+          dlLink.download = data.filename || `Resume_Candidate Name_${resolvedTitle}.pdf`;
           document.body.appendChild(dlLink);
           dlLink.click();
           document.body.removeChild(dlLink);

@@ -180,7 +180,7 @@ async def api_compile_resume_pdf(payload: dict = Body(...)):
     markdown_text = payload.get("markdown", "").strip()
     override_webhook_url = payload.get("webhook_url", "").strip()
 
-    DEFAULT_APPS_SCRIPT_WEBHOOK = os.getenv("APPS_SCRIPT_WEBHOOK_URL", "https://script.google.com/macros/s/YOUR_APPS_SCRIPT_WEBHOOK_URL/exec")
+    DEFAULT_APPS_SCRIPT_WEBHOOK = "***REMOVED_APPS_SCRIPT_WEBHOOK_URL***"
     cfg = get_config()
     saved_url = cfg.get("apps_script_webhook_url", "").strip()
     if not saved_url or "example.com" in saved_url or "YOUR_APPS_SCRIPT" in saved_url:
@@ -210,8 +210,7 @@ async def api_compile_resume_pdf(payload: dict = Body(...)):
     if not clean_title:
         clean_title = "Program Manager"
 
-    candidate_name = cfg.get("candidate_name") or os.getenv("CANDIDATE_NAME", "Candidate")
-    out_filename = f"Resume_{candidate_name}_{clean_title}.pdf"
+    out_filename = f"Resume_Candidate Name_{clean_title}.pdf"
 
     try:
         async with httpx.AsyncClient(follow_redirects=True, timeout=90.0) as client:

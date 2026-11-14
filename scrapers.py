@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from jobspy import scrape_jobs
 from jobspy.indeed import Indeed
 from taxonomy import ATS_TARGETS
-from evaluator import strict_location_match, enrich_job
+from evaluator import strict_location_match, enrich_job, SALARY_REGEX, _parse_dollar
 
 # Patch JobSpy's Indeed processor to preserve the exact millisecond timestamp from dateOnIndeed
 _orig_indeed_process = Indeed._process_job
@@ -25,7 +25,29 @@ HEADERS = {
     "Accept": "application/json, text/plain, */*"
 }
 
-def clean_and_prune_description(raw: str) -> str:
+def extract_raw_salary_bounds(raw_text: str):
+    if not raw_text:
+        return None, None
+    cleaned = re.sub(r'<[^>]+>', ' ', str(raw_text))
+    m = SALARY_REGEX.search(cleaned)
+    if m:
+        try:
+            min_raw, max_raw = m.group(1), m.group(2)
+            s_min = _parse_dollar(min_raw)
+            s_max = _parse_dollar(max_raw) if max_raw else s_min
+            if s_min and s_max and s_min > s_max:
+                s_min, s_max = s_max, s_min
+            if s_min and s_min < 300:
+                s_min *= 1000
+            if s_max and s_max < 300:
+                s_max *= 1000
+            if s_min and s_min >= 40000:
+                return s_min, s_max
+        except Exception:
+            pass
+    return None, None
+
+def clean_and_prune_description(raw: str, pre_min=None, pre_max=None) -> str:
     """Transforms raw HTML / escaped text into clean, structured plain text
     and strictly prunes all boilerplate, salary, benefits, and EEOC disclaimers
     occurring after requirements/preferred qualifications."""
@@ -79,6 +101,9 @@ def clean_and_prune_description(raw: str) -> str:
     if earliest_idx < len(text):
         text = text[:earliest_idx].strip()
 
+    if pre_min and pre_max:
+        text += f"\n\nBase Salary Range: ${pre_min:,.0f} - ${pre_max:,.0f}"
+
     return text
 
 def matches_role_keywords(title: str, config: dict) -> bool:
@@ -104,6 +129,8 @@ async def scrape_amazon_direct(client: httpx.AsyncClient, profile: dict, config:
                     loc = j.get("normalized_location") or j.get("location", "")
                     if matches_role_keywords(title, config) and strict_location_match(loc, profile, config.get("include_remote_us", False)):
                         raw_date = j.get("updated_time") or j.get("posted_date")
+                        full_desc = f"{j.get('description', '')}\n\nBASIC QUALIFICATIONS:\n{j.get('basic_qualifications', '')}\n\nPREFERRED QUALIFICATIONS:\n{j.get('preferred_qualifications', '')}".strip()
+                        s_min, s_max = extract_raw_salary_bounds(full_desc)
                         jobs.append({
                             "profile_id": profile["id"],
                             "profile_name": profile["name"],
@@ -112,7 +139,9 @@ async def scrape_amazon_direct(client: httpx.AsyncClient, profile: dict, config:
                             "location": loc,
                             "url": f"https://www.amazon.jobs{j.get('job_path', '')}",
                             "ats": "Amazon Direct",
-                            "description": clean_and_prune_description(f"{j.get('description', '')}\n\nBASIC QUALIFICATIONS:\n{j.get('basic_qualifications', '')}\n\nPREFERRED QUALIFICATIONS:\n{j.get('preferred_qualifications', '')}".strip()),
+                            "description": clean_and_prune_description(full_desc, pre_min=s_min, pre_max=s_max),
+                            "salary_min": s_min,
+                            "salary_max": s_max,
                             "posted_raw": raw_date
                         })
         except Exception:
@@ -145,6 +174,8 @@ async def scrape_eightfold_direct(client: httpx.AsyncClient, ef_site: dict, prof
                         pos_id = pos.get("id", "")
                         canonical_url = pos.get("canonicalPositionUrl") or f"https://{ef_site['host']}/careers/job/{pos_id}?domain={ef_site['domain']}"
                         raw_date = pos.get("t_create") or pos.get("creationDate") or pos.get("postedDate")
+                        raw_desc = pos.get("job_description", "")
+                        s_min, s_max = extract_raw_salary_bounds(raw_desc)
                         jobs.append({
                             "profile_id": profile["id"],
                             "profile_name": profile["name"],
@@ -153,7 +184,9 @@ async def scrape_eightfold_direct(client: httpx.AsyncClient, ef_site: dict, prof
                             "location": loc_str,
                             "url": canonical_url,
                             "ats": f"{ef_site['name']} Direct (Eightfold)",
-                            "description": clean_and_prune_description(pos.get("job_description", "")),
+                            "description": clean_and_prune_description(raw_desc, pre_min=s_min, pre_max=s_max),
+                            "salary_min": s_min,
+                            "salary_max": s_max,
                             "posted_raw": raw_date
                         })
         except Exception:
@@ -193,19 +226,52 @@ async def scrape_workday(client: httpx.AsyncClient, wd: dict, profiles: list, co
                     loc = j.get("locationsText", "")
                     if not matches_role_keywords(title, config):
                         continue
-                    for p in profiles:
-                        if strict_location_match(loc, p, config.get("include_remote_us", False)):
-                            jobs.append({
-                                "profile_id": p["id"],
-                                "profile_name": p["name"],
-                                "company": wd["name"],
-                                "title": title,
-                                "location": loc,
-                                "url": f"https://{wd['host']}/en-US/{wd['site']}{j.get('externalPath', '')}",
-                                "ats": "Workday Direct",
-                                "description": clean_and_prune_description(" ".join(j.get("bulletFields", []) or [])),
-                                "posted_raw": j.get("postedOn") or "Posted Today"
-                            })
+                    matching_profiles = [
+                        p for p in profiles
+                        if strict_location_match(loc, p, config.get("include_remote_us", False))
+                    ]
+                    if not matching_profiles:
+                        continue
+
+                    ext_path = j.get("externalPath", "")
+                    canonical_url = f"https://{wd['host']}/en-US/{wd['site']}{ext_path}"
+                    jd_text = " ".join(j.get("bulletFields", []) or [])
+                    s_min, s_max = None, None
+
+                    if ext_path:
+                        try:
+                            detail_url = f"https://{wd['host']}/wday/cxs/{wd['tenant']}/{wd['site']}{ext_path}"
+                            detail_resp = await client.get(detail_url, headers=wd_headers, timeout=10)
+                            if detail_resp.status_code == 200:
+                                p_info = detail_resp.json().get("jobPostingInfo", {})
+                                raw_desc = p_info.get("jobDescription", "")
+                                if raw_desc:
+                                    jd_text = raw_desc
+                                    s_min, s_max = extract_raw_salary_bounds(raw_desc)
+                        except Exception:
+                            pass
+
+                    if not s_min or not s_max:
+                        fb_min, fb_max = extract_raw_salary_bounds(jd_text)
+                        s_min = s_min or fb_min
+                        s_max = s_max or fb_max
+
+                    pruned_desc = clean_and_prune_description(jd_text, pre_min=s_min, pre_max=s_max)
+
+                    for p in matching_profiles:
+                        jobs.append({
+                            "profile_id": p["id"],
+                            "profile_name": p["name"],
+                            "company": wd["name"],
+                            "title": title,
+                            "location": loc,
+                            "url": canonical_url,
+                            "ats": "Workday Direct",
+                            "description": pruned_desc,
+                            "salary_min": s_min,
+                            "salary_max": s_max,
+                            "posted_raw": j.get("postedOn") or "Posted Today"
+                        })
         except Exception:
             pass
     return jobs
@@ -225,6 +291,8 @@ async def scrape_greenhouse(client: httpx.AsyncClient, slug: str, profiles: list
             for p in profiles:
                 if strict_location_match(loc, p, config.get("include_remote_us", False)):
                     raw_date = j.get("first_published") or j.get("updated_at")
+                    raw_desc = j.get("content", "")
+                    s_min, s_max = extract_raw_salary_bounds(raw_desc)
                     jobs.append({
                         "profile_id": p["id"],
                         "profile_name": p["name"],
@@ -233,7 +301,9 @@ async def scrape_greenhouse(client: httpx.AsyncClient, slug: str, profiles: list
                         "location": loc,
                         "url": j.get("absolute_url"),
                         "ats": "Greenhouse Direct",
-                        "description": clean_and_prune_description(j.get("content", "")),
+                        "description": clean_and_prune_description(raw_desc, pre_min=s_min, pre_max=s_max),
+                        "salary_min": s_min,
+                        "salary_max": s_max,
                         "posted_raw": raw_date
                     })
         return jobs
@@ -257,6 +327,11 @@ async def scrape_lever(client: httpx.AsyncClient, slug: str, profiles: list, con
                     lever_parts = [j.get("description", "") or j.get("descriptionPlain", "")]
                     for lst in j.get("lists", []):
                         lever_parts.append(f"{lst.get('text', '')}:\n{lst.get('content', '')}")
+                    lever_text = "\n\n".join(lever_parts)
+                    s_min, s_max = extract_raw_salary_bounds(lever_text)
+                    sal_range = j.get("salaryRange") or {}
+                    s_min = sal_range.get("min") or s_min
+                    s_max = sal_range.get("max") or s_max
                     jobs.append({
                         "profile_id": p["id"],
                         "profile_name": p["name"],
@@ -265,9 +340,9 @@ async def scrape_lever(client: httpx.AsyncClient, slug: str, profiles: list, con
                         "location": loc,
                         "url": j.get("hostedUrl"),
                         "ats": "Lever Direct",
-                        "description": clean_and_prune_description("\n\n".join(lever_parts)),
-                        "salary_min": j.get("salaryRange", {}).get("min"),
-                        "salary_max": j.get("salaryRange", {}).get("max"),
+                        "description": clean_and_prune_description(lever_text, pre_min=s_min, pre_max=s_max),
+                        "salary_min": s_min,
+                        "salary_max": s_max,
                         "posted_raw": j.get("createdAt")
                     })
         return jobs
@@ -290,6 +365,12 @@ async def scrape_ashby(client: httpx.AsyncClient, slug: str, profiles: list, con
             combined_loc = f"{loc}, {', '.join(sec_locs)}" if sec_locs else loc
             for p in profiles:
                 if strict_location_match(combined_loc, p, config.get("include_remote_us", False)):
+                    raw_desc = j.get("descriptionPlain", "") or j.get("descriptionHtml", "")
+                    s_min, s_max = extract_raw_salary_bounds(raw_desc)
+                    comp = j.get("compensation", {}) or {}
+                    tier_sum = comp.get("compensationTierSummary") or {}
+                    s_min = tier_sum.get("minAmount") or s_min
+                    s_max = tier_sum.get("maxAmount") or s_max
                     jobs.append({
                         "profile_id": p["id"],
                         "profile_name": p["name"],
@@ -298,14 +379,85 @@ async def scrape_ashby(client: httpx.AsyncClient, slug: str, profiles: list, con
                         "location": loc or p["primary_location"],
                         "url": j.get("jobUrl") or j.get("applyUrl"),
                         "ats": "Ashby Direct",
-                        "description": clean_and_prune_description(j.get("descriptionPlain", "") or j.get("descriptionHtml", "")),
+                        "description": clean_and_prune_description(raw_desc, pre_min=s_min, pre_max=s_max),
+                        "salary_min": s_min,
+                        "salary_max": s_max,
                         "posted_raw": j.get("publishedAt")
                     })
         return jobs
     except Exception:
         return []
 
-# 7. TARGETED ENTERPRISE, LINKEDIN & INDEED SWEEPS (NO Glassdoor; Captures Apple, Meta, Google, MSFT, Boeing, etc.)
+# 7. SMARTRECRUITERS DIRECT CONNECTOR (ServiceNow, Western Digital, Experian, Bosch, SGS, Colliers)
+async def scrape_smartrecruiters(client: httpx.AsyncClient, slug: str, profiles: list, config: dict):
+    url = f"https://api.smartrecruiters.com/v1/companies/{slug}/postings?limit=100"
+    jobs = []
+    try:
+        r = await client.get(url, headers=HEADERS, timeout=15)
+        if r.status_code != 200:
+            return []
+        postings = r.json().get("content", [])
+        for p_item in postings:
+            title = p_item.get("name", "")
+            if not matches_role_keywords(title, config):
+                continue
+            loc_data = p_item.get("location", {}) or {}
+            loc = loc_data.get("fullLocation") or ""
+            if not loc:
+                city = loc_data.get("city", "")
+                region = loc_data.get("region", "")
+                country = loc_data.get("country", "")
+                loc = f"{city}, {region}" if region else (city or country or "United States")
+            post_id = p_item.get("id", "")
+            canonical_url = f"https://jobs.smartrecruiters.com/{slug}/{post_id}"
+
+            matching_profiles = [
+                prof for prof in profiles
+                if strict_location_match(loc, prof, config.get("include_remote_us", False))
+            ]
+            if not matching_profiles:
+                continue
+
+            full_desc = ""
+            s_min, s_max = None, None
+            try:
+                detail_url = f"https://api.smartrecruiters.com/v1/companies/{slug}/postings/{post_id}"
+                detail_res = await client.get(detail_url, headers=HEADERS, timeout=10)
+                if detail_res.status_code == 200:
+                    d_data = detail_res.json()
+                    sections = d_data.get("jobAd", {}).get("sections", {}) or {}
+                    sec_texts = []
+                    for sec_key in ["jobDescription", "qualifications", "additionalInformation"]:
+                        sec_val = sections.get(sec_key, {}).get("text", "")
+                        if sec_val:
+                            sec_texts.append(sec_val)
+                    full_desc = "\n\n".join(sec_texts)
+                    s_min, s_max = extract_raw_salary_bounds(full_desc)
+            except Exception:
+                pass
+
+            pruned_desc = clean_and_prune_description(full_desc, pre_min=s_min, pre_max=s_max)
+            company_name = p_item.get("company", {}).get("name") or slug
+
+            for prof in matching_profiles:
+                jobs.append({
+                    "profile_id": prof["id"],
+                    "profile_name": prof["name"],
+                    "company": company_name,
+                    "title": title,
+                    "location": loc,
+                    "url": canonical_url,
+                    "ats": "SmartRecruiters Direct",
+                    "description": pruned_desc,
+                    "salary_min": s_min,
+                    "salary_max": s_max,
+                    "posted_raw": p_item.get("releasedDate")
+                })
+        return jobs
+    except Exception:
+        return []
+
+# 8. TARGETED ENTERPRISE, STARTUP, LINKEDIN & INDEED SWEEPS (NO Glassdoor; Captures Apple, Meta, Google, Startups, etc.)
 def _run_hub_jobspy_sweep(profile: dict, config: dict):
     lookback = int(config.get("lookback_hours", 24))
     hub_companies = ATS_TARGETS["targeted_company_sweeps"].get(profile["id"], [])
@@ -315,17 +467,20 @@ def _run_hub_jobspy_sweep(profile: dict, config: dict):
         all_queries = [
             '("Program Manager" OR "Operations Program Manager")',
             '("Process Improvement" OR "Operational Excellence" OR "Continuous Improvement")',
-            '("BizOps" OR "Strategy & Operations" OR "Technical Program Manager")'
+            '("BizOps" OR "Strategy & Operations" OR "Chief of Staff")',
+            '("Strategic Initiatives" OR "Business Operations" OR "Revenue Operations" OR "GTM Operations")'
         ]
-        results_per_query = 35
+        results_per_query = 50
     else:
-        anchor_queries = [f'"{c}" Program Manager' for c in hub_companies[:4]]
+        anchor_queries = [f'"{c}" Program Manager' for c in hub_companies[:3]]
         broad_queries = [
             '("Program Manager" OR "Process Improvement" OR "Operational Excellence")',
-            '("Business Operations" OR "Technical Program Manager")'
+            '("Business Operations" OR "Operations Manager" OR "Strategic Programs")',
+            '("BizOps" OR "Strategy & Operations" OR "Chief of Staff" OR "Strategic Initiatives")',
+            '("Revenue Operations" OR "GTM Operations" OR "Transformation Manager")'
         ]
         all_queries = anchor_queries + broad_queries
-        results_per_query = 25
+        results_per_query = 45
     
     collected = []
     seen_keys = set()
@@ -384,6 +539,11 @@ def _run_hub_jobspy_sweep(profile: dict, config: dict):
                     else:
                         ats_label = site_str.capitalize()
 
+                    raw_desc = str(row.get("description", ""))
+                    s_min, s_max = extract_raw_salary_bounds(raw_desc)
+                    sal_min = row.get("min_amount") or s_min
+                    sal_max = row.get("max_amount") or s_max
+
                     collected.append({
                         "profile_id": profile["id"],
                         "profile_name": profile["name"],
@@ -392,9 +552,9 @@ def _run_hub_jobspy_sweep(profile: dict, config: dict):
                         "location": loc,
                         "url": str(row.get("job_url_direct") or row.get("job_url")),
                         "ats": ats_label,
-                        "description": clean_and_prune_description(str(row.get("description", ""))),
-                        "salary_min": row.get("min_amount"),
-                        "salary_max": row.get("max_amount"),
+                        "description": clean_and_prune_description(raw_desc, pre_min=sal_min, pre_max=sal_max),
+                        "salary_min": sal_min,
+                        "salary_max": sal_max,
                         "posted_raw": posted_val
                     })
         except Exception:
@@ -428,13 +588,16 @@ async def run_all_scrapers(config: dict, target_profile_id: str = "ALL"):
             for slug in ATS_TARGETS.get("ashby", []):
                 tasks.append(scrape_ashby(client, slug, active_profiles, config))
                 task_names.append(f"Ashby:{slug}")
+            for slug in ATS_TARGETS.get("smartrecruiters", []):
+                tasks.append(scrape_smartrecruiters(client, slug, active_profiles, config))
+                task_names.append(f"SR:{slug}")
             for wd in ATS_TARGETS.get("workday", []):
                 tasks.append(scrape_workday(client, wd, active_profiles, config))
                 task_names.append(f"WD:{wd['name']}")
 
         for p in active_profiles:
             tasks.append(asyncio.to_thread(_run_hub_jobspy_sweep, p, config))
-            task_names.append(f"FAANG/Enterprise LinkedIn+Indeed ({p['id']})")
+            task_names.append(f"Enterprise & Startup LinkedIn+Indeed ({p['id']})")
 
         settled = await asyncio.gather(*tasks, return_exceptions=True)
 

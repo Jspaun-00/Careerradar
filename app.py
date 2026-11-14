@@ -8,7 +8,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 import config_env
-from database import init_db, get_config, save_config, upsert_jobs, list_jobs, update_job_status, save_meta, get_meta, update_resume_catered
+from database import init_db, get_config, save_config, upsert_jobs, list_jobs, update_job_status, save_meta, get_meta, update_resume_catered, clear_jobs_db
 from scrapers import run_all_scrapers
 
 scheduler = AsyncIOScheduler()
@@ -84,6 +84,10 @@ async def api_run_snapshot(payload: dict = Body(...)):
 def api_set_status(payload: dict = Body(...)):
     update_job_status(payload["dedup_key"], payload["status"])
     return {"ok": True}
+
+@app.post("/api/jobs/clear")
+def api_clear_jobs(keep_saved: bool = True):
+    return clear_jobs_db(keep_saved=keep_saved)
 
 @app.post("/api/config")
 def api_save_config(new_cfg: dict = Body(...)):

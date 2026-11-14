@@ -205,6 +205,7 @@
         <button onclick="togglePanel('visualSettings')">🎛 Keywords & Hubs</button>
         <button onclick="togglePanel('kbDrawer')">🧠 Knowledge Bank</button>
         <button onclick="exportCSV()">⬇ CSV</button>
+        <button onclick="confirmClearJobs()" style="border-color: #ef4444; color: #ef4444;">🗑️ Reset / Clear Jobs</button>
       </div>
     </div>
 
@@ -755,6 +756,29 @@
       });
     }
 
+    function confirmClearJobs() {
+      document.getElementById("clearJobsModal").classList.remove("hidden");
+    }
+
+    function closeClearModal() {
+      document.getElementById("clearJobsModal").classList.add("hidden");
+      document.getElementById("clearModalStatus").textContent = "";
+    }
+
+    async function executeClearJobs(keepSaved) {
+      const statusEl = document.getElementById("clearModalStatus");
+      statusEl.textContent = "⏳ Clearing jobs...";
+      try {
+        const res = await fetch(`/api/jobs/clear?keep_saved=${keepSaved}`, { method: "POST" });
+        const data = await res.json();
+        closeClearModal();
+        await loadState();
+        alert(`✅ Cleared ${data.deleted} jobs. (${data.remaining} remaining in database)`);
+      } catch (err) {
+        statusEl.textContent = `❌ Error: ${err.message}`;
+      }
+    }
+
     // --- AUTOMATED "CATER RESUME" PIPELINE VIA CHROME EXTENSION & GOOGLE DOCS WEBHOOK ---
     const caterTimers = {};
 
@@ -1064,6 +1088,33 @@
       <div id="tailorBody" style="display: flex; flex-direction: column; gap: 10px;">
         <textarea id="tailorPromptText" rows="18" style="width: 100%; font-family: monospace; font-size: 12px; line-height: 1.4; resize: vertical;" readonly></textarea>
         <div class="subtext">💡 <strong>Next Step:</strong> Click "Copy Prompt for Gemini", paste into Google Gemini (gemini.google.com), and review the customized resume bullets and cover letter hooks.</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Clear Jobs Confirmation Modal -->
+  <div id="clearJobsModal" class="modal-overlay hidden" onclick="if(event.target===this)closeClearModal()">
+    <div class="modal-content card" style="max-width: 520px;">
+      <div class="row-between" style="border-bottom: 1px solid var(--border); padding-bottom: 12px; margin-bottom: 16px;">
+        <div>
+          <h2 style="font-size: 16px; color: #ef4444;">🗑️ Reset / Clear Jobs</h2>
+          <p class="subtext">Select how you want to clear your scanned job database.</p>
+        </div>
+        <button onclick="closeClearModal()">✕</button>
+      </div>
+      <div style="display: flex; flex-direction: column; gap: 12px; margin-bottom: 20px;">
+        <button class="primary" style="background: var(--surface2); border: 1px solid var(--border); color: var(--text); text-align: left; padding: 14px; cursor: pointer;" onclick="executeClearJobs(true)">
+          <div style="font-weight: 700; font-size: 14px;">🧹 Clear Unsaved Scraped Jobs</div>
+          <div style="font-size: 12px; opacity: 0.75; margin-top: 4px;">Removes NEW, DISMISSED, and QUARANTINED jobs. Safely preserves all SAVED, APPLIED, and Catered jobs.</div>
+        </button>
+        <button style="background: rgba(239, 68, 68, 0.15); border: 1px solid #ef4444; color: #ef4444; text-align: left; padding: 14px; cursor: pointer;" onclick="executeClearJobs(false)">
+          <div style="font-weight: 700; font-size: 14px;">⚠️ Wipe All Jobs (Reset to 0)</div>
+          <div style="font-size: 12px; opacity: 0.85; margin-top: 4px;">Hard reset: permanently deletes ALL jobs including saved and applied roles.</div>
+        </button>
+      </div>
+      <div class="row-between">
+        <span id="clearModalStatus" class="subtext"></span>
+        <button onclick="closeClearModal()">Cancel</button>
       </div>
     </div>
   </div>

@@ -1,32 +1,22 @@
-# Environments & Python
-.venv/
-venv/
-env/
-__pycache__/
-*.py[cod]
-*$py.class
-*.egg-info/
-dist/
-build/
+# Environment & Credentials
 .env
-.env.local
-.env.*.local
+.env.*
+auto_applier/workday_accounts.json
+auto_applier/ats_accounts_vault.json
 
-# Local Databases & State
+# Browser Profiles & Local Databases
+auto_applier/chrome_profile/
+auto_applier/chrome_profile_slot2/
+auto_applier/logs/
+auto_applier/staged_screenshots/
+auto_applier/compiled_resumes/
+career_radar_v4.db
 *.db
 *.db-journal
-*.sqlite
-*.sqlite3
 
-# OS & Editor
+# Python & OS
+__pycache__/
+*.py[cod]
+.venv/
+venv/
 .DS_Store
-.AppleDouble
-.LSOverride
-Icon?
-Thumbs.db
-.vscode/
-.idea/
-
-# Local scratch & logs
-*.log
-scratch/

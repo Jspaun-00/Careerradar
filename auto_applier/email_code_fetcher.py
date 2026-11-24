@@ -1,0 +1,433 @@
+import email
+import imaplib
+import os
+import re
+import subprocess
+import time
+from email.header import decode_header
+from email.utils import parsedate_to_datetime
+from typing import Optional
+import httpx
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+ENV_PATH = os.path.abspath(os.path.join(BASE_DIR, "..", ".env"))
+LAST_CODE_FILE = os.path.join(BASE_DIR, "logs", "last_used_security_code.txt")
+GMAIL_CLI_BIN = os.path.expanduser("~/.gemini/antigravity/bin/gmail")
+
+
+def _get_last_used_code() -> str:
+    if os.path.exists(LAST_CODE_FILE):
+        try:
+            with open(LAST_CODE_FILE, "r", encoding="utf-8") as f:
+                return f.read().strip()
+        except Exception:
+            pass
+    return ""
+
+
+def mark_code_used(code: str) -> None:
+    try:
+        os.makedirs(os.path.dirname(LAST_CODE_FILE), exist_ok=True)
+        with open(LAST_CODE_FILE, "w", encoding="utf-8") as f:
+            f.write(code.strip())
+    except Exception:
+        pass
+
+
+def _load_env_vars() -> dict:
+    env_map = dict(os.environ)
+    if os.path.exists(ENV_PATH):
+        try:
+            with open(ENV_PATH, "r", encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if not line or line.startswith("#") or "=" not in line:
+                        continue
+                    k, v = line.split("=", 1)
+                    env_map[k.strip()] = v.strip().strip("'").strip('"')
+        except Exception:
+            pass
+    return env_map
+
+
+def extract_8char_code_from_text(body_text: str) -> Optional[str]:
+    """
+    Extracts Greenhouse's 8-character alphanumeric security code from the email body.
+    Typical Greenhouse email format:
+      "<p>Copy and paste this code into the security code field on your application:</p><h1>10955827</h1>"
+      or a standalone 8-character code line.
+    """
+    if not body_text:
+        return None
+
+    # 0. Exact Greenhouse HTML <h1>CODE</h1> tag
+    m0 = re.search(r"<h1>\s*([A-Za-z0-9]{8})\s*</h1>", body_text, flags=re.IGNORECASE)
+    if m0:
+        return m0.group(1).strip()
+
+    # 1. Look right after 'paste this code' / 'security code' / 'verification code'
+    m1 = re.search(
+        r"(?:paste this code[^:]*:|security code[^:]*:|verification code[^:]*:|enter the code[^:]*:)\s*(?:<[^>]+>\s*)*([A-Za-z0-9]{8})\b",
+        body_text,
+        flags=re.IGNORECASE
+    )
+    if m1:
+        return m1.group(1).strip()
+
+    # 2. Look for a standalone line containing exactly 8 alphanumeric characters
+    for line in body_text.splitlines():
+        clean_line = re.sub(r"<[^>]+>", "", line).strip()
+        if re.fullmatch(r"[A-Za-z0-9]{8}", clean_line) and any(c.isdigit() for c in clean_line):
+            return clean_line
+
+    # 3. Look for 8-digit code anywhere in short Greenhouse verification body
+    m3 = re.search(r"\b(\d{8})\b", body_text)
+    if m3:
+        return m3.group(1)
+
+    return None
+
+
+def fetch_greenhouse_code_via_gmail_cli(max_age_sec: int = 300) -> Optional[str]:
+    """
+    Primary (Passwordless): Uses the installed Antigravity Gmail Plugin CLI (gmail readonly read)
+    to read the newest Greenhouse security code email from no-reply@us.greenhouse-mail.io
+    across both junk@example.com (if connected) and user@example.com.
+    """
+    for acct in ("junk@example.com", "user@example.com", ""):
+        for cli in ("gmail", GMAIL_CLI_BIN):
+            try:
+                env = dict(os.environ)
+                if acct:
+                    env["AGY_ACCOUNT"] = acct
+                proc = subprocess.run(
+                    [cli, "readonly", "read", "greenhouse security code", "--max", "2"],
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                    env=env
+                )
+                if proc.returncode == 0 and proc.stdout:
+                    # Message 1 is always newest first
+                    first_msg = proc.stdout.split("--- Message 2 ---")[0]
+                    m_date = re.search(r"^Date:\s*(.+)$", first_msg, flags=re.MULTILINE)
+                    if m_date and max_age_sec > 0:
+                        try:
+                            msg_dt = parsedate_to_datetime(m_date.group(1).strip())
+                            if time.time() - msg_dt.timestamp() > max_age_sec:
+                                continue
+                        except Exception:
+                            pass
+                    code = extract_8char_code_from_text(first_msg)
+                    if code and code != _get_last_used_code():
+                        mark_code_used(code)
+                        return code
+            except Exception:
+                continue
+    return None
+
+
+def fetch_greenhouse_code_via_imap(max_age_sec: int = 300) -> Optional[str]:
+    """
+    Fallback 2 (Local IMAP Backup): Polls Gmail / Google Workspace via IMAP4_SSL
+    checking both JUNK_GMAIL_USER / JUNK_GMAIL_APP_PASSWORD and GMAIL_USER / GMAIL_APP_PASSWORD
+    configured in career-radar-v3/.env.
+    """
+    env = _load_env_vars()
+    imap_host = env.get("IMAP_HOST", "imap.gmail.com").strip()
+    accounts = [
+        (env.get("JUNK_GMAIL_USER", "").strip(), env.get("JUNK_GMAIL_APP_PASSWORD", "").strip().replace(" ", "")),
+        (env.get("GMAIL_USER", "").strip(), env.get("GMAIL_APP_PASSWORD", "").strip().replace(" ", "")),
+    ]
+
+    for user, app_pw in accounts:
+        if not user or not app_pw:
+            continue
+        try:
+            mail = imaplib.IMAP4_SSL(imap_host)
+            mail.login(user, app_pw)
+            # Select [Gmail]/All Mail if available so codes filed into 'Careers/ATS Automated' are still read
+            sel_status, _ = mail.select('"[Gmail]/All Mail"')
+            if sel_status != "OK":
+                mail.select("INBOX")
+
+            # Search recent emails from greenhouse or with 'verification code' / 'security code'
+            status, data = mail.search(None, '(OR FROM "greenhouse" SUBJECT "code")')
+            if status != "OK" or not data or not data[0]:
+                mail.logout()
+                continue
+
+            msg_ids = data[0].split()
+            # Check last 5 matching messages newest-first
+            for mid in reversed(msg_ids[-5:]):
+                res, msg_data = mail.fetch(mid, "(RFC822)")
+                if res != "OK" or not msg_data:
+                    continue
+                for part in msg_data:
+                    if isinstance(part, tuple):
+                        msg = email.message_from_bytes(part[1])
+                        subj_raw = msg.get("Subject", "")
+                        subj_parts = decode_header(subj_raw)
+                        subj = "".join(
+                            (p.decode(enc or "utf-8", errors="ignore") if isinstance(p, bytes) else str(p))
+                            for p, enc in subj_parts
+                        )
+                        from_hdr = str(msg.get("From", "")).lower()
+                        if "greenhouse" not in from_hdr and "code" not in subj.lower() and "application" not in subj.lower():
+                            continue
+
+                        # Ignore emails older than max_age_sec so we never reuse a stale code
+                        date_hdr = msg.get("Date")
+                        if date_hdr and max_age_sec > 0:
+                            try:
+                                msg_dt = parsedate_to_datetime(date_hdr)
+                                age_sec = time.time() - msg_dt.timestamp()
+                                if age_sec > max_age_sec:
+                                    continue
+                            except Exception:
+                                pass
+
+                        body = ""
+                        if msg.is_multipart():
+                            for sub in msg.walk():
+                                ctype = sub.get_content_type()
+                                if ctype in ("text/plain", "text/html"):
+                                    payload = sub.get_payload(decode=True)
+                                    if payload:
+                                        text_chunk = payload.decode(errors="ignore")
+                                        if ctype == "text/html":
+                                            text_chunk = re.sub(r"<[^>]+>", " ", text_chunk)
+                                        body += "\n" + text_chunk
+                        else:
+                            payload = msg.get_payload(decode=True)
+                            if payload:
+                                body = payload.decode(errors="ignore")
+                                body = re.sub(r"<[^>]+>", " ", body)
+
+                        code = extract_8char_code_from_text(body)
+                        if code and code != _get_last_used_code():
+                            mark_code_used(code)
+                            mail.logout()
+                            return code
+
+            mail.logout()
+        except Exception as e:
+            print(f"[IMAP Code Fetcher] Error ({user}): {e}")
+
+    return None
+
+
+def fetch_greenhouse_code_via_apps_script() -> Optional[str]:
+    """
+    Fallback 1 (Passwordless Webhook): Polls the user's Google Apps Script Webhook
+    (if extended with action='get_greenhouse_code').
+    """
+    env = _load_env_vars()
+    webhook_url = env.get("APPS_SCRIPT_WEBHOOK_URL", "").strip()
+    if not webhook_url or "YOUR_APPS_SCRIPT" in webhook_url:
+        return None
+    try:
+        with httpx.Client(follow_redirects=True, timeout=10.0) as client:
+            resp = client.get(f"{webhook_url}?action=get_greenhouse_code")
+            if resp.status_code == 200:
+                data = resp.json()
+                code = (data.get("code") or "").strip()
+                if len(code) == 8 and code != _get_last_used_code():
+                    mark_code_used(code)
+                    return code
+    except Exception:
+        pass
+    return None
+
+
+def poll_for_security_code(max_wait_seconds: int = 35) -> Optional[str]:
+    """
+    Polls in priority cascade every 4 seconds for up to max_wait_seconds:
+      1. Official Gmail Plugin CLI (OAuth2, no password)
+      2. Google Apps Script Webhook (no password)
+      3. Gmail IMAP with App Password (hardened local fallback)
+    """
+    start = time.time()
+    # Wait 5s initially so the email has time to arrive in Gmail
+    time.sleep(5)
+    while time.time() - start < max_wait_seconds:
+        code = (
+            fetch_greenhouse_code_via_gmail_cli()
+            or fetch_greenhouse_code_via_apps_script()
+            or fetch_greenhouse_code_via_imap()
+        )
+        if code:
+            return code
+        time.sleep(4)
+    return None
+
+
+def organize_ats_inbox(label_name: str = "Careers/ATS Automated") -> dict:
+    """
+    Moves all ATS domain emails out of primary INBOX into 'Careers/ATS Automated' so
+    user@example.com's main inbox stays 100% clean.
+    Any ATS message that is NOT a pure application receipt/OTP/rejection (or contains
+    interview/scheduling/human signals) is ALSO starred (\\Flagged), kept Unread (\\Unseen),
+    and tagged 'Careers/Action Needed' so interview invites inside the folder pop out immediately.
+    """
+    env = _load_env_vars()
+    imap_host = env.get("IMAP_HOST", "imap.gmail.com").strip()
+    user = env.get("GMAIL_USER", "user@example.com").strip()
+    app_pw = env.get("GMAIL_APP_PASSWORD", "").strip().replace(" ", "")
+    if not user or not app_pw:
+        return {"ok": False, "moved": 0, "starred": 0, "error": "Missing GMAIL_USER or GMAIL_APP_PASSWORD in .env"}
+
+    ats_senders = [
+        "greenhouse-mail.io",
+        "greenhouse.io",
+        "ashbyhq.com",
+        "hire.lever.co",
+        "myworkday.com",
+        "myworkdayjobs.com",
+        "smartrecruiters.com",
+        "icims.com",
+        "taleo.net",
+    ]
+    receipt_cues = (
+        "thank you for applying",
+        "thanks for applying",
+        "application received",
+        "we received your application",
+        "received your application",
+        "security code",
+        "verification code",
+        "verify your email",
+        "account created",
+        "unfortunately",
+        "not moving forward",
+        "other candidates",
+    )
+    interview_cues = (
+        "interview",
+        "schedule",
+        "calendly",
+        "goodtime",
+        "availability",
+        "phone screen",
+        "next steps",
+        "chat with",
+        "connect with",
+        "speaking with",
+        "assessment",
+        "take-home",
+        "invitation to",
+    )
+
+    moved_count = 0
+    starred_count = 0
+    try:
+        conn = imaplib.IMAP4_SSL(imap_host)
+        conn.login(user, app_pw)
+        for lbl in (label_name, "Careers/Action Needed"):
+            try:
+                conn.create(f'"{lbl}"')
+            except Exception:
+                pass
+        conn.select("INBOX")
+        for sender in ats_senders:
+            typ, data = conn.uid("SEARCH", None, f'(FROM "{sender}")')
+            if typ == "OK" and data and data[0]:
+                for uid in data[0].split():
+                    is_actionable = False
+                    try:
+                        htyp, hdata = conn.uid("FETCH", uid, "(BODY.PEEK[HEADER.FIELDS (SUBJECT FROM REPLY-TO)])")
+                        if htyp == "OK" and hdata and isinstance(hdata[0], tuple):
+                            hdr_msg = email.message_from_bytes(hdata[0][1])
+                            raw_s = hdr_msg.get("Subject", "")
+                            sparts = decode_header(raw_s)
+                            subj = "".join(
+                                (p.decode(enc or "utf-8", errors="ignore") if isinstance(p, bytes) else str(p))
+                                for p, enc in sparts
+                            ).lower()
+                            reply_to = (hdr_msg.get("Reply-To") or "").lower()
+                            has_human_reply = bool(reply_to) and not any(nr in reply_to for nr in ("no-reply", "noreply", "donotreply"))
+                            if any(ic in subj for ic in interview_cues) or has_human_reply or not any(rc in subj for rc in receipt_cues):
+                                is_actionable = True
+                    except Exception:
+                        pass
+
+                    if is_actionable:
+                        conn.uid("STORE", uid, "+FLAGS", "(\\Flagged)")
+                        conn.uid("STORE", uid, "-FLAGS", "(\\Seen)")
+                        conn.uid("COPY", uid, '"Careers/Action Needed"')
+                        starred_count += 1
+
+                    cp_res = conn.uid("COPY", uid, f'"{label_name}"')
+                    if cp_res[0] == "OK":
+                        conn.uid("STORE", uid, "+FLAGS", "(\\Deleted)")
+                        moved_count += 1
+        conn.expunge()
+        conn.logout()
+        return {"ok": True, "moved": moved_count, "starred": starred_count, "label": label_name, "account": user}
+    except Exception as e:
+        return {"ok": False, "moved": moved_count, "starred": starred_count, "error": str(e)}
+
+
+def fetch_workday_verification_link_or_code(max_wait_seconds: int = 45) -> Optional[dict]:
+    """
+    Polls Gmail via IMAP for Workday's 'Verify Your Email' activation link or security code.
+    Used when creating a brand-new Workday account on corporate tenants that require email verification.
+    """
+    env = _load_env_vars()
+    imap_host = env.get("IMAP_HOST", "imap.gmail.com").strip()
+    user = env.get("GMAIL_USER", "user@example.com").strip()
+    app_pw = env.get("GMAIL_APP_PASSWORD", "").strip().replace(" ", "")
+    if not user or not app_pw:
+        return None
+
+    start_time = time.time()
+    while time.time() - start_time < max_wait_seconds:
+        try:
+            conn = imaplib.IMAP4_SSL(imap_host)
+            conn.login(user, app_pw)
+            conn.select("INBOX")
+
+            typ, data = conn.search(None, '(UNSEEN)')
+            if typ == "OK" and data and data[0]:
+                uids = data[0].split()
+                for uid in reversed(uids[-10:]):
+                    ftyp, fdata = conn.fetch(uid, '(BODY.PEEK[])')
+                    if ftyp != "OK" or not fdata or not isinstance(fdata[0], tuple):
+                        continue
+                    msg = email.message_from_bytes(fdata[0][1])
+                    sender = (msg.get("From") or "").lower()
+                    subj = (msg.get("Subject") or "").lower()
+
+                    if any(w in sender for w in ("workday", "myworkday", "myworkdayjobs")) or any(w in subj for w in ("verify", "workday", "activate", "confirm")):
+                        body = ""
+                        if msg.is_multipart():
+                            for part in msg.walk():
+                                ctype = part.get_content_type()
+                                if ctype in ("text/plain", "text/html"):
+                                    payload = part.get_payload(decode=True)
+                                    if payload:
+                                        body += "\n" + payload.decode(errors="ignore")
+                        else:
+                            payload = msg.get_payload(decode=True)
+                            if payload:
+                                body = payload.decode(errors="ignore")
+
+                        urls = re.findall(r'https?://[a-zA-Z0-9.-]*myworkday[a-zA-Z0-9.-]*/[^\s"\'<>]+', body)
+                        for u in urls:
+                            u_clean = u.rstrip('.,)>]"\'')
+                            if any(k in u_clean.lower() for k in ("verify", "activate", "confirm", "token", "auth")):
+                                conn.logout()
+                                return {"type": "url", "value": u_clean}
+
+                        m_code = re.search(r'\b(\d{6,8})\b', body)
+                        if m_code:
+                            conn.logout()
+                            return {"type": "code", "value": m_code.group(1)}
+
+            conn.logout()
+        except Exception:
+            pass
+        time.sleep(3)
+    return None
+
+

@@ -1,0 +1,1767 @@
+import json
+import os
+import random
+import re
+import time
+import urllib.parse
+import urllib.request
+from datetime import datetime
+from typing import Any, Dict, List, Optional, Tuple
+try:
+    from patchright.sync_api import Page, sync_playwright
+except ImportError:
+    from playwright.sync_api import Page, sync_playwright
+
+from email_code_fetcher import (
+    fetch_greenhouse_code_via_apps_script,
+    fetch_greenhouse_code_via_gmail_cli,
+    fetch_greenhouse_code_via_imap,
+    mark_code_used,
+)
+from question_engine import QuestionEngine
+from resume_bridge import resolve_resume_pdf
+from self_healer import SelfHealer
+from workday_filler import WorkdayFiller
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+SCREENSHOTS_DIR = os.path.join(BASE_DIR, "staged_screenshots")
+LOGS_DIR = os.path.join(BASE_DIR, "logs")
+PROFILE_DIR_PRIMARY = os.path.join(BASE_DIR, "chrome_profile")
+PROFILE_DIR_SLOT2 = os.path.join(BASE_DIR, "chrome_profile_slot2")
+
+
+def detect_ats_type(url: str, ats_label: str = "") -> str:
+    u = (url or "").lower()
+    a = (ats_label or "").lower()
+    if "greenhouse.io" in u or "gh_jid=" in u or "grnh.se" in u or "greenhouse" in a:
+        return "greenhouse"
+    if "lever.co" in u or "lever" in a:
+        return "lever"
+    if "ashbyhq.com" in u or "ashby" in a:
+        return "ashby"
+    if "smartrecruiters.com" in u or "smartrecruiters" in a:
+        return "smartrecruiters"
+    if "myworkdayjobs.com" in u or "myworkdaysite.com" in u or "workday" in a:
+        return "workday"
+    if "workable.com" in u:
+        return "workable"
+    if "rippling.com" in u:
+        return "rippling"
+    if "jobvite.com" in u:
+        return "jobvite"
+    if "bamboohr.com" in u:
+        return "bamboohr"
+    if "paylocity.com" in u:
+        return "paylocity"
+    if "icims.com" in u:
+        return "icims"
+    if "ultipro.com" in u or "ukg.net" in u:
+        return "ukg"
+    if "dayforcehcm.com" in u:
+        return "dayforce"
+    if "adp.com" in u:
+        return "adp"
+    return "generic"
+
+
+def parse_greenhouse_slug_and_id(url: str, company: str = "") -> Tuple[Optional[str], Optional[str]]:
+    """
+    Extracts (board_slug, job_id) from Greenhouse URLs, including:
+    - https://boards.greenhouse.io/andurilindustries/jobs/5241160007?gh_jid=5241160007
+    - https://job-boards.greenhouse.io/anthropic/jobs/5398328008
+    - https://stripe.com/jobs/search?gh_jid=8081754
+    - https://grnh.se/6l0r4c4s7us (follows redirect to resolve slug & gh_jid)
+    """
+    target_url = url or ""
+    if "grnh.se/" in target_url.lower():
+        try:
+            req = urllib.request.Request(target_url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                target_url = resp.url or target_url
+        except Exception:
+            pass
+
+    m1 = re.search(r"greenhouse\.io/([^/\?]+)/jobs/(\d+)", target_url)
+    if m1:
+        return m1.group(1), m1.group(2)
+    m2 = re.search(r"for=([^&]+).*?token=(\d+)", target_url)
+    if m2:
+        return m2.group(1), m2.group(2)
+
+    # Check corporate URL with ?gh_jid=123456
+    m_jid = re.search(r"[?&]gh_jid=(\d+)", target_url)
+    if m_jid:
+        jid = m_jid.group(1)
+        m_board = re.search(r"[?&]board=([^&]+)", target_url)
+        if m_board:
+            return m_board.group(1), jid
+        # Derive slug from company or domain
+        comp_clean = re.sub(r"(?i)\s+(Industries|LLC|Inc\.?|Corp\.?|Corporation|Technologies|Systems|Works|AI)", "", company or "").strip()
+        slug_guess = re.sub(r"[^a-z0-9]", "", comp_clean.lower())
+        domain_map = {
+            "anduril": "andurilindustries",
+            "waymo": "waymo",
+            "datadog": "datadog",
+            "pinterest": "pinterest",
+            "abnormal": "abnormalsecurity",
+            "navan": "tripactions",
+            "wiz": "wizinc",
+            "orcasecurity": "orcasecurity",
+            "orca": "orcasecurity",
+            "disco": "disco",
+            "revolutionmedicines": "revolutionmedicines",
+            "catonetworks": "catonetworks",
+            "cockroachlabs": "cockroachlabs",
+        }
+        return domain_map.get(slug_guess, slug_guess or None), jid
+
+    return None, None
+
+
+def fetch_greenhouse_api_schema(board_slug: str, job_id: str) -> Tuple[bool, Dict[str, Dict[str, Any]], str]:
+    """
+    Queries Greenhouse's public Job Board API (?questions=true) to:
+    1. Verify the job is still live (returns False if 404).
+    2. Build a deterministic map of field_name -> {label, required, type, options}.
+    """
+    api_url = f"https://boards-api.greenhouse.io/v1/boards/{board_slug}/jobs/{job_id}?questions=true"
+    try:
+        req = urllib.request.Request(api_url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        return False, {}, f"HTTP {e.code} on Greenhouse API"
+    except Exception as e:
+        return True, {}, f"API schema fetch skipped: {e}"
+
+    field_map: Dict[str, Dict[str, Any]] = {}
+    for q_list_key in ("questions", "location_questions", "demographic_questions"):
+        q_block = data.get(q_list_key)
+        if isinstance(q_block, dict):
+            q_items = q_block.get("questions", [])
+        elif isinstance(q_block, list):
+            q_items = q_block
+        else:
+            q_items = []
+
+        for q in q_items:
+            label = q.get("label") or ""
+            required = bool(q.get("required"))
+            desc = q.get("description") or ""
+            fields_arr = q.get("fields", [])
+            if fields_arr:
+                for f in fields_arr:
+                    fname = f.get("name") or ""
+                    ftype = f.get("type") or ""
+                    opts = [str(v.get("label", "")).strip() for v in f.get("values", []) if v.get("label") is not None]
+                    if fname:
+                        field_map[fname] = {
+                            "label": label,
+                            "description": desc,
+                            "required": required,
+                            "type": ftype,
+                            "options": opts
+                        }
+            elif q.get("id") is not None and isinstance(q.get("answer_options"), list):
+                qid = str(q.get("id"))
+                ftype = q.get("type") or "multi_value_single_select"
+                opts = [str(v.get("label", "")).strip() for v in q.get("answer_options", []) if v.get("label") is not None]
+                for key_alias in (qid, f"demographic_answers[{qid}]", f"question_{qid}"):
+                    field_map[key_alias] = {
+                        "label": label,
+                        "description": desc,
+                        "required": required,
+                        "type": ftype,
+                        "options": opts
+                    }
+
+    return True, field_map, data.get("title", "")
+
+
+class AutoApplierEngine:
+    """
+    Multi-ATS Playwright Autofill & Safe Staging Engine.
+    Supports Greenhouse, Lever, and Ashby.
+    """
+
+    def __init__(self, headless: bool = False, dry_run: bool = True):
+        self.headless = headless
+        self.dry_run = dry_run
+        self.qe = QuestionEngine()
+        self.healer = SelfHealer()
+        self.workday = WorkdayFiller(self.qe, self.healer)
+        os.makedirs(SCREENSHOTS_DIR, exist_ok=True)
+        os.makedirs(LOGS_DIR, exist_ok=True)
+
+    def apply_to_job(
+        self,
+        url: str,
+        company: str,
+        job_title: str,
+        custom_resume_path: Optional[str] = None
+    ) -> Dict[str, Any]:
+        start_ts = time.time()
+        ats = detect_ats_type(url)
+        resume_path, resume_source = (
+            (custom_resume_path, "explicit")
+            if custom_resume_path and os.path.exists(custom_resume_path)
+            else resolve_resume_pdf(company, job_title)
+        )
+
+        report: Dict[str, Any] = {
+            "timestamp": datetime.now().isoformat(),
+            "company": company,
+            "job_title": job_title,
+            "original_url": url,
+            "final_url": url,
+            "ats": ats,
+            "mode": "DRY_RUN_STAGED" if self.dry_run else "LIVE_SUBMIT",
+            "status": "pending",
+            "resume_pdf": resume_path,
+            "resume_source": resume_source,
+            "fields_filled": [],
+            "fields_skipped": [],
+            "errors": [],
+            "captcha_detected": False,
+            "screenshot_path": "",
+            "duration_sec": 0.0
+        }
+
+        if not resume_path or not os.path.exists(resume_path):
+            report["status"] = "error"
+            report["errors"].append("No compiled resume PDF found.")
+            return report
+
+        # Pre-flight check for Greenhouse via API before launching browser
+        gh_schema: Dict[str, Dict[str, Any]] = {}
+        gh_slug, gh_id = None, None
+        if ats == "greenhouse":
+            gh_slug, gh_id = parse_greenhouse_slug_and_id(url, company)
+            if gh_slug and gh_id:
+                is_live, gh_schema, api_msg = fetch_greenhouse_api_schema(gh_slug, gh_id)
+                # Only treat 404 as closed if the URL itself is a direct greenhouse.io URL (not a guessed corporate slug)
+                if not is_live and "greenhouse.io" in (url or "").lower():
+                    report["status"] = "closed_or_expired"
+                    report["errors"].append(f"Greenhouse job {gh_slug}/{gh_id} is closed ({api_msg}).")
+                    report["duration_sec"] = round(time.time() - start_ts, 2)
+                    return report
+
+        # Workday & SmartRecruiters enforce checks against headless browsers, so always run headed unless forced
+        use_headless = False if ats in ("workday", "smartrecruiters") else self.headless
+
+        with sync_playwright() as p:
+            os.makedirs(PROFILE_DIR_PRIMARY, exist_ok=True)
+            os.makedirs(PROFILE_DIR_SLOT2, exist_ok=True)
+            context = None
+            for prof_dir in (PROFILE_DIR_PRIMARY, PROFILE_DIR_SLOT2):
+                try:
+                    context = p.chromium.launch_persistent_context(
+                        user_data_dir=prof_dir,
+                        channel="chrome",
+                        headless=use_headless,
+                        chromium_sandbox=True,
+                        args=["--test-type"],
+                        viewport={"width": 1280, "height": 1000},
+                        ignore_default_args=["--enable-automation", "--no-sandbox"]
+                    )
+                    break
+                except Exception:
+                    continue
+            if context is None:
+                browser = p.chromium.launch(
+                    channel="chrome",
+                    headless=use_headless,
+                    chromium_sandbox=True,
+                    args=["--test-type"],
+                    ignore_default_args=["--enable-automation", "--no-sandbox"]
+                )
+                context = browser.new_context(viewport={"width": 1280, "height": 1000})
+
+            page = context.pages[0] if context.pages else context.new_page()
+
+            try:
+                if ats == "greenhouse":
+                    self._fill_greenhouse(page, url, gh_slug, gh_id, gh_schema, company, job_title, resume_path, report)
+                elif ats == "lever":
+                    self._fill_lever(page, url, company, job_title, resume_path, report)
+                elif ats == "ashby":
+                    self._fill_ashby(page, url, company, job_title, resume_path, report)
+                elif ats == "workday":
+                    self.workday.fill_workday(page, url, company, job_title, resume_path, report, dry_run=self.dry_run)
+                elif ats == "smartrecruiters":
+                    self._fill_smartrecruiters(page, url, company, job_title, resume_path, report)
+                else:
+                    self._fill_generic_ats(page, url, ats, company, job_title, resume_path, report)
+
+                # Layer 3: Local Ollama Vision + DOM Self-Healer (only triggers if any required field is still unfilled or has an error)
+                if report["status"] in ("staged_ready", "pending") and ats != "workday":
+                    try:
+                        from ollama_helper import heal_unfilled_or_error_fields_with_vision
+                        heal_unfilled_or_error_fields_with_vision(page, company, job_title, ats, self.qe, self.healer, report)
+                    except Exception:
+                        pass
+
+                # Live submit attempt if applicable
+                if report["status"] in ("staged_ready", "submitted", "pending", "skipped_cover_letter_required"):
+                    if not self.dry_run and ats != "workday" and report["status"] != "skipped_cover_letter_required":
+                        self._attempt_live_submit(page, report)
+
+                # Visual verification highlight & full-page screenshot (ALWAYS captured, even on validation errors)
+                if not page.is_closed():
+                    safe_comp = re.sub(r"[^a-zA-Z0-9]", "_", company or "company")[:25]
+                    safe_title = re.sub(r"[^a-zA-Z0-9]", "_", job_title or "role")[:30]
+                    shot_name = f"{ats}_{safe_comp}_{safe_title}_{int(time.time())}.png"
+                    shot_path = os.path.join(SCREENSHOTS_DIR, shot_name)
+
+                    # If errors were detected or status is validation blocked, diagnose with local vision
+                    if report.get("errors") or report.get("status") in ("validation_blocked", "error"):
+                        try:
+                            from ollama_helper import diagnose_blocking_error_with_vision
+                            diagnose_blocking_error_with_vision(page, company, job_title, ats, report, screenshot_path=shot_path)
+                        except Exception:
+                            pass
+
+                    # Ensure screenshot is saved and recorded in report
+                    if not report.get("screenshot_path") or not os.path.exists(report.get("screenshot_path", "")):
+                        try:
+                            self._highlight_filled_elements(page)
+                            page.screenshot(path=shot_path, full_page=True)
+                            report["screenshot_path"] = shot_path
+                        except Exception:
+                            pass
+
+                    if report["status"] == "pending":
+                        report["status"] = "staged_ready"
+
+                    # Safety guarantee: if running in a visible Chrome window in live submit mode and not yet confirmed submitted,
+                    # NEVER close the window automatically—keep it open so the user can see/complete it! (Except when skipping a required cover letter)
+                    if not self.headless and not self.dry_run and report.get("status") not in ("submitted", "skipped_cover_letter_required") and not page.is_closed():
+                        self._wait_for_human_or_confirmation(page, report, max_wait_sec=600)
+
+            except Exception as e:
+                report["status"] = "error"
+                report["errors"].append(str(e))
+                if not page.is_closed():
+                    try:
+                        safe_comp = re.sub(r"[^a-zA-Z0-9]", "_", company or "company")[:25]
+                        safe_title = re.sub(r"[^a-zA-Z0-9]", "_", job_title or "role")[:30]
+                        err_shot_name = f"{ats}_{safe_comp}_{safe_title}_{int(time.time())}_err.png"
+                        err_shot_path = os.path.join(SCREENSHOTS_DIR, err_shot_name)
+                        from ollama_helper import diagnose_blocking_error_with_vision
+                        diagnose_blocking_error_with_vision(page, company, job_title, ats, report, screenshot_path=err_shot_path)
+                        if not report.get("screenshot_path"):
+                            page.screenshot(path=err_shot_path, full_page=True)
+                            report["screenshot_path"] = err_shot_path
+                    except Exception:
+                        pass
+                if not self.headless and not page.is_closed():
+                    self._wait_for_human_or_confirmation(page, report, max_wait_sec=600)
+            finally:
+                try:
+                    context.close()
+                except Exception:
+                    pass
+
+        report["duration_sec"] = round(time.time() - start_ts, 2)
+        self._append_run_history(report)
+        if report.get("status") == "submitted":
+            try:
+                from email_code_fetcher import organize_ats_inbox
+                organize_ats_inbox()
+            except Exception:
+                pass
+        return report
+
+    @staticmethod
+    def _simulate_human_reading(page: Page) -> None:
+        """
+        Generates authentic human mouse trajectories (multi-step curved mousemove events)
+        and natural wheel scrolling so invisible reCAPTCHA v3 / behavioral telemetry
+        scores the session as a high-trust human reader.
+        """
+        try:
+            for _ in range(3):
+                tx = random.randint(240, 880)
+                ty = random.randint(180, 680)
+                page.mouse.move(tx, ty, steps=random.randint(16, 28))
+                page.wait_for_timeout(random.randint(180, 360))
+            page.mouse.wheel(0, random.randint(260, 460))
+            page.wait_for_timeout(random.randint(600, 1100))
+            page.mouse.move(random.randint(320, 740), random.randint(240, 560), steps=random.randint(14, 24))
+            page.mouse.wheel(0, -random.randint(180, 320))
+            page.wait_for_timeout(random.randint(400, 700))
+        except Exception:
+            pass
+
+    @staticmethod
+    def _human_type(page: Page, loc: Any, text: str) -> None:
+        """
+        Moves the mouse smoothly over 12-22 steps to the target input, clicks, and types
+        short fields keystroke-by-keystroke with natural executive human cadence (45-95ms per key, ~90 WPM).
+        """
+        try:
+            box = loc.bounding_box(timeout=1500)
+            if box:
+                mx = box["x"] + box["width"] * random.uniform(0.25, 0.65)
+                my = box["y"] + box["height"] * random.uniform(0.3, 0.7)
+                page.mouse.move(mx, my, steps=random.randint(12, 20))
+        except Exception:
+            pass
+        loc.click(timeout=3000)
+        loc.fill("", timeout=2000)
+        if len(text) <= 85:
+            loc.press_sequentially(text, delay=random.randint(45, 95))
+        else:
+            page.wait_for_timeout(random.randint(450, 850))
+            try:
+                page.keyboard.insert_text(text)
+            except Exception:
+                loc.fill(text, timeout=3000)
+        page.wait_for_timeout(random.randint(260, 520))
+
+    @staticmethod
+    def _human_upload_file(page: Page, file_input_loc: Any, file_path: str) -> None:
+        """
+        Simulates a natural macOS Finder file-picker interaction before attaching a file:
+        1. Moves mouse over the visible upload zone / button near the file input.
+        2. Dispatches window blur (simulating native OS file dialog opening).
+        3. Pauses 850-1450ms (human selecting file in Finder).
+        4. Attaches file via set_input_files and restores window focus.
+        """
+        try:
+            attach_btn = page.locator("button:has-text('Attach'), label[for='resume'], [data-testid*='upload'], .resume-upload, input[type='file']").first
+            if attach_btn.count() > 0:
+                box = attach_btn.bounding_box(timeout=1000)
+                if box:
+                    page.mouse.move(
+                        box["x"] + box["width"] * random.uniform(0.3, 0.7),
+                        box["y"] + box["height"] * random.uniform(0.3, 0.7),
+                        steps=random.randint(10, 18)
+                    )
+                    page.wait_for_timeout(random.randint(120, 240))
+            page.evaluate("() => { window.dispatchEvent(new Event('blur')); document.dispatchEvent(new Event('visibilitychange')); }")
+            page.wait_for_timeout(random.randint(850, 1450))
+        except Exception:
+            pass
+        file_input_loc.set_input_files(file_path)
+        try:
+            page.evaluate("() => { window.dispatchEvent(new Event('focus')); }")
+        except Exception:
+            pass
+        page.wait_for_timeout(random.randint(650, 950))
+
+    def _fill_greenhouse(
+        self,
+        page: Page,
+        url: str,
+        gh_slug: Optional[str],
+        gh_id: Optional[str],
+        gh_schema: Dict[str, Dict[str, Any]],
+        company: str,
+        job_title: str,
+        resume_path: str,
+        report: Dict[str, Any]
+    ) -> None:
+        page.goto(url, wait_until="domcontentloaded", timeout=25000)
+        page.wait_for_timeout(2200)
+        self._simulate_human_reading(page)
+
+        # If corporate portal redirected away from greenhouse.io and lost #first_name, check embedded iframe or universal embed URL
+        has_first_name = page.locator("input#first_name, input[name='first_name']").count() > 0
+        if not has_first_name:
+            gh_iframe = page.locator("iframe#grnhse_iframe, iframe[src*='greenhouse.io/embed/job_app']").first
+            if gh_iframe.count() > 0:
+                iframe_src = gh_iframe.get_attribute("src") or ""
+                if iframe_src.startswith("http"):
+                    page.goto(iframe_src, wait_until="domcontentloaded", timeout=25000)
+                    page.wait_for_timeout(2500)
+                    has_first_name = page.locator("input#first_name, input[name='first_name']").count() > 0
+        if not has_first_name and gh_slug and gh_id:
+            embed_url = f"https://job-boards.greenhouse.io/embed/job_app?for={gh_slug}&token={gh_id}"
+            page.goto(embed_url, wait_until="domcontentloaded", timeout=25000)
+            page.wait_for_timeout(2500)
+
+        report["final_url"] = page.url
+
+        # 1. Upload Resume PDF first (with realistic OS file-picker blur/focus & mouse travel)
+        resume_input = page.locator("input#resume[type='file'], input[type='file']").first
+        if resume_input.count() > 0:
+            self._human_upload_file(page, resume_input, resume_path)
+            report["fields_filled"].append({
+                "field": "resume",
+                "label": "Resume/CV",
+                "value": os.path.basename(resume_path),
+                "type": "file"
+            })
+
+        # Check if Greenhouse schema requires a Cover Letter file upload
+        if (gh_schema.get("cover_letter") or {}).get("required"):
+            report["status"] = "skipped_cover_letter_required"
+            report.setdefault("warnings", []).append("Skipped: Required Cover Letter file on Greenhouse")
+            return
+
+        # 2. Extract all visible inputs, textareas, selects, comboboxes
+        dom_fields = page.evaluate("""() => {
+            const els = Array.from(document.querySelectorAll('input, textarea, select'));
+            return els.map(el => {
+                if (el.type === 'hidden' || el.type === 'file' || el.type === 'submit') return null;
+                if (el.id === 'iti-0__search-input' || el.name === 'g-recaptcha-response' || el.id.startsWith('g-recaptcha')) return null;
+                if (!el.id && !el.name && el.getAttribute('role') !== 'combobox') return null;
+
+                let label = el.getAttribute('aria-label') || '';
+                if (!label && el.id) {
+                    const lbl = Array.from(document.querySelectorAll('label')).find(l => l.getAttribute('for') === el.id);
+                    if (lbl) label = lbl.innerText.trim();
+                }
+                if (!label) {
+                    const container = el.closest('.field, .select__control, [class*="field"], [class*="input-wrapper"]');
+                    if (container) {
+                        const lbl = container.querySelector('label, .label, [class*="label"]');
+                        if (lbl) label = lbl.innerText.trim();
+                    }
+                }
+                return {
+                    tag: el.tagName.toLowerCase(),
+                    type: el.getAttribute('type') || '',
+                    id: el.id || '',
+                    name: el.getAttribute('name') || '',
+                    role: el.getAttribute('role') || '',
+                    required: el.required || el.getAttribute('aria-required') === 'true' || label.includes('*'),
+                    label: label.replace(/\\s+/g, ' ').trim()
+                };
+            }).filter(Boolean);
+        }""")
+
+        for f in dom_fields:
+            fid = f["id"]
+            fname = f["name"] or fid
+            if not fid and not fname:
+                continue
+            schema_info = gh_schema.get(fid) or gh_schema.get(fname) or {}
+            raw_label = schema_info.get("label") or f["label"] or fid
+            desc_clean = re.sub(r"<[^>]+>", " ", schema_info.get("description") or "").strip()
+            required = bool(schema_info.get("required") or f["required"])
+            options = schema_info.get("options") or []
+            is_combobox = f["role"] == "combobox" or (
+                schema_info.get("type") in ("multi_value_single_select", "multi_value_multi_select") and f["type"] != "checkbox"
+            )
+
+            # Propagate parent question context for "If yes, please explain..." follow-ups
+            prev_filled = report["fields_filled"][-1] if report["fields_filled"] else None
+            raw_low = raw_label.strip().lower()
+            is_followup = raw_low.startswith(("if yes", "if so", "please explain", "please describe", "please elaborate"))
+            effective_label = raw_label
+            if is_followup and prev_filled:
+                prev_val = str(prev_filled.get("value") or "").strip().lower()
+                if prev_val.startswith("no") and raw_low.startswith(("if yes", "if so")):
+                    if not required:
+                        report["fields_skipped"].append({"field": fid or fname, "label": raw_label, "required": required})
+                        continue
+                    effective_label = f"{raw_label} (Not applicable)"
+                else:
+                    effective_label = f"{prev_filled.get('label', '')} — {raw_label}"
+
+            answer = self.qe.answer_question(
+                label=effective_label,
+                field_type="select" if is_combobox else f["type"],
+                options=options,
+                company=company,
+                job_title=job_title,
+                required=required,
+                field_name=fname,
+                description=desc_clean
+            )
+
+            if answer == "__SKIP_REQUIRED_COVER_LETTER__":
+                report["status"] = "skipped_cover_letter_required"
+                report.setdefault("warnings", []).append(f"Skipped: Required Cover Letter ({raw_label})")
+                return
+
+            if answer is None or answer == "":
+                report["fields_skipped"].append({"field": fid or fname, "label": raw_label, "required": required})
+                continue
+
+            selector = f"[id=\"{fid}\"]" if fid else f"[name=\"{fname}\"]"
+
+            if is_combobox:
+                ok, chosen, seen_opts = self.healer.fill_react_combobox(
+                    page=page,
+                    selector=selector,
+                    target_text=answer,
+                    ats="greenhouse",
+                    company=company,
+                    field_label=raw_label
+                )
+                if ok:
+                    report["fields_filled"].append({
+                        "field": fid or fname,
+                        "label": raw_label,
+                        "value": chosen,
+                        "type": "combobox"
+                    })
+                    self.qe.record_learned_answer(raw_label, chosen, company, "combobox")
+
+                    # Dynamic Greenhouse EEO cascade: selecting Hispanic/Latino = 'No' dynamically mounts #race!
+                    if fid == "hispanic_ethnicity" or "hispanic" in raw_label.lower():
+                        page.wait_for_timeout(450)
+                        if page.locator("[id=\"race\"]").count() > 0:
+                            r_ok, r_chosen, _ = self.healer.fill_react_combobox(
+                                page=page,
+                                selector="[id=\"race\"]",
+                                target_text=self.qe.profile["eeo_demographics"]["race"],
+                                ats="greenhouse",
+                                company=company,
+                                field_label="Please identify your race"
+                            )
+                            if r_ok:
+                                report["fields_filled"].append({
+                                    "field": "race",
+                                    "label": "Please identify your race",
+                                    "value": r_chosen,
+                                    "type": "combobox"
+                                })
+                else:
+                    report["errors"].append(f"Combobox failed for '{raw_label}': {chosen}")
+            elif f["tag"] == "select":
+                try:
+                    page.locator(selector).first.select_option(label=answer, timeout=3000)
+                    report["fields_filled"].append({"field": fid or fname, "label": raw_label, "value": answer, "type": "select"})
+                except Exception as e:
+                    report["errors"].append(f"Select failed for '{raw_label}': {e}")
+            elif f["type"] == "checkbox":
+                cb_opt_txt = (f["label"] or "").strip().lower()
+                ans_low = str(answer).strip().lower()
+                should_check = (
+                    (not options and ans_low in ("yes", "true", "checked", "i agree", "1"))
+                    or (cb_opt_txt and (cb_opt_txt == ans_low or ans_low in cb_opt_txt))
+                )
+                if should_check:
+                    try:
+                        lbl_loc = page.locator(f"label[for=\"{fid}\"]").first if fid else None
+                        if lbl_loc and lbl_loc.count() > 0:
+                            lbl_loc.scroll_into_view_if_needed(timeout=2000)
+                            lbl_loc.click(timeout=2000)
+                        else:
+                            cb_loc = page.locator(selector).first
+                            cb_loc.scroll_into_view_if_needed(timeout=2000)
+                            cb_loc.check(force=True, timeout=2000)
+                        report["fields_filled"].append({"field": fid or fname, "label": raw_label, "value": f["label"] or "Checked", "type": "checkbox"})
+                    except Exception as e:
+                        report["errors"].append(f"Checkbox failed for '{raw_label}': {e}")
+            else:
+                try:
+                    loc = page.locator(selector).first
+                    loc.scroll_into_view_if_needed(timeout=3000)
+                    self._human_type(page, loc, answer)
+                    report["fields_filled"].append({"field": fid or fname, "label": raw_label, "value": answer[:120], "type": f["tag"]})
+                    self.qe.record_learned_answer(raw_label, answer, company, f["tag"])
+                except Exception:
+                    ok = self.healer.force_react_input_value(page, selector, answer, "greenhouse", company, raw_label)
+                    if ok:
+                        report["fields_filled"].append({"field": fid or fname, "label": raw_label, "value": answer[:120], "type": "forced_input"})
+                    else:
+                        report["errors"].append(f"Failed to fill input '{raw_label}' ({selector})")
+
+        # Check if invisible or visible recaptcha is present
+        if page.locator("[name='g-recaptcha-response'], iframe[src*='recaptcha'], iframe[src*='hcaptcha']").count() > 0:
+            report["captcha_detected"] = True
+
+        report["status"] = "staged_ready"
+
+    def _fill_lever(
+        self,
+        page: Page,
+        url: str,
+        company: str,
+        job_title: str,
+        resume_path: str,
+        report: Dict[str, Any]
+    ) -> None:
+        parts = urllib.parse.urlsplit(url)
+        clean_path = parts.path.rstrip("/")
+        if not clean_path.endswith("/apply"):
+            clean_path = clean_path + "/apply"
+        apply_url = urllib.parse.urlunsplit((parts.scheme, parts.netloc, clean_path, parts.query, ""))
+
+        page.goto(apply_url, wait_until="domcontentloaded", timeout=25000)
+        page.wait_for_timeout(2500)
+        self._simulate_human_reading(page)
+
+        # Fallback if page is still on the Lever job overview screen
+        if page.locator("input[name='name'], input#resume-upload-input").count() == 0:
+            apply_link = page.locator("a.postings-btn[href*='/apply'], a:has-text('Apply for this job')").first
+            if apply_link.count() > 0:
+                apply_link.click()
+                page.wait_for_timeout(2500)
+
+        report["final_url"] = page.url
+
+        # 1. Upload Resume PDF first (Lever parses resume automatically on upload; wait for 'Analyzing resume...' to finish so it never overwrites our fields!)
+        res_input = page.locator("input#resume-upload-input, input[name='resume'][type='file']").first
+        if res_input.count() > 0:
+            self._human_upload_file(page, res_input, resume_path)
+            page.wait_for_timeout(3800)
+            report["fields_filled"].append({
+                "field": "resume",
+                "label": "Resume/CV",
+                "value": os.path.basename(resume_path),
+                "type": "file"
+            })
+
+        # 2. Fill Standard Lever Profile Fields
+        portal_email = (
+            self.qe.profile["contact"].get("portal_email", "junk@example.com")
+            if self.qe.profile["contact"].get("use_junk_for_portals")
+            else self.qe.profile["contact"]["email"]
+        )
+        standard_lever = [
+            ("input[name='name']", "Full name", self.qe.profile["identity"]["full_name"]),
+            ("input[name='email']", "Email", portal_email),
+            ("input[name='phone']", "Phone", self.qe.profile["contact"]["phone"]),
+            ("input[name='org']", "Current company", self.qe.profile["current_employment"]["company"]),
+            ("input[name='urls[LinkedIn]']", "LinkedIn URL", self.qe.profile["links"]["linkedin"]),
+            ("input[name='urls[GitHub]']", "GitHub URL", self.qe.profile["links"]["github"]),
+            ("input[name='urls[Portfolio]']", "Portfolio URL", self.qe.profile["links"]["portfolio"]),
+        ]
+        for sel, lbl, val in standard_lever:
+            loc = page.locator(sel).first
+            if loc.count() > 0 and loc.is_visible():
+                self._human_type(page, loc, val)
+                report["fields_filled"].append({"field": sel, "label": lbl, "value": val, "type": "text"})
+
+        # Location input on Lever has autocomplete dropdown
+        loc_input = page.locator("input#location-input, input[name='location']").first
+        if loc_input.count() > 0 and loc_input.is_visible():
+            loc_val = self.qe.profile["contact"]["location_string"]
+            self._human_type(page, loc_input, loc_val)
+            page.wait_for_timeout(700)
+            dropdown_opt = page.locator(".dropdown-results div, .location-results div").first
+            if dropdown_opt.count() > 0 and dropdown_opt.is_visible():
+                dropdown_opt.click()
+            report["fields_filled"].append({"field": "location", "label": "Current location", "value": loc_val, "type": "location"})
+
+        # 3. Custom Question Cards (.application-question.custom-question or cards[...])
+        cards = page. evaluate("""() => {
+            return Array.from(document.querySelectorAll('.application-question')).map((q, idx) => {
+                const qText = (q.querySelector('.text')?.innerText || '').replace(/\\s+/g, ' ').trim();
+                const radios = Array.from(q.querySelectorAll('input[type="radio"]')).map(r => ({
+                    name: r.name,
+                    value: r.value,
+                    label: (r.closest('label')?.innerText || r.value || '').trim()
+                }));
+                const checkboxes = Array.from(q.querySelectorAll('input[type="checkbox"]')).map(c => ({
+                    name: c.name,
+                    value: c.value,
+                    label: (c.closest('label')?.innerText || c.value || '').trim()
+                }));
+                const selects = Array.from(q.querySelectorAll('select')).map(s => ({
+                    name: s.name,
+                    options: Array.from(s.options).map(o => o.text.trim()).filter(t => t && !t.startsWith('Select'))
+                }));
+                const texts = Array.from(q.querySelectorAll('input[type="text"], textarea')).map(t => ({
+                    name: t.name,
+                    tag: t.tagName.toLowerCase()
+                }));
+                return { idx, qText, radios, checkboxes, selects, texts };
+            });
+        }""")
+
+        for c in cards:
+            q_text = c["qText"]
+            # Handle radio groups inside card
+            if c["radios"]:
+                r_name = c["radios"][0]["name"]
+                opts = [r["label"] or r["value"] for r in c["radios"]]
+                ans = self.qe.answer_question(q_text, "radio", opts, company, job_title, required=True, field_name=r_name)
+                if ans:
+                    clicked = page.evaluate("""({rName, target}) => {
+                        const radios = Array.from(document.querySelectorAll(`input[type="radio"][name="${CSS.escape(rName)}"]`));
+                        const match = radios.find(r => r.value.toLowerCase() === target.toLowerCase() || (r.closest('label')?.innerText || '').trim().toLowerCase() === target.toLowerCase());
+                        if (match) {
+                            match.click();
+                            return true;
+                        }
+                        return false;
+                    }""", {"rName": r_name, "target": ans})
+                    if clicked:
+                        report["fields_filled"].append({"field": r_name, "label": q_text[:80], "value": ans, "type": "radio"})
+
+            # Handle checkboxes inside card (supports both single consent checkboxes and multi-option groups like Pronouns)
+            if c["checkboxes"]:
+                if len(c["checkboxes"]) > 1:
+                    opts = [cb["label"] or cb["value"] for cb in c["checkboxes"]]
+                    cb_name = c["checkboxes"][0]["name"]
+                    ans = self.qe.answer_question(q_text or cb_name, "checkbox", opts, company, job_title, required=False, field_name=cb_name)
+                    if ans:
+                        clicked = page.evaluate("""({cName, target}) => {
+                            const cbs = Array.from(document.querySelectorAll(`input[type="checkbox"][name="${CSS.escape(cName)}"]`));
+                            const match = cbs.find(el => (el.closest('label')?.innerText || el.value || '').trim().toLowerCase() === target.toLowerCase());
+                            if (match && !match.checked) {
+                                match.click();
+                                return true;
+                            }
+                            return false;
+                        }""", {"cName": cb_name, "target": ans})
+                        if clicked:
+                            report["fields_filled"].append({"field": cb_name, "label": (q_text or cb_name)[:80], "value": ans, "type": "checkbox_group"})
+                else:
+                    cb = c["checkboxes"][0]
+                    cb_name = cb["name"]
+                    cb_lbl = q_text or cb["label"]
+                    ans = self.qe.answer_question(cb_lbl, "checkbox", [cb["label"]], company, job_title, required=True, field_name=cb_name)
+                    if ans:
+                        page.evaluate("""(cName) => {
+                            const el = document.querySelector(`input[type="checkbox"][name="${CSS.escape(cName)}"]`);
+                            if (el && !el.checked) el.click();
+                        }""", cb_name)
+                        report["fields_filled"].append({"field": cb_name, "label": cb_lbl[:80], "value": "Checked", "type": "checkbox"})
+
+            # Handle selects (including EEO selects)
+            for s in c["selects"]:
+                s_name = s["name"]
+                s_opts = s["options"]
+                ans = self.qe.answer_question(q_text or s_name, "select", s_opts, company, job_title, required=False, field_name=s_name)
+                if ans:
+                    try:
+                        page.locator(f"select[name='{s_name}']").first.select_option(label=ans, timeout=2000)
+                        report["fields_filled"].append({"field": s_name, "label": q_text or s_name, "value": ans, "type": "select"})
+                    except Exception as e:
+                        report["errors"].append(f"Lever select {s_name} error: {e}")
+
+            # Handle custom text/textarea inside custom card (propagating parent question for 'If yes, please explain...' follow-ups!)
+            if q_text and c["texts"]:
+                prev_filled = report["fields_filled"][-1] if report["fields_filled"] else None
+                q_low = q_text.strip().lower()
+                is_followup = q_low.startswith(("if yes", "if so", "please explain", "please describe", "please elaborate"))
+                effective_q = q_text
+                if is_followup and prev_filled:
+                    prev_val = str(prev_filled.get("value") or "").strip().lower()
+                    if prev_val.startswith("no") and q_low.startswith(("if yes", "if so")):
+                        continue
+                    effective_q = f"{prev_filled.get('label', '')} — {q_text}"
+                for t in c["texts"]:
+                    t_name = t["name"]
+                    if t_name in ("name", "email", "phone", "org", "location") or t_name.startswith("urls["):
+                        continue
+                    ans = self.qe.answer_question(effective_q, t["tag"], [], company, job_title, required=True, field_name=t_name)
+                    if ans:
+                        loc = page.locator(f"[name='{t_name}']").first
+                        if loc.count() > 0:
+                            self._human_type(page, loc, ans)
+                            report["fields_filled"].append({"field": t_name, "label": effective_q[:80], "value": ans[:100], "type": t["tag"]})
+
+        # 4. Fill Lever 'Additional information' (textarea[name='comments']) with relocation & executive summary
+        try:
+            comm_loc = page.locator("textarea[name='comments'], textarea#additional-information").first
+            if comm_loc.count() > 0 and comm_loc.is_visible():
+                comm_ans = self.qe.answer_question("Additional information", "textarea", [], company, job_title, required=False, field_name="comments")
+                if comm_ans:
+                    self._human_type(page, comm_loc, comm_ans)
+                    report["fields_filled"].append({"field": "comments", "label": "Additional information", "value": comm_ans[:100], "type": "textarea"})
+        except Exception:
+            pass
+
+        # 5. Post-parse verification guard: ensure Lever's async resume parser didn't wipe Location or strip 'https://' from LinkedIn URL
+        try:
+            li_loc = page.locator("input[name='urls[LinkedIn]']").first
+            if li_loc.count() > 0 and li_loc.is_visible():
+                cur_li = (li_loc.input_value() or "").strip()
+                if not cur_li.startswith("http"):
+                    self._human_type(page, li_loc, self.qe.profile["links"]["linkedin"])
+            loc_verify = page.locator("input#location-input, input[name='location']").first
+            if loc_verify.count() > 0 and loc_verify.is_visible():
+                cur_loc_val = (loc_verify.input_value() or "").strip()
+                if not cur_loc_val:
+                    loc_val = self.qe.profile["contact"]["location_string"]
+                    self._human_type(page, loc_verify, loc_val)
+                    page.wait_for_timeout(1000)
+                    dropdown_opt = page.locator(".dropdown-results div, .location-results div").first
+                    if dropdown_opt.count() > 0 and dropdown_opt.is_visible():
+                        dropdown_opt.click()
+                        page.wait_for_timeout(300)
+        except Exception:
+            pass
+
+        if page.locator("#hcaptchaSubmitBtn, iframe[src*='hcaptcha'], iframe[src*='recaptcha']").count() > 0:
+            report["captcha_detected"] = True
+
+        report["status"] = "staged_ready"
+
+    def _fill_ashby(
+        self,
+        page: Page,
+        url: str,
+        company: str,
+        job_title: str,
+        resume_path: str,
+        report: Dict[str, Any]
+    ) -> None:
+        parts = urllib.parse.urlsplit(url)
+        clean_path = parts.path.rstrip("/")
+        if not clean_path.endswith("/application"):
+            clean_path = clean_path + "/application"
+        app_url = urllib.parse.urlunsplit((parts.scheme, parts.netloc, clean_path, parts.query, ""))
+
+        page.goto(app_url, wait_until="domcontentloaded", timeout=25000)
+        page.wait_for_timeout(3000)
+
+        # Fallback if page is still on Ashby Overview tab
+        if page.locator("input#_systemfield_name, .ashby-application-form-field-entry").count() == 0:
+            app_tab = page.locator("a:has-text('Application'), button:has-text('Application'), a:has-text('Apply')").first
+            if app_tab.count() > 0:
+                app_tab.click()
+                page.wait_for_timeout(2500)
+
+        report["final_url"] = page.url
+
+        if page.locator("input#_systemfield_name, .ashby-application-form-field-entry, input[type='file']").count() == 0:
+            report["status"] = "closed_or_expired"
+            report["errors"].append("Ashby job posting is closed or no longer accepting applications.")
+            return
+
+        # 1. Upload Resume PDF specifically to #_systemfield_resume (NOT the top autofill dropzone)
+        res_input = page.locator("input#_systemfield_resume[type='file']").first
+        if res_input.count() > 0:
+            self._human_upload_file(page, res_input, resume_path)
+            page.wait_for_timeout(1000)
+            report["fields_filled"].append({
+                "field": "_systemfield_resume",
+                "label": "Resume",
+                "value": os.path.basename(resume_path),
+                "type": "file"
+            })
+
+        # 2. Iterate through all Ashby field containers (.ashby-application-form-field-entry and fieldsets)
+        entries = page.evaluate("""() => {
+            const containers = Array.from(document.querySelectorAll('.ashby-application-form-field-entry, fieldset'));
+            return containers.map((c, idx) => {
+                c.setAttribute('data-agy-entry-idx', String(idx));
+                const lblEl = c.querySelector('label, legend');
+                const label = (lblEl?.innerText || '').replace(/\\s+/g, ' ').trim();
+                const isOpt = label.toLowerCase().includes('(optional)') || label.toLowerCase().startsWith('optional');
+                const req = !isOpt && Boolean(
+                    lblEl?.className?.includes('required') ||
+                    c.innerHTML.includes('required') ||
+                    c.querySelector('[required], [aria-required="true"]')
+                );
+                const buttons = Array.from(c.querySelectorAll('button')).map(b => (b.innerText || '').trim()).filter(Boolean);
+                const inputs = Array.from(c.querySelectorAll('input, textarea, select')).map(i => ({
+                    tag: i.tagName.toLowerCase(),
+                    type: i.type || '',
+                    id: i.id || '',
+                    name: i.name || '',
+                    role: i.getAttribute('role') || '',
+                    placeholder: i.placeholder || '',
+                    radioLabel: (i.closest('label')?.innerText || '').replace(/\\s+/g, ' ').trim()
+                }));
+                return { idx, label, req, buttons, inputs };
+            });
+        }""")
+
+        for entry in entries:
+            idx = entry["idx"]
+            label = entry["label"]
+            is_req = bool(entry.get("req", True))
+            buttons = entry["buttons"]
+            inputs = entry["inputs"]
+            container_sel = f"[data-agy-entry-idx='{idx}']"
+
+            if not label and not inputs:
+                continue
+
+            # Skip resume upload field (already uploaded)
+            if any(i["id"] == "_systemfield_resume" or i["type"] == "file" for i in inputs):
+                continue
+
+            # Case A: Ashby Yes/No Button Pair
+            if "Yes" in buttons and "No" in buttons:
+                ans = self.qe.answer_question(label, "radio", ["Yes", "No"], company, job_title, required=is_req)
+                if ans in ("Yes", "No"):
+                    btn_loc = page.locator(f"{container_sel} button", has_text=re.compile(f"^{ans}$", re.I)).first
+                    if btn_loc.count() > 0:
+                        btn_loc.scroll_into_view_if_needed(timeout=2000)
+                        btn_loc.click()
+                        report["fields_filled"].append({"field": f"ashby_yesno_{idx}", "label": label[:80], "value": ans, "type": "button_pair"})
+                continue
+
+            # Case B: Combobox (e.g. Location / State / Country autocomplete)
+            combo_inputs = [i for i in inputs if i["role"] == "combobox" or "start typing" in i["placeholder"].lower()]
+            if combo_inputs:
+                ans = self.qe.answer_question(label, "combobox", [], company, job_title, required=is_req)
+                if ans:
+                    c_loc = page.locator(f"{container_sel} input").first
+                    c_loc.scroll_into_view_if_needed(timeout=2000)
+                    c_loc.click()
+                    if "austin" in ans.lower() or "tx" in ans.lower() or "texas" in ans.lower():
+                        candidates = ["Austin, Texas", "Texas", "United States", "Austin, TX", "Remote"]
+                    else:
+                        candidates = [ans]
+                    picked_combo = False
+                    for cand in candidates:
+                        c_loc.fill("")
+                        c_loc.press_sequentially(cand, delay=random.randint(40, 75))
+                        page.wait_for_timeout(850)
+                        opt_loc = page.locator("[role='option']:not(.ashby-application-form-input-yesno-option)").first
+                        if opt_loc.count() > 0 and opt_loc.is_visible():
+                            opt_text = opt_loc.inner_text().strip()
+                            opt_loc.click()
+                            page.wait_for_timeout(300)
+                            report["fields_filled"].append({"field": f"ashby_combo_{idx}", "label": label[:80], "value": opt_text, "type": "combobox"})
+                            picked_combo = True
+                            break
+                    if not picked_combo:
+                        c_loc.press("ArrowDown")
+                        c_loc.press("Enter")
+                        report["fields_filled"].append({"field": f"ashby_combo_{idx}", "label": label[:80], "value": candidates[0], "type": "combobox_key"})
+                continue
+
+            # Case C: Standard Text / Email / Tel / Date / Textarea (run BEFORE radios/checkboxes so combined Phone + SMS radio containers fill both!)
+            text_inputs = [
+                i for i in inputs
+                if i["tag"] in ("input", "textarea")
+                and i["type"] not in ("file", "checkbox", "radio", "hidden")
+                and i["role"] != "combobox"
+                and "start typing" not in (i["placeholder"] or "").lower()
+            ]
+            for ti in text_inputs:
+                tid = ti["id"]
+                tname = ti["name"] or tid
+                prev_filled = report["fields_filled"][-1] if report["fields_filled"] else None
+                lbl_low = label.strip().lower()
+                is_followup = lbl_low.startswith(("if yes", "if so", "please explain", "please describe", "please elaborate"))
+                effective_lbl = label
+                if is_followup and prev_filled:
+                    prev_val = str(prev_filled.get("value") or "").strip().lower()
+                    if prev_val.startswith("no") and lbl_low.startswith(("if yes", "if so")):
+                        if not is_req:
+                            continue
+                        effective_lbl = f"{label} (Not applicable)"
+                    else:
+                        effective_lbl = f"{prev_filled.get('label', '')} — {label}"
+                ans = self.qe.answer_question(effective_lbl, ti["type"] or ti["tag"], [], company, job_title, required=is_req, field_name=tname)
+                if ans == "__SKIP_REQUIRED_COVER_LETTER__":
+                    report["status"] = "skipped_cover_letter_required"
+                    report.setdefault("warnings", []).append(f"Skipped: Required Cover Letter ({label})")
+                    return
+                if ans:
+                    loc = page.locator(f"[id=\"{tid}\"]" if tid else f"{container_sel} {ti['tag']}").first
+                    if loc.count() > 0:
+                        loc.scroll_into_view_if_needed(timeout=2000)
+                        self._human_type(page, loc, ans)
+                        if "pick date" in (ti["placeholder"] or "").lower():
+                            loc.press("Enter")
+                        report["fields_filled"].append({"field": tid or tname, "label": effective_lbl[:80], "value": ans[:100], "type": ti["tag"]})
+
+            # Case D: Radio button group(s) (e.g. Veteran Status, EEO, or SMS/WhatsApp consent under Phone)
+            radios = [i for i in inputs if i["type"] == "radio"]
+            if radios:
+                # Extract labels and group by radio name so multi-group containers (smsConsent + whatsAppConsent) fill all groups
+                r_groups = page.evaluate("""(cSel) => {
+                    const c = document.querySelector(cSel);
+                    if (!c) return {};
+                    const rInputs = Array.from(c.querySelectorAll('input[type="radio"]'));
+                    const groups = {};
+                    rInputs.forEach((r, rIdx) => {
+                        const rKey = `${cSel}_r_${rIdx}`;
+                        r.setAttribute('data-agy-radio-key', rKey);
+                        let lbl = '';
+                        if (r.id) {
+                            const l = document.querySelector(`label[for="${CSS.escape(r.id)}"]`);
+                            if (l) lbl = l.innerText.trim();
+                        }
+                        if (!lbl && r.closest('label')) lbl = r.closest('label').innerText.trim();
+                        if (!lbl && r.parentElement) lbl = r.parentElement.innerText.trim();
+                        const gName = r.name || 'default_group';
+                        if (!groups[gName]) groups[gName] = [];
+                        groups[gName].push({ id: r.id, name: gName, key: rKey, label: lbl });
+                    });
+                    return groups;
+                }""", container_sel)
+                for g_name, r_opts_map in r_groups.items():
+                    opts = [r["label"] for r in r_opts_map if r["label"]]
+                    opts_desc = f"{g_name} " + " ".join(opts)
+                    ans = self.qe.answer_question(label, "radio", opts, company, job_title, required=True, field_name=g_name, description=opts_desc)
+                    if ans:
+                        target_radio = next((r for r in r_opts_map if r["label"].lower() == ans.lower() or ans.lower() in r["label"].lower()), None)
+                        if target_radio:
+                            clicked = False
+                            if target_radio.get("id"):
+                                lbl_click = page.locator(f"label[for=\"{target_radio['id']}\"]").first
+                                if lbl_click.count() > 0:
+                                    lbl_click.click()
+                                    clicked = True
+                            if not clicked:
+                                r_loc = page.locator(f"input[data-agy-radio-key=\"{target_radio['key']}\"]").first
+                                if r_loc.count() > 0:
+                                    r_loc.scroll_into_view_if_needed(timeout=2000)
+                                    r_loc.click(force=True)
+                            report["fields_filled"].append({"field": target_radio.get("id") or g_name, "label": f"{label[:50]} ({g_name})", "value": target_radio["label"], "type": "radio"})
+
+            # Case E: Standalone Checkbox (e.g. Arbitration Agreement / Certification)
+            checkboxes = [i for i in inputs if i["type"] == "checkbox"]
+            if checkboxes:
+                for cb in checkboxes:
+                    cb_id = cb["id"]
+                    cb_label = cb["name"] or label
+                    ans = self.qe.answer_question(cb_label, "checkbox", ["Yes"], company, job_title, required=True)
+                    if ans == "Yes" and cb_id:
+                        lbl_loc = page.locator(f"label[for=\"{cb_id}\"]").first
+                        if lbl_loc.count() > 0:
+                            lbl_loc.click()
+                        else:
+                            page.locator(f"[id=\"{cb_id}\"]").first.check(force=True)
+                        report["fields_filled"].append({"field": cb_id, "label": cb_label[:80], "value": "Checked", "type": "checkbox"})
+
+        if page.locator("[name='g-recaptcha-response'], iframe[src*='recaptcha'], iframe[src*='hcaptcha']").count() > 0:
+            report["captcha_detected"] = True
+
+        report["status"] = "staged_ready"
+
+    def _fill_smartrecruiters(
+        self,
+        page: Page,
+        url: str,
+        company: str,
+        job_title: str,
+        resume_path: str,
+        report: Dict[str, Any]
+    ) -> None:
+        page.goto(url, wait_until="domcontentloaded", timeout=25000)
+        page.wait_for_timeout(3000)
+        self._simulate_human_reading(page)
+
+        # Navigate from job posting page to OneClick application form if needed
+        if "/oneclick-ui/" not in (page.url or "").lower():
+            apply_btn = page.locator("a#st-apply, a[href*='/oneclick-ui/'], a:has-text(\"I'm interested\")").first
+            if apply_btn.count() > 0:
+                href = apply_btn.get_attribute("href") or ""
+                if href.startswith("http"):
+                    page.goto(href, wait_until="domcontentloaded", timeout=25000)
+                else:
+                    apply_btn.click()
+                page.wait_for_timeout(4500)
+
+        report["final_url"] = page.url
+        ident = self.qe.profile["identity"]
+        contact = self.qe.profile["contact"]
+        links = self.qe.profile["links"]
+
+        # 1. Upload Resume PDF to dropzone (spl-dropzone-file-input-1)
+        res_inp = page.locator("input#spl-dropzone-file-input-1, input[type='file']").last
+        if res_inp.count() > 0:
+            self._human_upload_file(page, res_inp, resume_path)
+            page.wait_for_timeout(2000)
+            report["fields_filled"].append({
+                "field": "resume",
+                "label": "Resume",
+                "value": os.path.basename(resume_path),
+                "type": "file"
+            })
+
+        # 2. Fill Personal Information Shadow-DOM Inputs
+        portal_email = (
+            contact.get("portal_email", "junk@example.com")
+            if contact.get("use_junk_for_portals")
+            else contact["email"]
+        )
+        sr_fields = [
+            ("input#first-name-input", "First name", ident["first_name"]),
+            ("input#last-name-input", "Last name", ident["last_name"]),
+            ("input#email-input", "Email", portal_email),
+            ("input#confirm-email-input", "Confirm email", portal_email),
+            ("input[type='tel']", "Phone number", contact["phone"]),
+            ("input#linkedin-input", "LinkedIn", links["linkedin"]),
+            ("input#website-input", "Website", links["portfolio"]),
+        ]
+        for sel, lbl, val in sr_fields:
+            loc = page.locator(sel).first
+            if loc.count() > 0 and loc.is_visible():
+                self._human_type(page, loc, val)
+                report["fields_filled"].append({"field": sel, "label": lbl, "value": val, "type": "input"})
+
+        # 3. Location Autocomplete (data-test="location-autocomplete")
+        loc_auto = page.locator("[data-test='location-autocomplete'] input, input#spl-form-element_10").first
+        if loc_auto.count() > 0 and loc_auto.is_visible():
+            self._human_type(page, loc_auto, "Austin, TX")
+            page.wait_for_timeout(1200)
+            opt = page.locator("[role='option'], .spl-autocomplete-option").first
+            if opt.count() > 0 and opt.is_visible():
+                opt.click()
+            else:
+                loc_auto.press("ArrowDown")
+                loc_auto.press("Enter")
+            report["fields_filled"].append({"field": "location", "label": "City", "value": "Austin, TX", "type": "combobox"})
+
+        report["status"] = "staged_ready"
+
+    def _fill_generic_ats(
+        self,
+        page: Page,
+        url: str,
+        ats: str,
+        company: str,
+        job_title: str,
+        resume_path: str,
+        report: Dict[str, Any]
+    ) -> None:
+        """
+        Universal Heuristic Multi-ATS Form Filler for Workable (apply.workable.com),
+        Rippling (ats.rippling.com), Jobvite (app.jobvite.com), BambooHR, Paylocity,
+        iCIMS, UKG/UltiPro, Dayforce, ADP, and custom corporate career portals.
+        """
+        page.goto(url, wait_until="domcontentloaded", timeout=25000)
+        page.wait_for_timeout(3000)
+        self._simulate_human_reading(page)
+
+        # Click any prominent "Apply" / "Apply Now" / "Apply for this job" button to reveal the application form
+        for sel in (
+            "a[data-ui='application-form-tab']",
+            "button[data-ui='overview-apply-now']",
+            "a:has-text('Apply for this job')",
+            "button:has-text('Apply for this job')",
+            "a:has-text('Apply Now')",
+            "button:has-text('Apply Now')",
+            "a:has-text('Apply')",
+        ):
+            try:
+                btn = page.locator(sel).first
+                if btn.count() > 0 and btn.is_visible() and page.locator("input[type='file'], input[name*='name' i], input[name*='email' i]").count() == 0:
+                    btn.click(timeout=3000)
+                    page.wait_for_timeout(3000)
+                    break
+            except Exception:
+                pass
+
+        report["final_url"] = page.url
+
+        # 1. Upload Resume PDF to first non-cover-letter file input (and NEVER upload to Cover Letter; skip if Cover Letter is required!)
+        has_required_cover_letter = False
+        try:
+            file_inps = page.locator("input[type='file']")
+            for idx in range(file_inps.count()):
+                fi = file_inps.nth(idx)
+                fid = (fi.get_attribute("id") or "") + " " + (fi.get_attribute("name") or "") + " " + (fi.get_attribute("data-ui") or "") + " " + (fi.get_attribute("data-testid") or "")
+                if "avatar" in fid.lower() or "photo" in fid.lower():
+                    continue
+                if "cover" in fid.lower():
+                    is_req_cov = page.evaluate("""(el) => {
+                        const w = el.closest('[data-testid="field"], .field, label');
+                        return w ? (w.innerText || '').includes('*') : false;
+                    }""", fi.element_handle())
+                    if is_req_cov:
+                        has_required_cover_letter = True
+                    continue
+                self._human_upload_file(page, fi, resume_path)
+                page.wait_for_timeout(2000)
+                report["fields_filled"].append({
+                    "field": "resume",
+                    "label": "Resume/CV",
+                    "value": os.path.basename(resume_path),
+                    "type": "file"
+                })
+        except Exception:
+            pass
+
+        if has_required_cover_letter:
+            report["status"] = "skipped_cover_letter_required"
+            report.setdefault("warnings", []).append("Skipped: Required Cover Letter file upload")
+            return
+
+        # 2. Extract and fill all visible inputs, textareas, selects, and div[role='combobox'] using QuestionEngine + SelfHealer
+        dom_fields = page.evaluate("""() => {
+            const els = Array.from(document.querySelectorAll('input, textarea, select, [role="combobox"]'));
+            return els.map((el, idx) => {
+                if (el.type === 'hidden' || el.type === 'file' || el.type === 'submit' || el.type === 'button') return null;
+                if (el.getAttribute('data-testid') === 'input-select-search-input') return null;
+                if (el.offsetParent === null) return null;
+                const key = `gen_${idx}`;
+                el.setAttribute('data-agy-gen-key', key);
+                let label = el.getAttribute('aria-label') || el.getAttribute('placeholder') || '';
+                const ariaLabelledBy = el.getAttribute('aria-labelledby');
+                if (!label && ariaLabelledBy) {
+                    label = ariaLabelledBy
+                        .split(/\\s+/)
+                        .map(id => document.getElementById(id)?.innerText || '')
+                        .join(' ')
+                        .trim();
+                }
+                if (label.toLowerCase() === 'textbox' || label.toLowerCase() === 'select' || label.toLowerCase() === 'select...') label = '';
+                if (el.id) {
+                    const l = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
+                    if (l) label = l.innerText.trim() || label;
+                }
+                const wrap = el.closest('[data-testid="field"]') || el.closest('label, .field, [class*="form-group"], [data-ui]') || el.closest('[class*="field"]');
+                const searchScopes = [wrap, wrap ? wrap.parentElement : null].filter(Boolean);
+                for (const scope of searchScopes) {
+                    if (label) break;
+                    const cands = Array.from(scope.querySelectorAll('label, p, [data-testid="label"], [class*="label"]'));
+                    for (const c of cands) {
+                        if (el.contains(c)) continue;
+                        const t = (c.innerText || '').trim();
+                        if (t && !['select', 'select...', 'textbox'].includes(t.toLowerCase())) {
+                            label = t;
+                            break;
+                        }
+                    }
+                    if (!label) {
+                        const firstLine = (scope.innerText || '').replace(/\s*Select\.{0,3}\s*$/i, '').split('\\n')[0].trim();
+                        if (firstLine && !['select', 'select...'].includes(firstLine.toLowerCase())) label = firstLine;
+                    }
+                }
+                const isSingleFieldWrap = wrap && wrap.querySelectorAll('input:not([type="hidden"]), textarea, select').length <= 1;
+                const wrapText = isSingleFieldWrap ? (wrap.innerText || '') : '';
+                const opts = el.tagName === 'SELECT'
+                    ? Array.from(el.options).map(o => o.text.trim()).filter(Boolean)
+                    : [];
+                return {
+                    key,
+                    tag: el.tagName.toLowerCase(),
+                    type: el.tagName === 'TEXTAREA' ? 'textarea' : (el.getAttribute('type') || 'text'),
+                    id: el.id || '',
+                    name: el.getAttribute('name') || el.getAttribute('data-ui') || el.getAttribute('data-testid') || '',
+                    role: el.getAttribute('role') || '',
+                    required: el.required || el.getAttribute('aria-required') === 'true' || label.includes('*') || wrapText.includes('*'),
+                    label: label.replace(/\\s+/g, ' ').trim(),
+                    options: opts
+                };
+            }).filter(Boolean);
+        }""")
+
+        for f in dom_fields:
+            lbl_low = (f["label"] or "").lower()
+            ans = self.qe.answer_question(
+                label=f["label"] or f["name"],
+                field_type="select" if (f["role"] == "combobox" or f["options"]) else f["type"],
+                options=f["options"],
+                company=company,
+                job_title=job_title,
+                required=f["required"],
+                field_name=f["name"]
+            )
+            if not ans:
+                continue
+            if ans == "__SKIP_REQUIRED_COVER_LETTER__":
+                report["status"] = "skipped_cover_letter_required"
+                report.setdefault("warnings", []).append(f"Skipped: Required Cover Letter ({f['label']})")
+                return
+            sel = f"[data-agy-gen-key='{f['key']}']"
+            try:
+                if f["role"] == "combobox":
+                    ok, chosen, _ = self.healer.fill_react_combobox(page, sel, ans, ats, company, f["label"])
+                    if ok:
+                        report["fields_filled"].append({"field": f["name"] or f["key"], "label": f["label"], "value": chosen, "type": "combobox"})
+                elif f["tag"] == "select":
+                    page.locator(sel).first.select_option(label=ans, timeout=2000)
+                    report["fields_filled"].append({"field": f["name"] or f["key"], "label": f["label"], "value": ans, "type": "select"})
+                elif f["type"] == "checkbox":
+                    if str(ans).lower() in ("yes", "true", "checked"):
+                        page.locator(sel).first.check(force=True)
+                        report["fields_filled"].append({"field": f["name"] or f["key"], "label": f["label"], "value": "Checked", "type": "checkbox"})
+                elif f["type"] != "radio":
+                    loc = page.locator(sel).first
+                    self._human_type(page, loc, ans)
+                    if "location" in lbl_low or "city" in lbl_low:
+                        page.wait_for_timeout(900)
+                        opt_loc = page.locator("[role='option'], [data-testid*='option'], ul[role='listbox'] li").first
+                        if opt_loc.count() > 0 and opt_loc.is_visible():
+                            opt_loc.click()
+                            page.wait_for_timeout(300)
+                    report["fields_filled"].append({"field": f["name"] or f["key"], "label": f["label"], "value": ans[:100], "type": f["tag"]})
+            except Exception:
+                pass
+
+        # 3. Handle Rippling / Workable / Generic [role='radiogroup'] and <fieldset> radio blocks
+        try:
+            rgroups = page.locator("[role='radiogroup'], fieldset:has(input[type='radio'])")
+            for r_idx in range(rgroups.count()):
+                rg = rgroups.nth(r_idx)
+                rg_info = page.evaluate("""(el) => {
+                    let label = '';
+                    const al = el.getAttribute('aria-labelledby');
+                    if (al) {
+                        label = al.split(/\\s+/).map(id => document.getElementById(id)?.innerText || '').join(' ').trim();
+                    }
+                    if (!label) {
+                        const leg = el.querySelector('legend');
+                        if (leg && leg.innerText.trim()) label = leg.innerText.trim();
+                    }
+
+                    // Extract actual radio option labels
+                    const radElements = Array.from(el.querySelectorAll("[role='radio'], input[type='radio']"));
+                    const options = [];
+                    const seen = new Set();
+                    for (const r of radElements) {
+                        let optText = '';
+                        const rAl = r.getAttribute('aria-labelledby');
+                        if (rAl) {
+                            optText = rAl.split(/\\s+/).map(id => document.getElementById(id)?.innerText || '').join(' ').trim();
+                        }
+                        if (!optText) {
+                            const l = r.closest('label') || (r.id ? document.querySelector(`label[for="${CSS.escape(r.id)}"]`) : null);
+                            if (l) optText = l.innerText.trim();
+                        }
+                        if (!optText) optText = r.innerText.trim();
+                        if (!optText) optText = (r.getAttribute('aria-label') || r.value || '').trim();
+                        if (optText && !seen.has(optText.toLowerCase())) {
+                            seen.add(optText.toLowerCase());
+                            options.push(optText);
+                        }
+                    }
+
+                    // Helper to check if text is just option words like 'Yes', 'No', 'Yes/No'
+                    const isPureOptionText = (t) => {
+                        if (!t) return true;
+                        const stripped = t.replace(/[\\s\\*\\-\\/\n\r\t]/g, '').toLowerCase();
+                        return stripped === 'yes' || stripped === 'no' || stripped === 'yesno' || stripped === 'noyes' || stripped === '';
+                    };
+
+                    // Search parent container for real question prompt if label is missing or is just options
+                    if (!label || isPureOptionText(label)) {
+                        label = '';
+                        const container = el.closest('[data-testid*="field"], [data-testid*="question"], [class*="question"], [class*="field"], [class*="form-group"], [class*="form-item"], [class*="form-control"], [class*="card"], [class*="sc-"], fieldset') || el.parentElement;
+                        if (container) {
+                            const candidates = Array.from(container.querySelectorAll('label, legend, [class*="label"], [class*="title"], [class*="header"], [class*="question"], h1, h2, h3, h4, h5, h6, p, strong, span'));
+                            for (const cand of candidates) {
+                                if (cand.closest("[role='radio'], input[type='radio']") || cand.querySelector("[role='radio'], input[type='radio']")) continue;
+                                const txt = (cand.innerText || '').trim();
+                                if (txt && txt.length > 2 && txt.length < 350 && !isPureOptionText(txt)) {
+                                    label = txt;
+                                    break;
+                                }
+                            }
+                            if (!label) {
+                                let cText = (container.innerText || '').trim();
+                                for (const opt of options) {
+                                    if (opt) {
+                                        cText = cText.replace(new RegExp(opt.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&'), 'gi'), ' ');
+                                    }
+                                }
+                                cText = cText.replace(/[\\*\\✱\\n\\r\\t]+/g, ' ').replace(/\\s{2,}/g, ' ').trim();
+                                if (cText && cText.length > 3 && !isPureOptionText(cText)) {
+                                    label = cText;
+                                }
+                            }
+                        }
+                    }
+
+                    // Preceding siblings search
+                    if (!label || isPureOptionText(label)) {
+                        let cur = el;
+                        for (let depth = 0; depth < 5 && cur && cur !== document.body; depth++) {
+                            let sib = cur.previousElementSibling;
+                            while (sib) {
+                                const sibText = (sib.innerText || '').trim();
+                                if (sibText && sibText.length < 350 && !isPureOptionText(sibText)) {
+                                    label = sibText;
+                                    break;
+                                }
+                                sib = sib.previousElementSibling;
+                            }
+                            if (label) break;
+                            cur = cur.parentElement;
+                        }
+                    }
+
+                    return { label, options };
+                }""", rg.element_handle())
+
+                rg_text = rg_info.get("label") or ""
+                rg_opts = rg_info.get("options") or ["Yes", "No"]
+
+                # Python-side fallback: if label is still degraded or contains only option text
+                if not rg_text or re.match(r"^(?:yes|no|select|option|\s|\*|\/|-)+$", rg_text, re.I):
+                    try:
+                        p_loc = rg.locator("xpath=ancestor::*[contains(@class, 'question') or contains(@class, 'field') or contains(@class, 'form-group') or contains(@data-testid, 'question') or contains(@data-testid, 'field') or self::fieldset][1]")
+                        if p_loc.count() == 0:
+                            p_loc = rg.locator("xpath=..")
+                        p_raw = p_loc.inner_text(timeout=800)
+                        for opt in rg_opts:
+                            p_raw = re.sub(re.escape(opt), " ", p_raw, flags=re.I)
+                        p_clean = re.sub(r"[\*\✱\n\r\t]+", " ", p_raw).strip()
+                        if len(p_clean) > 3 and not re.match(r"^(?:yes|no|\s)+$", p_clean, re.I):
+                            rg_text = p_clean
+                    except Exception:
+                        pass
+
+                ans = self.qe.answer_question(rg_text, "radio", rg_opts, company, job_title, required=True)
+                if ans:
+                    r_opt = rg.locator(f"[role='radio']:has-text('{ans}'), label:has-text('{ans}'), [data-value='{ans.lower()}']").first
+                    if r_opt.count() > 0 and r_opt.is_visible():
+                        r_opt.click()
+                        report["fields_filled"].append({"field": f"radiogroup_{r_idx}", "label": rg_text[:60], "value": ans, "type": "radio"})
+                    else:
+                        # Fallback: click first matching radio by text or value
+                        r_sub = rg.locator(f":has-text('{ans}')").last
+                        if r_sub.count() > 0 and r_sub.is_visible():
+                            r_sub.click()
+                            report["fields_filled"].append({"field": f"radiogroup_{r_idx}", "label": rg_text[:60], "value": ans, "type": "radio"})
+        except Exception:
+            pass
+
+        report["status"] = "staged_ready"
+
+    def _attempt_live_submit(self, page: Page, report: Dict[str, Any]) -> None:
+        """
+        Submits the populated form in the browser window when dry_run=False.
+        Ignores passive corner badges (e.g. 256x60 reCAPTCHA v3 anchor) and only
+        pauses if an active challenge popup (bframe > 250px tall) is blocking.
+        When running in a visible Chrome window (headless=False), if an 8-digit email
+        security code or user action is requested after clicking Submit, keeps the
+        window open so the user can complete it live.
+        """
+        active_challenge_popup = page.evaluate("""() => {
+            const frames = Array.from(document.querySelectorAll('iframe[src*="bframe"], iframe[src*="hcaptcha.com/captcha"]'));
+            return frames.some(f => {
+                const r = f.getBoundingClientRect();
+                return r.width > 200 && r.height > 250 && f.offsetParent !== null;
+            });
+        }""")
+        if active_challenge_popup:
+            report["captcha_detected"] = True
+            report["status"] = "staged_captcha_gate"
+            if not self.headless:
+                self._wait_for_human_or_confirmation(page, report, max_wait_sec=120)
+            return
+
+        submit_btn = page.locator(
+            "button.ashby-application-form-submit-button, "
+            "button#submit_app, "
+            "[data-test='footer-submit'], "
+            "[data-test='footer-next'], "
+            "button:has-text('Submit Application'), "
+            "button:has-text('Submit application'), "
+            "input[type='submit'], "
+            "button[type='submit']:not(:has-text('Upload')):not(:has-text('Yes')):not(:has-text('No'))"
+        ).first
+        if submit_btn.count() > 0 and submit_btn.is_visible():
+            if submit_btn.get_attribute("aria-disabled") == "true" or submit_btn.get_attribute("data-disabled") == "true" or not submit_btn.is_enabled():
+                report["status"] = "staged_ready"
+                return
+            # Pre-submit human reading/mouse entropy so reCAPTCHA v3 registers natural review dwell time before click
+            self._simulate_human_reading(page)
+            submit_btn.scroll_into_view_if_needed(timeout=2000)
+            page.wait_for_timeout(450)
+            try:
+                box = submit_btn.bounding_box(timeout=1500)
+                if box:
+                    page.mouse.move(box["x"] + box["width"] * 0.5, box["y"] + box["height"] * 0.5, steps=22)
+                    page.wait_for_timeout(180)
+            except Exception:
+                pass
+            submit_btn.click(timeout=5000)
+            page.wait_for_timeout(4000)
+
+            if self._check_is_submitted(page):
+                report["status"] = "submitted"
+                if not self.headless:
+                    page.wait_for_timeout(2500)
+                return
+
+            body_txt = (page.locator("body").inner_text() or "").lower()
+            if any(k in body_txt for k in ("security code", "verification code", "sent a code to your email", "enter the 8-character")):
+                report["status"] = "needs_email_code"
+            elif page.locator("[aria-invalid='true'], .field-error-msg, [id$='-error'], .ashby-application-form-field-error").count() > 0 or "missing entry for required field" in body_txt:
+                report["status"] = "validation_blocked"
+                try:
+                    from ollama_helper import heal_unfilled_or_error_fields_with_vision
+                    fixed = heal_unfilled_or_error_fields_with_vision(
+                        page,
+                        report.get("company", ""),
+                        report.get("job_title", ""),
+                        report.get("ats", ""),
+                        self.qe,
+                        self.healer,
+                        report,
+                    )
+                    if fixed > 0 and submit_btn.count() > 0 and submit_btn.is_visible() and submit_btn.is_enabled():
+                        submit_btn.click(timeout=5000)
+                        page.wait_for_timeout(3500)
+                        if self._check_is_submitted(page):
+                            report["status"] = "submitted"
+                            return
+                except Exception:
+                    pass
+            else:
+                report["status"] = "submit_attempted"
+
+            # If an email security code is needed OR running in a visible Chrome window, poll Gmail + UI + browser!
+            if report["status"] == "needs_email_code" or not self.headless:
+                wait_limit = 600 if not self.headless else 45
+                self._wait_for_human_or_confirmation(page, report, max_wait_sec=wait_limit)
+
+    @staticmethod
+    def _check_is_submitted(page: Page) -> bool:
+        try:
+            body_txt = (page.locator("body").inner_text() or "").lower()
+            u = (page.url or "").lower()
+            if "confirmation" in u or "thank" in u:
+                return True
+            return any(k in body_txt for k in (
+                "thank you for applying",
+                "thank you for your application",
+                "application has been submitted",
+                "was successfully submitted",
+                "successfully submitted",
+                "application received",
+                "we have received your application",
+                "we've received your application",
+                "thanks for applying",
+                "your application has been received"
+            ))
+        except Exception:
+            return False
+
+    def _wait_for_human_or_confirmation(self, page: Page, report: Dict[str, Any], max_wait_sec: int = 600) -> None:
+        """
+        Polls for up to max_wait_sec when Greenhouse asks for an 8-character email verification code.
+        Supports THREE ways to complete the code (works both interactively and overnight):
+        1. Automatic Gmail Poll (IMAP via GMAIL_APP_PASSWORD or Google Apps Script webhook every 4s).
+        2. User enters the code via Career Radar UI / pending_security_code.txt.
+        3. User types/pastes the code directly in the open Chrome window on their screen.
+        """
+        code_file = os.path.join(LOGS_DIR, "pending_security_code.txt")
+        abort_sig_file = os.path.join(LOGS_DIR, "abort_previous_wait.signal")
+        # Clear any stale code file from prior run
+        if os.path.exists(code_file):
+            try:
+                os.remove(code_file)
+            except Exception:
+                pass
+
+        # Focus & scroll to the security code input box so it's front-and-center in the visible window
+        try:
+            sec_input = page.locator("input[id*='security'], input[name*='security'], input[aria-label*='Security'], .security-code input").first
+            if sec_input.count() > 0:
+                sec_input.scroll_into_view_if_needed(timeout=2000)
+                sec_input.focus()
+        except Exception:
+            pass
+
+        for elapsed in range(max_wait_sec):
+            if page.is_closed():
+                break
+            if os.path.exists(abort_sig_file):
+                try:
+                    os.remove(abort_sig_file)
+                except Exception:
+                    pass
+                break
+            if self._check_is_submitted(page):
+                report["status"] = "submitted"
+                try:
+                    page.wait_for_timeout(2500)
+                except Exception:
+                    pass
+                break
+
+            # Dynamically detect if the page transitioned to a Greenhouse / ATS security code challenge at any point
+            if report.get("status") != "needs_email_code" and elapsed % 3 == 0:
+                try:
+                    b_low = (page.locator("body").inner_text() or "").lower()
+                    if any(k in b_low for k in ("security code", "verification code", "sent a code to your email", "paste this code")):
+                        report["status"] = "needs_email_code"
+                except Exception:
+                    pass
+
+            # 1. Automatic Gmail cascade every 4 seconds (after 5s initial arrival delay):
+            #    Primary: Official Gmail Plugin OAuth CLI -> Fallback 1: Apps Script -> Fallback 2: IMAP App Password
+            if report.get("status") == "needs_email_code" and elapsed >= 5 and elapsed % 4 == 1:
+                try:
+                    auto_code = (
+                        fetch_greenhouse_code_via_gmail_cli()
+                        or fetch_greenhouse_code_via_apps_script()
+                        or fetch_greenhouse_code_via_imap()
+                    )
+                    if auto_code and len(auto_code) >= 6:
+                        mark_code_used(auto_code)
+                        self._inject_security_code_and_submit(page, auto_code)
+                        page.wait_for_timeout(4000)
+                        if self._check_is_submitted(page):
+                            report["status"] = "submitted"
+                            page.wait_for_timeout(2500)
+                            break
+                except Exception:
+                    pass
+
+            # 2. Check if a security code was supplied via pending_security_code.txt (UI or chat bridge)
+            if os.path.exists(code_file):
+                try:
+                    with open(code_file, "r", encoding="utf-8") as cf:
+                        code_val = cf.read().strip()
+                    os.remove(code_file)
+                    if code_val and len(code_val) >= 6:
+                        mark_code_used(code_val)
+                        self._inject_security_code_and_submit(page, code_val)
+                        page.wait_for_timeout(4000)
+                        if self._check_is_submitted(page):
+                            report["status"] = "submitted"
+                            page.wait_for_timeout(2500)
+                            break
+                except Exception:
+                    pass
+
+            try:
+                page.wait_for_timeout(1000)
+            except Exception:
+                break
+
+    @staticmethod
+    def _inject_security_code_and_submit(page: Page, code_val: str) -> None:
+        """
+        Types the 8-character Greenhouse security code into the verification boxes and clicks Submit.
+        """
+        clean_code = re.sub(r"\s+", "", code_val)
+        # Find the security code input(s)
+        sec_inputs = page.locator("input[id*='security'], input[name*='security'], input[aria-label*='security' i], input[aria-label*='verification' i], input[maxlength='1']")
+        if sec_inputs.count() >= 6:
+            # 8 individual 1-char boxes: click first box and type sequentially
+            first_box = sec_inputs.first
+            first_box.scroll_into_view_if_needed(timeout=2000)
+            first_box.click(force=True)
+            page.keyboard.type(clean_code, delay=60)
+        elif sec_inputs.count() > 0:
+            box = sec_inputs.first
+            box.scroll_into_view_if_needed(timeout=2000)
+            box.fill(clean_code)
+
+        page.wait_for_timeout(500)
+        submit_btn = page.locator("button[type='submit'], input[type='submit'], button#submit_app").first
+        if submit_btn.count() > 0 and submit_btn.is_visible():
+            submit_btn.click(timeout=5000)
+
+    @staticmethod
+    def _highlight_filled_elements(page: Page) -> None:
+        """
+        Adds a clean green visual verification border around all populated inputs/textareas/selects
+        before capturing the staging screenshot.
+        """
+        try:
+            page.evaluate("""() => {
+                const els = Array.from(document.querySelectorAll('input, textarea, select, .select__control'));
+                els.forEach(el => {
+                    if (el.value || el.checked || el.classList.contains('select__control')) {
+                        el.style.outline = '2px solid #10b981';
+                        el.style.outlineOffset = '1px';
+                    }
+                });
+            }""")
+        except Exception:
+            pass
+
+    @staticmethod
+    def _append_run_history(report: Dict[str, Any]) -> None:
+        history_path = os.path.join(LOGS_DIR, "run_history.json")
+        history: List[Dict[str, Any]] = []
+        if os.path.exists(history_path):
+            try:
+                with open(history_path, "r", encoding="utf-8") as f:
+                    history = json.load(f)
+            except Exception:
+                history = []
+        history.append(report)
+        with open(history_path, "w", encoding="utf-8") as f:
+            json.dump(history[-200:], f, indent=2)
+
+
+def CSS_escape_py(val: str) -> str:
+    return re.sub(r"([ !\"#$%&'()*+,\./:;<=>?@\[\\\]^`{|}~])", r"\\\1", val or "")

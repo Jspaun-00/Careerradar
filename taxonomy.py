@@ -62,10 +62,13 @@ DEFAULT_CONFIG = {
         "business process", "process excellence", "process transformation", "opex"
     ],
     "knowledge_bank_text": (
-        "Senior Program Manager and Process Improvement Leader with a Master of Business Administration (MBA) in Business. "
-        "Experienced in cross-functional program management, operational excellence, Lean Six Sigma, continuous improvement, "
+        "U.S. Citizen with unrestricted legal authorization to work in the United States for any employer; does NOT require visa sponsorship now or in the future. "
+        "Based in Austin, TX and open to relocation, hybrid, or remote roles. "
+        "Senior Program Manager and Process Improvement Leader with a Master of Business Administration (MBA) in Business (4.0 GPA), Lean Six Sigma Black Belt (LSSBB), and Certified Scrum Master. "
+        "10 years of experience in cross-functional program management, operational excellence, Lean Six Sigma, continuous improvement, "
         "business operations, executive stakeholder alignment, end-to-end process re-engineering, KPI dashboards, change management, "
-        "cost optimization, and strategic roadmap execution. Background is business leadership and operational excellence (MBA in Business); "
+        "cost optimization, and strategic roadmap execution across Amazon, Employer B, Employer C, and Boeing. "
+        "Background is business leadership and operational excellence (MBA in Business); "
         "does not hold an undergraduate technical/engineering degree (e.g. BS in Engineering, Computer Science, or STEM)."
     ),
     "apps_script_webhook_url": os.getenv("APPS_SCRIPT_WEBHOOK_URL", "https://script.google.com/macros/s/YOUR_APPS_SCRIPT_WEBHOOK_URL/exec"),
@@ -684,6 +687,8 @@ def normalize_company(raw_name: str):
         return "Unknown", "", "Tier 5: Regional Employer", "Not Listed"
     upper = raw_name.upper().strip()
     for key in sorted(COMPANY_REGISTRY.keys(), key=len, reverse=True):
+        if key == "RO" and not re.match(r"^RO([,\.]?\s+(CO|INC|PHARMACY|HEALTH|CARE|CORP|LLC)\.?)?$", upper):
+            continue
         info = COMPANY_REGISTRY[key]
         if re.search(rf"(?:^|\b){re.escape(key)}(?:\b|$)", upper):
             sub = raw_name.strip() if raw_name.strip().upper() != info["canonical"].upper() else ""
@@ -1051,118 +1056,10 @@ ATS_TARGETS = {
 ],
     "workday": [
         {
-                "name": "Salesforce (Tableau)",
-                "host": "salesforce.wd12.myworkdayjobs.com",
-                "tenant": "salesforce",
-                "site": "External_Career_Site"
-        },
-        {
-                "name": "Boeing",
-                "host": "boeing.wd1.myworkdayjobs.com",
-                "tenant": "boeing",
-                "site": "EXTERNAL_CAREERS"
-        },
-        {
-                "name": "Blue Origin",
-                "host": "blueorigin.wd5.myworkdayjobs.com",
-                "tenant": "blueorigin",
-                "site": "BlueOrigin"
-        },
-        {
-                "name": "T-Mobile",
-                "host": "tmobile.wd1.myworkdayjobs.com",
-                "tenant": "tmobile",
-                "site": "External"
-        },
-        {
-                "name": "Expedia Group",
-                "host": "expedia.wd5.myworkdayjobs.com",
-                "tenant": "expedia",
-                "site": "search"
-        },
-        {
-                "name": "Nordstrom",
-                "host": "nordstrom.wd5.myworkdayjobs.com",
-                "tenant": "nordstrom",
-                "site": "nordstrom_careers"
-        },
-        {
-                "name": "F5",
-                "host": "ffive.wd5.myworkdayjobs.com",
-                "tenant": "ffive",
-                "site": "f5jobs"
-        },
-        {
-                "name": "DaVita",
-                "host": "davita.wd1.myworkdayjobs.com",
-                "tenant": "davita",
-                "site": "DKC_External"
-        },
-        {
-                "name": "VF Corp",
-                "host": "vfc.wd5.myworkdayjobs.com",
-                "tenant": "vfc",
-                "site": "vfc_careers"
-        },
-        {
-                "name": "Intel",
-                "host": "intel.wd1.myworkdayjobs.com",
-                "tenant": "intel",
-                "site": "External"
-        },
-        {
-                "name": "Columbia Sportswear",
-                "host": "columbiasportswearcompany.wd5.myworkdayjobs.com",
-                "tenant": "columbiasportswearcompany",
-                "site": "Columbia_Career_Site"
-        },
-        {
-                "name": "Daimler Truck NA",
-                "host": "dtna.wd5.myworkdayjobs.com",
-                "tenant": "dtna",
-                "site": "DTNA_external"
-        },
-        {
-                "name": "Dell Technologies",
-                "host": "dell.wd1.myworkdayjobs.com",
-                "tenant": "dell",
-                "site": "External"
-        },
-        {
-                "name": "Autodesk",
-                "host": "autodesk.wd1.myworkdayjobs.com",
-                "tenant": "autodesk",
-                "site": "Ext"
-        },
-        {
-                "name": "Broadcom",
-                "host": "broadcom.wd1.myworkdayjobs.com",
-                "tenant": "broadcom",
-                "site": "External_Career"
-        },
-        {
                 "name": "Micron",
                 "host": "micron.wd1.myworkdayjobs.com",
                 "tenant": "micron",
                 "site": "External"
-        },
-        {
-                "name": "Applied Materials",
-                "host": "amat.wd1.myworkdayjobs.com",
-                "tenant": "amat",
-                "site": "External"
-        },
-        {
-                "name": "Cadence",
-                "host": "cadence.wd1.myworkdayjobs.com",
-                "tenant": "cadence",
-                "site": "External_Careers"
-        },
-        {
-                "name": "Marvell",
-                "host": "marvell.wd1.myworkdayjobs.com",
-                "tenant": "marvell",
-                "site": "MarvellCareers"
         },
         {
                 "name": "Capital One",
@@ -1171,10 +1068,10 @@ ATS_TARGETS = {
                 "site": "Capital_One"
         },
         {
-                "name": "Mastercard",
-                "host": "mastercard.wd1.myworkdayjobs.com",
-                "tenant": "mastercard",
-                "site": "CorporateCareers"
+                "name": "Broadcom",
+                "host": "broadcom.wd1.myworkdayjobs.com",
+                "tenant": "broadcom",
+                "site": "External_Career"
         },
         {
                 "name": "BlackRock",
@@ -1183,40 +1080,58 @@ ATS_TARGETS = {
                 "site": "BlackRock_Professional"
         },
         {
-                "name": "Medtronic",
-                "host": "medtronic.wd1.myworkdayjobs.com",
-                "tenant": "medtronic",
-                "site": "MedtronicCareers"
+                "name": "DaVita",
+                "host": "davita.wd1.myworkdayjobs.com",
+                "tenant": "davita",
+                "site": "DKC_External"
         },
         {
-                "name": "Stryker",
-                "host": "stryker.wd1.myworkdayjobs.com",
-                "tenant": "stryker",
-                "site": "StrykerCareers"
+                "name": "Columbia Sportswear",
+                "host": "columbiasportswearcompany.wd5.myworkdayjobs.com",
+                "tenant": "columbiasportswearcompany",
+                "site": "Columbia_Career_Site"
         },
         {
-                "name": "Amgen",
-                "host": "amgen.wd1.myworkdayjobs.com",
-                "tenant": "amgen",
-                "site": "Careers"
+                "name": "Blue Origin",
+                "host": "blueorigin.wd5.myworkdayjobs.com",
+                "tenant": "blueorigin",
+                "site": "BlueOrigin"
         },
         {
-                "name": "Gilead",
-                "host": "gilead.wd1.myworkdayjobs.com",
-                "tenant": "gilead",
-                "site": "gileadcareers"
+                "name": "Marvell",
+                "host": "marvell.wd1.myworkdayjobs.com",
+                "tenant": "marvell",
+                "site": "MarvellCareers"
         },
         {
-                "name": "Illumina",
-                "host": "illumina.wd1.myworkdayjobs.com",
-                "tenant": "illumina",
-                "site": "illumina-careers"
+                "name": "Salesforce (Tableau)",
+                "host": "salesforce.wd12.myworkdayjobs.com",
+                "tenant": "salesforce",
+                "site": "External_Career_Site"
         },
         {
-                "name": "Booz Allen Hamilton",
-                "host": "bah.wd1.myworkdayjobs.com",
-                "tenant": "bah",
-                "site": "BAH_Jobs"
+                "name": "Daimler Truck NA",
+                "host": "dtna.wd5.myworkdayjobs.com",
+                "tenant": "dtna",
+                "site": "DTNA_external"
+        },
+        {
+                "name": "Autodesk",
+                "host": "autodesk.wd1.myworkdayjobs.com",
+                "tenant": "autodesk",
+                "site": "Ext"
+        },
+        {
+                "name": "Cadence",
+                "host": "cadence.wd1.myworkdayjobs.com",
+                "tenant": "cadence",
+                "site": "External_Careers"
+        },
+        {
+                "name": "VF Corp",
+                "host": "vfc.wd5.myworkdayjobs.com",
+                "tenant": "vfc",
+                "site": "vfc_careers"
         },
         {
                 "name": "Ecolab",
@@ -1225,10 +1140,10 @@ ATS_TARGETS = {
                 "site": "Ecolab_External"
         },
         {
-                "name": "Rackspace",
-                "host": "rackspace.wd1.myworkdayjobs.com",
-                "tenant": "rackspace",
-                "site": "External"
+                "name": "F5",
+                "host": "ffive.wd5.myworkdayjobs.com",
+                "tenant": "ffive",
+                "site": "f5jobs"
         },
         {
                 "name": "Regeneron",
@@ -1237,28 +1152,10 @@ ATS_TARGETS = {
                 "site": "Careers"
         },
         {
-                "name": "Pfizer",
-                "host": "pfizer.wd1.myworkdayjobs.com",
-                "tenant": "pfizer",
-                "site": "PfizerCareers"
-        },
-        {
-                "name": "3M",
-                "host": "3m.wd1.myworkdayjobs.com",
-                "tenant": "3m",
-                "site": "search"
-        },
-        {
-                "name": "Trimble",
-                "host": "trimble.wd1.myworkdayjobs.com",
-                "tenant": "trimble",
-                "site": "TrimbleCareers"
-        },
-        {
-                "name": "KLA",
-                "host": "kla.wd1.myworkdayjobs.com",
-                "tenant": "kla",
-                "site": "search"
+                "name": "Mastercard",
+                "host": "mastercard.wd1.myworkdayjobs.com",
+                "tenant": "mastercard",
+                "site": "CorporateCareers"
         },
         {
                 "name": "CACI",
@@ -1267,27 +1164,75 @@ ATS_TARGETS = {
                 "site": "External"
         },
         {
+                "name": "Gilead",
+                "host": "gilead.wd1.myworkdayjobs.com",
+                "tenant": "gilead",
+                "site": "gileadcareers"
+        },
+        {
+                "name": "Intel",
+                "host": "intel.wd1.myworkdayjobs.com",
+                "tenant": "intel",
+                "site": "External"
+        },
+        {
+                "name": "Illumina",
+                "host": "illumina.wd1.myworkdayjobs.com",
+                "tenant": "illumina",
+                "site": "illumina-careers"
+        },
+        {
                 "name": "Monolithic Power Systems",
                 "host": "monolithicpower.wd12.myworkdayjobs.com",
                 "tenant": "monolithicpower",
                 "site": "MPS_Careers"
         },
         {
-                "name": "Equinix",
-                "host": "equinix.wd1.myworkdayjobs.com",
-                "tenant": "equinix",
+                "name": "T-Mobile",
+                "host": "tmobile.wd1.myworkdayjobs.com",
+                "tenant": "tmobile",
                 "site": "External"
         },
         {
-                "name": "PayPal",
-                "host": "paypal.wd1.myworkdayjobs.com",
-                "tenant": "paypal",
-                "site": "Jobs"
+                "name": "Boeing",
+                "host": "boeing.wd1.myworkdayjobs.com",
+                "tenant": "boeing",
+                "site": "EXTERNAL_CAREERS"
         },
         {
-                "name": "Marsh McLennan",
-                "host": "mmc.wd1.myworkdayjobs.com",
-                "tenant": "mmc",
+                "name": "Applied Materials",
+                "host": "amat.wd1.myworkdayjobs.com",
+                "tenant": "amat",
+                "site": "External"
+        },
+        {
+                "name": "Rackspace",
+                "host": "rackspace.wd1.myworkdayjobs.com",
+                "tenant": "rackspace",
+                "site": "External"
+        },
+        {
+                "name": "Stryker",
+                "host": "stryker.wd1.myworkdayjobs.com",
+                "tenant": "stryker",
+                "site": "StrykerCareers"
+        },
+        {
+                "name": "Crowe",
+                "host": "crowe.wd12.myworkdayjobs.com",
+                "tenant": "crowe",
+                "site": "External_Careers"
+        },
+        {
+                "name": "Trimble",
+                "host": "trimble.wd1.myworkdayjobs.com",
+                "tenant": "trimble",
+                "site": "TrimbleCareers"
+        },
+        {
+                "name": "Amgen",
+                "host": "amgen.wd1.myworkdayjobs.com",
+                "tenant": "amgen",
                 "site": "Careers"
         },
         {
@@ -1297,22 +1242,28 @@ ATS_TARGETS = {
                 "site": "entegriscareers"
         },
         {
-                "name": "Guidehouse",
-                "host": "guidehouse.wd1.myworkdayjobs.com",
-                "tenant": "guidehouse",
+                "name": "Equinix",
+                "host": "equinix.wd1.myworkdayjobs.com",
+                "tenant": "equinix",
                 "site": "External"
         },
         {
-                "name": "Crowe",
-                "host": "crowe.wd12.myworkdayjobs.com",
-                "tenant": "crowe",
-                "site": "External_Careers"
+                "name": "Ameren",
+                "host": "ameren.wd1.myworkdayjobs.com",
+                "tenant": "ameren",
+                "site": "External"
         },
         {
-                "name": "Teledyne FLIR",
-                "host": "flir.wd1.myworkdayjobs.com",
-                "tenant": "flir",
-                "site": "flircareers"
+                "name": "Booz Allen Hamilton",
+                "host": "bah.wd1.myworkdayjobs.com",
+                "tenant": "bah",
+                "site": "BAH_Jobs"
+        },
+        {
+                "name": "KLA",
+                "host": "kla.wd1.myworkdayjobs.com",
+                "tenant": "kla",
+                "site": "search"
         },
         {
                 "name": "Henry Schein",
@@ -1321,22 +1272,22 @@ ATS_TARGETS = {
                 "site": "External_Careers"
         },
         {
+                "name": "Pfizer",
+                "host": "pfizer.wd1.myworkdayjobs.com",
+                "tenant": "pfizer",
+                "site": "PfizerCareers"
+        },
+        {
+                "name": "PayPal",
+                "host": "paypal.wd1.myworkdayjobs.com",
+                "tenant": "paypal",
+                "site": "Jobs"
+        },
+        {
                 "name": "Terex",
                 "host": "terex.wd1.myworkdayjobs.com",
                 "tenant": "terex",
                 "site": "terexcareers"
-        },
-        {
-                "name": "Unum",
-                "host": "unum.wd1.myworkdayjobs.com",
-                "tenant": "unum",
-                "site": "External"
-        },
-        {
-                "name": "American Family Insurance",
-                "host": "amfam.wd1.myworkdayjobs.com",
-                "tenant": "amfam",
-                "site": "Careers"
         },
         {
                 "name": "Stewart",
@@ -1345,16 +1296,94 @@ ATS_TARGETS = {
                 "site": "External"
         },
         {
+                "name": "Northrop Grumman",
+                "host": "ngc.wd1.myworkdayjobs.com",
+                "tenant": "ngc",
+                "site": "Northrop_Grumman_External_Site"
+        },
+        {
+                "name": "Teledyne FLIR",
+                "host": "flir.wd1.myworkdayjobs.com",
+                "tenant": "flir",
+                "site": "flircareers"
+        },
+        {
+                "name": "Guidehouse",
+                "host": "guidehouse.wd1.myworkdayjobs.com",
+                "tenant": "guidehouse",
+                "site": "External"
+        },
+        {
+                "name": "Marsh McLennan",
+                "host": "mmc.wd1.myworkdayjobs.com",
+                "tenant": "mmc",
+                "site": "Careers"
+        },
+        {
+                "name": "Medtronic",
+                "host": "medtronic.wd1.myworkdayjobs.com",
+                "tenant": "medtronic",
+                "site": "MedtronicCareers"
+        },
+        {
+                "name": "RingCentral",
+                "host": "ringcentral.wd1.myworkdayjobs.com",
+                "tenant": "ringcentral",
+                "site": "RingCentral_Careers"
+        },
+        {
+                "name": "Relativity",
+                "host": "kcura.wd1.myworkdayjobs.com",
+                "tenant": "kcura",
+                "site": "external_career_site"
+        },
+        {
+                "name": "Unum",
+                "host": "unum.wd1.myworkdayjobs.com",
+                "tenant": "unum",
+                "site": "External"
+        },
+        {
+                "name": "3M",
+                "host": "3m.wd1.myworkdayjobs.com",
+                "tenant": "3m",
+                "site": "search"
+        },
+        {
+                "name": "Global Payments",
+                "host": "tsys.wd1.myworkdayjobs.com",
+                "tenant": "tsys",
+                "site": "TSYS"
+        },
+        {
+                "name": "American Family Insurance",
+                "host": "amfam.wd1.myworkdayjobs.com",
+                "tenant": "amfam",
+                "site": "Careers"
+        },
+        {
+                "name": "Mizuho Americas",
+                "host": "mizuho.wd1.myworkdayjobs.com",
+                "tenant": "mizuho",
+                "site": "mizuhoamericas"
+        },
+        {
+                "name": "Dow Jones",
+                "host": "dowjones.wd1.myworkdayjobs.com",
+                "tenant": "dowjones",
+                "site": "Dow_Jones_Career"
+        },
+        {
                 "name": "TaskUs",
                 "host": "taskus.wd1.myworkdayjobs.com",
                 "tenant": "taskus",
                 "site": "Careers"
         },
         {
-                "name": "Ameren",
-                "host": "ameren.wd1.myworkdayjobs.com",
-                "tenant": "ameren",
-                "site": "External"
+                "name": "Genworth Financial",
+                "host": "gnw.wd1.myworkdayjobs.com",
+                "tenant": "gnw",
+                "site": "GNW"
         },
         {
                 "name": "Trend Micro",
@@ -1369,52 +1398,10 @@ ATS_TARGETS = {
                 "site": "Careers"
         },
         {
-                "name": "Santander",
-                "host": "santander.wd3.myworkdayjobs.com",
-                "tenant": "santander",
-                "site": "santandercareers"
-        },
-        {
-                "name": "Northrop Grumman",
-                "host": "ngc.wd1.myworkdayjobs.com",
-                "tenant": "ngc",
-                "site": "Northrop_Grumman_External_Site"
-        },
-        {
-                "name": "Relativity",
-                "host": "kcura.wd1.myworkdayjobs.com",
-                "tenant": "kcura",
-                "site": "external_career_site"
-        },
-        {
-                "name": "Mizuho Americas",
-                "host": "mizuho.wd1.myworkdayjobs.com",
-                "tenant": "mizuho",
-                "site": "mizuhoamericas"
-        },
-        {
                 "name": "Cardinal Health",
                 "host": "cardinalhealth.wd1.myworkdayjobs.com",
                 "tenant": "cardinalhealth",
                 "site": "EXT"
-        },
-        {
-                "name": "McKesson",
-                "host": "mckesson.wd3.myworkdayjobs.com",
-                "tenant": "mckesson",
-                "site": "External_Careers"
-        },
-        {
-                "name": "RingCentral",
-                "host": "ringcentral.wd1.myworkdayjobs.com",
-                "tenant": "ringcentral",
-                "site": "RingCentral_Careers"
-        },
-        {
-                "name": "Global Payments",
-                "host": "tsys.wd1.myworkdayjobs.com",
-                "tenant": "tsys",
-                "site": "TSYS"
         },
         {
                 "name": "CoStar Group",
@@ -1423,16 +1410,16 @@ ATS_TARGETS = {
                 "site": "CoStarCareers"
         },
         {
-                "name": "Genworth Financial",
-                "host": "gnw.wd1.myworkdayjobs.com",
-                "tenant": "gnw",
-                "site": "GNW"
+                "name": "Santander",
+                "host": "santander.wd3.myworkdayjobs.com",
+                "tenant": "santander",
+                "site": "SantanderCareers"
         },
         {
-                "name": "Dow Jones",
-                "host": "dowjones.wd1.myworkdayjobs.com",
-                "tenant": "dowjones",
-                "site": "Dow_Jones_Career"
+                "name": "McKesson",
+                "host": "mckesson.wd3.myworkdayjobs.com",
+                "tenant": "mckesson",
+                "site": "External_Careers"
         },
         {
                 "name": "Workday",
@@ -1441,154 +1428,676 @@ ATS_TARGETS = {
                 "site": "Workday"
         },
         {
-                "name": "John Deere",
-                "host": "deere.wd1.myworkdayjobs.com",
-                "tenant": "deere",
-                "site": "John_Deere_Careers"
+                "name": "Ansira",
+                "host": "ansira.wd1.myworkdayjobs.com",
+                "tenant": "ansira",
+                "site": "Ansira_Careers"
         },
         {
-                "name": "Hilton Corporate",
-                "host": "hilton.wd1.myworkdayjobs.com",
-                "tenant": "hilton",
-                "site": "Hilton_Corporate"
+                "name": "Ares Management",
+                "host": "aresmgmt.wd1.myworkdayjobs.com",
+                "tenant": "aresmgmt",
+                "site": "External"
         },
         {
-                "name": "United Airlines",
-                "host": "united.wd1.myworkdayjobs.com",
-                "tenant": "united",
-                "site": "United_Airlines_Careers"
+                "name": "ASML",
+                "host": "asml.wd3.myworkdayjobs.com",
+                "tenant": "asml",
+                "site": "ASMLEXT1"
         },
         {
-                "name": "General Mills",
-                "host": "generalmills.wd1.myworkdayjobs.com",
-                "tenant": "generalmills",
-                "site": "GeneralMills_External_Careers"
+                "name": "Assurant",
+                "host": "assurant.wd1.myworkdayjobs.com",
+                "tenant": "assurant",
+                "site": "Assurant_Careers"
         },
         {
-                "name": "Charles Schwab",
-                "host": "schwab.wd1.myworkdayjobs.com",
-                "tenant": "schwab",
-                "site": "SchwabCareers"
+                "name": "Astreya",
+                "host": "astreya.wd5.myworkdayjobs.com",
+                "tenant": "astreya",
+                "site": "life-at-astreya-opportunities"
         },
         {
-                "name": "Travelers",
-                "host": "travelers.wd1.myworkdayjobs.com",
-                "tenant": "travelers",
-                "site": "Travelers_Careers"
+                "name": "athenahealth",
+                "host": "athenahealth.wd1.myworkdayjobs.com",
+                "tenant": "athenahealth",
+                "site": "External"
         },
         {
-                "name": "Chubb",
-                "host": "chubb.wd1.myworkdayjobs.com",
-                "tenant": "chubb",
-                "site": "ChubbCareers"
+                "name": "AT&T",
+                "host": "att.wd1.myworkdayjobs.com",
+                "tenant": "att",
+                "site": "attgeneral"
         },
         {
-                "name": "Aflac",
-                "host": "aflac.wd1.myworkdayjobs.com",
-                "tenant": "aflac",
-                "site": "Aflac_External"
+                "name": "AeroVironment",
+                "host": "avav.wd1.myworkdayjobs.com",
+                "tenant": "avav",
+                "site": "avav"
         },
         {
-                "name": "Prudential",
-                "host": "prudential.wd1.myworkdayjobs.com",
-                "tenant": "prudential",
-                "site": "Prudential_Careers"
+                "name": "Baker Hughes",
+                "host": "bakerhughes.wd5.myworkdayjobs.com",
+                "tenant": "bakerhughes",
+                "site": "BakerHughes"
         },
         {
-                "name": "Vanguard",
-                "host": "vanguard.wd1.myworkdayjobs.com",
-                "tenant": "vanguard",
-                "site": "Vanguard_Careers"
+                "name": "BlackBerry",
+                "host": "bb.wd3.myworkdayjobs.com",
+                "tenant": "bb",
+                "site": "BlackBerry"
         },
         {
-                "name": "T. Rowe Price",
-                "host": "troweprice.wd1.myworkdayjobs.com",
-                "tenant": "troweprice",
-                "site": "TRP_Careers"
+                "name": "BECU",
+                "host": "becu.wd1.myworkdayjobs.com",
+                "tenant": "becu",
+                "site": "External"
         },
         {
-                "name": "Raymond James",
-                "host": "raymondjames.wd1.myworkdayjobs.com",
-                "tenant": "raymondjames",
-                "site": "RaymondJames_Careers"
+                "name": "Bio-Techne",
+                "host": "biotechne.wd5.myworkdayjobs.com",
+                "tenant": "biotechne",
+                "site": "Biotechne"
         },
         {
-                "name": "Ameriprise",
-                "host": "ameriprise.wd1.myworkdayjobs.com",
-                "tenant": "ameriprise",
-                "site": "Ameriprise_Careers"
+                "name": "Bristol Myers Squibb",
+                "host": "bristolmyerssquibb.wd5.myworkdayjobs.com",
+                "tenant": "bristolmyerssquibb",
+                "site": "BMS"
         },
         {
-                "name": "Edward Jones",
-                "host": "edwardjones.wd1.myworkdayjobs.com",
-                "tenant": "edwardjones",
-                "site": "Edward_Jones_Careers"
+                "name": "Capital Group",
+                "host": "capgroup.wd1.myworkdayjobs.com",
+                "tenant": "capgroup",
+                "site": "capitalgroupcareers"
         },
         {
-                "name": "LPL Financial",
-                "host": "lpl.wd1.myworkdayjobs.com",
-                "tenant": "lpl",
-                "site": "LPL_Careers"
+                "name": "Constellation Brands",
+                "host": "cbrands.wd5.myworkdayjobs.com",
+                "tenant": "cbrands",
+                "site": "CBI_External_Careers"
         },
         {
-                "name": "Broadridge",
-                "host": "broadridge.wd1.myworkdayjobs.com",
-                "tenant": "broadridge",
-                "site": "Broadridge_Careers"
+                "name": "CDK Global",
+                "host": "cdk.wd1.myworkdayjobs.com",
+                "tenant": "cdk",
+                "site": "CDK"
+        },
+        {
+                "name": "Centene",
+                "host": "centene.wd5.myworkdayjobs.com",
+                "tenant": "centene",
+                "site": "Centene_External"
+        },
+        {
+                "name": "Citi",
+                "host": "citi.wd5.myworkdayjobs.com",
+                "tenant": "citi",
+                "site": "2"
+        },
+        {
+                "name": "Cox Enterprises",
+                "host": "cox.wd1.myworkdayjobs.com",
+                "tenant": "cox",
+                "site": "Cox_External_Career_Site_1"
+        },
+        {
+                "name": "Credit Acceptance",
+                "host": "creditacceptance.wd5.myworkdayjobs.com",
+                "tenant": "creditacceptance",
+                "site": "Credit_Acceptance"
+        },
+        {
+                "name": "CrowdStrike",
+                "host": "crowdstrike.wd5.myworkdayjobs.com",
+                "tenant": "crowdstrike",
+                "site": "crowdstrikecareers"
+        },
+        {
+                "name": "CVS Health",
+                "host": "cvshealth.wd1.myworkdayjobs.com",
+                "tenant": "cvshealth",
+                "site": "CVS_Health_Careers"
+        },
+        {
+                "name": "Cushman & Wakefield",
+                "host": "cw.wd1.myworkdayjobs.com",
+                "tenant": "cw",
+                "site": "External"
+        },
+        {
+                "name": "Deckers Brands (HOKA)",
+                "host": "deckers.wd5.myworkdayjobs.com",
+                "tenant": "deckers",
+                "site": "Deckers"
+        },
+        {
+                "name": "Deluxe",
+                "host": "deluxe.wd5.myworkdayjobs.com",
+                "tenant": "deluxe",
+                "site": "USA_CAN"
+        },
+        {
+                "name": "Dexcom",
+                "host": "dexcom.wd1.myworkdayjobs.com",
+                "tenant": "dexcom",
+                "site": "Dexcom"
+        },
+        {
+                "name": "Disney",
+                "host": "disney.wd5.myworkdayjobs.com",
+                "tenant": "disney",
+                "site": "disneycareer"
+        },
+        {
+                "name": "Enovis",
+                "host": "enovis.wd5.myworkdayjobs.com",
+                "tenant": "enovis",
+                "site": "enovis"
+        },
+        {
+                "name": "Epicor Software",
+                "host": "epicorsoftware.wd5.myworkdayjobs.com",
+                "tenant": "epicorsoftware",
+                "site": "epicorjobs"
+        },
+        {
+                "name": "Equiniti",
+                "host": "equiniti.wd3.myworkdayjobs.com",
+                "tenant": "equiniti",
+                "site": "Opportunities"
+        },
+        {
+                "name": "ERCOT",
+                "host": "ercot.wd1.myworkdayjobs.com",
+                "tenant": "ercot",
+                "site": "ercot_careers"
+        },
+        {
+                "name": "Exact Sciences",
+                "host": "exactsciences.wd1.myworkdayjobs.com",
+                "tenant": "exactsciences",
+                "site": "Exact_Sciences"
+        },
+        {
+                "name": "Expedia Group",
+                "host": "expedia.wd108.myworkdayjobs.com",
+                "tenant": "expedia",
+                "site": "search"
         },
         {
                 "name": "Fiserv",
-                "host": "fiserv.wd1.myworkdayjobs.com",
+                "host": "fiserv.wd5.myworkdayjobs.com",
                 "tenant": "fiserv",
                 "site": "EXT"
         },
         {
-                "name": "FIS",
-                "host": "fis.wd1.myworkdayjobs.com",
-                "tenant": "fis",
-                "site": "FIS_Careers"
-        },
-        {
-                "name": "Morningstar",
-                "host": "morningstar.wd1.myworkdayjobs.com",
-                "tenant": "morningstar",
-                "site": "Morningstar_Careers"
-        },
-        {
-                "name": "S&P Global",
-                "host": "spglobal.wd1.myworkdayjobs.com",
-                "tenant": "spglobal",
-                "site": "SPGlobal_Careers"
-        },
-        {
-                "name": "Moodys",
-                "host": "moodys.wd1.myworkdayjobs.com",
-                "tenant": "moodys",
-                "site": "Moodys_Careers"
-        },
-        {
-                "name": "Verisk",
-                "host": "verisk.wd1.myworkdayjobs.com",
-                "tenant": "verisk",
-                "site": "Verisk_Careers"
+                "name": "Forcepoint",
+                "host": "forcepoint.wd1.myworkdayjobs.com",
+                "tenant": "forcepoint",
+                "site": "external-careers"
         },
         {
                 "name": "Gartner",
-                "host": "gartner.wd1.myworkdayjobs.com",
+                "host": "gartner.wd5.myworkdayjobs.com",
                 "tenant": "gartner",
                 "site": "EXT"
         },
         {
-                "name": "TransUnion",
-                "host": "transunion.wd1.myworkdayjobs.com",
-                "tenant": "transunion",
-                "site": "TransUnion_Careers"
+                "name": "Gates Foundation",
+                "host": "gatesfoundation.wd1.myworkdayjobs.com",
+                "tenant": "gatesfoundation",
+                "site": "Gates"
         },
         {
-                "name": "Equifax",
-                "host": "equifax.wd1.myworkdayjobs.com",
-                "tenant": "equifax",
-                "site": "Equifax_Careers"
+                "name": "GEICO",
+                "host": "geico.wd1.myworkdayjobs.com",
+                "tenant": "geico",
+                "site": "External"
+        },
+        {
+                "name": "General Motors",
+                "host": "generalmotors.wd5.myworkdayjobs.com",
+                "tenant": "generalmotors",
+                "site": "Careers_GM"
+        },
+        {
+                "name": "Global Infrastructure Partners",
+                "host": "gi.wd1.myworkdayjobs.com",
+                "tenant": "gi",
+                "site": "Global_Infrastructure"
+        },
+        {
+                "name": "GlobalFoundries",
+                "host": "globalfoundries.wd1.myworkdayjobs.com",
+                "tenant": "globalfoundries",
+                "site": "External"
+        },
+        {
+                "name": "RTX (Raytheon)",
+                "host": "globalhr.wd5.myworkdayjobs.com",
+                "tenant": "globalhr",
+                "site": "REC_RTX_Ext_Gateway"
+        },
+        {
+                "name": "Greystar",
+                "host": "greystar.wd1.myworkdayjobs.com",
+                "tenant": "greystar",
+                "site": "External"
+        },
+        {
+                "name": "GSK",
+                "host": "gsk.wd5.myworkdayjobs.com",
+                "tenant": "gsk",
+                "site": "GSKCareers"
+        },
+        {
+                "name": "Greenberg Traurig",
+                "host": "gtlaw.wd1.myworkdayjobs.com",
+                "tenant": "gtlaw",
+                "site": "GTLAW"
+        },
+        {
+                "name": "GTT Communications",
+                "host": "gtt.wd3.myworkdayjobs.com",
+                "tenant": "gtt",
+                "site": "external"
+        },
+        {
+                "name": "Guardian Life",
+                "host": "guardianlife.wd5.myworkdayjobs.com",
+                "tenant": "guardianlife",
+                "site": "guardian-life-careers"
+        },
+        {
+                "name": "Holman",
+                "host": "holmanautogroup.wd1.myworkdayjobs.com",
+                "tenant": "holmanautogroup",
+                "site": "HolmanEnterprisesCareers"
+        },
+        {
+                "name": "HP",
+                "host": "hp.wd5.myworkdayjobs.com",
+                "tenant": "hp",
+                "site": "ExternalCareerSite"
+        },
+        {
+                "name": "ICF",
+                "host": "icf.wd5.myworkdayjobs.com",
+                "tenant": "icf",
+                "site": "ICFExternal_Career_Site"
+        },
+        {
+                "name": "Invenergy",
+                "host": "invenergyllc.wd1.myworkdayjobs.com",
+                "tenant": "invenergyllc",
+                "site": "invenergycareers"
+        },
+        {
+                "name": "IQVIA",
+                "host": "iqvia.wd1.myworkdayjobs.com",
+                "tenant": "iqvia",
+                "site": "IQVIA"
+        },
+        {
+                "name": "Iron Mountain",
+                "host": "ironmountain.wd5.myworkdayjobs.com",
+                "tenant": "ironmountain",
+                "site": "iron-mountain-jobs"
+        },
+        {
+                "name": "Itron",
+                "host": "itron.wd5.myworkdayjobs.com",
+                "tenant": "itron",
+                "site": "Itron"
+        },
+        {
+                "name": "Blue Yonder (JDA)",
+                "host": "jda.wd5.myworkdayjobs.com",
+                "tenant": "jda",
+                "site": "JDA_Careers"
+        },
+        {
+                "name": "Johnson & Johnson",
+                "host": "jj.wd5.myworkdayjobs.com",
+                "tenant": "jj",
+                "site": "JJ"
+        },
+        {
+                "name": "JLL",
+                "host": "jll.wd1.myworkdayjobs.com",
+                "tenant": "jll",
+                "site": "jllcareers"
+        },
+        {
+                "name": "Root Insurance",
+                "host": "joinroot.wd1.myworkdayjobs.com",
+                "tenant": "joinroot",
+                "site": "joinroot"
+        },
+        {
+                "name": "Leidos",
+                "host": "leidos.wd5.myworkdayjobs.com",
+                "tenant": "leidos",
+                "site": "External"
+        },
+        {
+                "name": "LivaNova",
+                "host": "livanova.wd5.myworkdayjobs.com",
+                "tenant": "livanova",
+                "site": "Search"
+        },
+        {
+                "name": "Lowe's",
+                "host": "lowes.wd5.myworkdayjobs.com",
+                "tenant": "lowes",
+                "site": "LWS_External_CS"
+        },
+        {
+                "name": "LPL Financial",
+                "host": "lplfinancial.wd1.myworkdayjobs.com",
+                "tenant": "lplfinancial",
+                "site": "External"
+        },
+        {
+                "name": "Lytx",
+                "host": "lytx.wd1.myworkdayjobs.com",
+                "tenant": "lytx",
+                "site": "Lytx"
+        },
+        {
+                "name": "Dotdash Meredith",
+                "host": "meredith.wd5.myworkdayjobs.com",
+                "tenant": "meredith",
+                "site": "EXT"
+        },
+        {
+                "name": "Reece USA (MORSCO)",
+                "host": "morsco.wd5.myworkdayjobs.com",
+                "tenant": "morsco",
+                "site": "Reece_Careers"
+        },
+        {
+                "name": "Motorola Solutions",
+                "host": "motorolasolutions.wd5.myworkdayjobs.com",
+                "tenant": "motorolasolutions",
+                "site": "Careers"
+        },
+        {
+                "name": "McDermott Will & Emery",
+                "host": "mwe.wd5.myworkdayjobs.com",
+                "tenant": "mwe",
+                "site": "mwe_careers"
+        },
+        {
+                "name": "AmerisourceBergen (Cencora)",
+                "host": "myhrabc.wd5.myworkdayjobs.com",
+                "tenant": "myhrabc",
+                "site": "Global"
+        },
+        {
+                "name": "North American Bancard",
+                "host": "nabancard.wd1.myworkdayjobs.com",
+                "tenant": "nabancard",
+                "site": "nab"
+        },
+        {
+                "name": "Nordstrom",
+                "host": "nordstrom.wd501.myworkdayjobs.com",
+                "tenant": "nordstrom",
+                "site": "nordstrom_careers"
+        },
+        {
+                "name": "NVIDIA",
+                "host": "nvidia.wd5.myworkdayjobs.com",
+                "tenant": "nvidia",
+                "site": "NVIDIAExternalCareerSite"
+        },
+        {
+                "name": "Old Republic Title",
+                "host": "oldrepublic.wd1.myworkdayjobs.com",
+                "tenant": "oldrepublic",
+                "site": "oldrepublictitle"
+        },
+        {
+                "name": "Yahoo",
+                "host": "ouryahoo.wd5.myworkdayjobs.com",
+                "tenant": "ouryahoo",
+                "site": "careers"
+        },
+        {
+                "name": "Oxford Industries (Tommy Bahama)",
+                "host": "oxford.wd5.myworkdayjobs.com",
+                "tenant": "oxford",
+                "site": "TommyBahamaUS"
+        },
+        {
+                "name": "Parsons",
+                "host": "parsons.wd5.myworkdayjobs.com",
+                "tenant": "parsons",
+                "site": "Search"
+        },
+        {
+                "name": "Philips",
+                "host": "philips.wd3.myworkdayjobs.com",
+                "tenant": "philips",
+                "site": "jobs-and-careers"
+        },
+        {
+                "name": "PIMCO",
+                "host": "pimco.wd1.myworkdayjobs.com",
+                "tenant": "pimco",
+                "site": "pimco-careers"
+        },
+        {
+                "name": "Polaris",
+                "host": "polaris.wd5.myworkdayjobs.com",
+                "tenant": "polaris",
+                "site": "PolarisJobs"
+        },
+        {
+                "name": "Premera Blue Cross",
+                "host": "premera.wd5.myworkdayjobs.com",
+                "tenant": "premera",
+                "site": "Premera"
+        },
+        {
+                "name": "Prologis",
+                "host": "prologis.wd5.myworkdayjobs.com",
+                "tenant": "prologis",
+                "site": "Prologis_External_Careers"
+        },
+        {
+                "name": "PwC",
+                "host": "pwc.wd3.myworkdayjobs.com",
+                "tenant": "pwc",
+                "site": "US_Experienced_Careers"
+        },
+        {
+                "name": "Q2",
+                "host": "q2ebanking.wd5.myworkdayjobs.com",
+                "tenant": "q2ebanking",
+                "site": "Q2"
+        },
+        {
+                "name": "Qurate Retail Group (QVC)",
+                "host": "qvc.wd5.myworkdayjobs.com",
+                "tenant": "qvc",
+                "site": "QRG"
+        },
+        {
+                "name": "RAND Corporation",
+                "host": "rand.wd5.myworkdayjobs.com",
+                "tenant": "rand",
+                "site": "External_Career_Site"
+        },
+        {
+                "name": "Remitly",
+                "host": "remitly.wd5.myworkdayjobs.com",
+                "tenant": "remitly",
+                "site": "Remitly_Careers"
+        },
+        {
+                "name": "SailPoint",
+                "host": "sailpoint.wd1.myworkdayjobs.com",
+                "tenant": "sailpoint",
+                "site": "SailPoint"
+        },
+        {
+                "name": "Samsung Electronics",
+                "host": "sec.wd3.myworkdayjobs.com",
+                "tenant": "sec",
+                "site": "Samsung_Careers"
+        },
+        {
+                "name": "ServiceTitan",
+                "host": "servicetitan.wd1.myworkdayjobs.com",
+                "tenant": "servicetitan",
+                "site": "ServiceTitan"
+        },
+        {
+                "name": "Simon Property Group",
+                "host": "simon.wd1.myworkdayjobs.com",
+                "tenant": "simon",
+                "site": "Simon"
+        },
+        {
+                "name": "Sierra Nevada Corporation",
+                "host": "snc.wd1.myworkdayjobs.com",
+                "tenant": "snc",
+                "site": "SNC_External_Career_Site"
+        },
+        {
+                "name": "SOLV Energy",
+                "host": "solvenergy.wd1.myworkdayjobs.com",
+                "tenant": "solvenergy",
+                "site": "SOLV_External_Career"
+        },
+        {
+                "name": "Sprinklr",
+                "host": "sprinklr.wd1.myworkdayjobs.com",
+                "tenant": "sprinklr",
+                "site": "careers"
+        },
+        {
+                "name": "Starr Companies",
+                "host": "starrcompanies.wd1.myworkdayjobs.com",
+                "tenant": "starrcompanies",
+                "site": "careers"
+        },
+        {
+                "name": "Stride",
+                "host": "strideinc.wd1.myworkdayjobs.com",
+                "tenant": "strideinc",
+                "site": "SK"
+        },
+        {
+                "name": "SWBC",
+                "host": "swbc.wd1.myworkdayjobs.com",
+                "tenant": "swbc",
+                "site": "Swivel"
+        },
+        {
+                "name": "Texas Mutual",
+                "host": "texasmutual.wd1.myworkdayjobs.com",
+                "tenant": "texasmutual",
+                "site": "texas_mutual_careers"
+        },
+        {
+                "name": "Thomson Reuters",
+                "host": "thomsonreuters.wd5.myworkdayjobs.com",
+                "tenant": "thomsonreuters",
+                "site": "External_Career_Site"
+        },
+        {
+                "name": "TransUnion",
+                "host": "transunion.wd5.myworkdayjobs.com",
+                "tenant": "transunion",
+                "site": "TransUnion"
+        },
+        {
+                "name": "UCAR",
+                "host": "ucar.wd5.myworkdayjobs.com",
+                "tenant": "ucar",
+                "site": "UCAR_Careers"
+        },
+        {
+                "name": "UT Austin",
+                "host": "utaustin.wd1.myworkdayjobs.com",
+                "tenant": "utaustin",
+                "site": "UTstaff"
+        },
+        {
+                "name": "Vanguard",
+                "host": "vanguard.wd5.myworkdayjobs.com",
+                "tenant": "vanguard",
+                "site": "vanguard_external"
+        },
+        {
+                "name": "Verizon",
+                "host": "verizon.wd12.myworkdayjobs.com",
+                "tenant": "verizon",
+                "site": "verizon-careers"
+        },
+        {
+                "name": "Western Union",
+                "host": "westernunion.wd5.myworkdayjobs.com",
+                "tenant": "westernunion",
+                "site": "WesternUnionJobs"
+        },
+        {
+                "name": "WP Engine",
+                "host": "wpengine.wd1.myworkdayjobs.com",
+                "tenant": "wpengine",
+                "site": "WP_Engine"
+        },
+        {
+                "name": "Xcel Energy",
+                "host": "xcelenergy.wd1.myworkdayjobs.com",
+                "tenant": "xcelenergy",
+                "site": "External"
+        },
+        {
+                "name": "Xylem",
+                "host": "xylem.wd5.myworkdayjobs.com",
+                "tenant": "xylem",
+                "site": "xylem-careers"
+        },
+        {
+                "name": "YETI",
+                "host": "yeticoolers.wd5.myworkdayjobs.com",
+                "tenant": "yeticoolers",
+                "site": "YETI"
+        },
+        {
+                "name": "Zayo Group",
+                "host": "zayo.wd1.myworkdayjobs.com",
+                "tenant": "zayo",
+                "site": "Zayo_Careers"
+        },
+        {
+                "name": "Zendesk",
+                "host": "zendesk.wd1.myworkdayjobs.com",
+                "tenant": "zendesk",
+                "site": "zendesk"
+        },
+        {
+                "name": "Zillow Group",
+                "host": "zillow.wd5.myworkdayjobs.com",
+                "tenant": "zillow",
+                "site": "Zillow_Group_External"
+        },
+        {
+                "name": "Zoom",
+                "host": "zoom.wd5.myworkdayjobs.com",
+                "tenant": "zoom",
+                "site": "Zoom"
+        },
+        {
+                "name": "Pursuit Collection",
+                "host": "pursuitcollection.wd501.myworkdayjobs.com",
+                "tenant": "pursuitcollection",
+                "site": "pursuit"
         }
 ],
     "targeted_company_sweeps": {

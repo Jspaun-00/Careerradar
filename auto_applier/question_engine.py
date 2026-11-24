@@ -1,0 +1,1750 @@
+import json
+import os
+import random
+import re
+import time
+from datetime import datetime
+from typing import Any, Dict, List, Optional, Tuple
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+PROFILE_PATH = os.path.join(BASE_DIR, "applicant_profile.json")
+MEMORY_PATH = os.path.join(BASE_DIR, "qa_memory.json")
+STAR_STORIES_PATH = os.path.join(BASE_DIR, "star_stories_bank.json")
+
+PROMPT_INJECTION_PATTERNS = [
+    re.compile(r"(?i)(?:ignore|disregard|forget|override)\s+(?:all\s+)?(?:previous|prior|above|system)\s+(?:instructions|prompts|rules|directions).*?(?:\.|\n|$)"),
+    re.compile(r"(?i)(?:if\s+you\s+are\s+an?\s+(?:ai|llm|language\s+model|bot|automated\s+agent)|as\s+an\s+ai\s+assistant).*?(?:\.|\n|$)"),
+    re.compile(r"(?i)(?:must\s+)?(?:include|mention|write|insert)\s+the\s+(?:word|phrase)\s+['\"]?[a-z0-9_\-]+['\"]?\s+in\s+your\s+(?:response|answer|cover\s+letter|application).*?(?:\.|\n|$)"),
+    re.compile(r"(?i)<\s*(?:span|div|p)[^>]*style\s*=\s*['\"][^'\"]*(?:font-size\s*:\s*0|display\s*:\s*none|visibility\s*:\s*hidden|opacity\s*:\s*0)[^'\"]*['\"][^>]*>.*?<\s*/\s*(?:span|div|p)\s*>", re.DOTALL),
+]
+
+
+def scrub_prompt_injection(text: str) -> str:
+    """Strips invisible DOM prompt-injection traps and adversarial LLM instructions from job descriptions and field labels."""
+    if not text:
+        return ""
+    cleaned = str(text)
+    for pat in PROMPT_INJECTION_PATTERNS:
+        cleaned = pat.sub(" ", cleaned)
+    return re.sub(r"\s{2,}", " ", cleaned).strip()
+
+
+class QuestionEngine:
+    """
+    Deterministic + Heuristic + Canonical Narrative Question Engine.
+    Maps ATS form fields, dropdowns, radios, checkboxes, and open-ended prompts
+    to Candidate Name's canonical profile and Career Xpert v4.2 constraints.
+    """
+
+    def __init__(self, profile_path: str = PROFILE_PATH, memory_path: str = MEMORY_PATH):
+        self.profile_path = profile_path
+        self.memory_path = memory_path
+        with open(self.profile_path, "r", encoding="utf-8") as f:
+            self.profile: Dict[str, Any] = json.load(f)
+        if os.path.exists(self.memory_path):
+            with open(self.memory_path, "r", encoding="utf-8") as f:
+                self.memory: Dict[str, Any] = json.load(f)
+        else:
+            self.memory = {"version": "1.0", "learned_answers": {}, "canonical_stories_digest": {}}
+        self.star_stories: List[Dict[str, Any]] = []
+        if os.path.exists(STAR_STORIES_PATH):
+            try:
+                with open(STAR_STORIES_PATH, "r", encoding="utf-8") as sf:
+                    self.star_stories = json.load(sf).get("stories", [])
+            except Exception:
+                self.star_stories = []
+        self._used_essay_keys_by_company: Dict[str, List[str]] = {}
+        self._used_story_ids_global: List[str] = []
+
+    def save_memory(self) -> None:
+        with open(self.memory_path, "w", encoding="utf-8") as f:
+            json.dump(self.memory, f, indent=2)
+
+    def record_learned_answer(self, label: str, answer: str, company: str = "", field_type: str = "") -> None:
+        norm_key = self._normalize_label(label)
+        if not norm_key:
+            return
+        self.memory.setdefault("learned_answers", {})[norm_key] = {
+            "raw_label": label,
+            "answer": answer,
+            "field_type": field_type,
+            "last_company": company,
+            "updated_at": datetime.now().isoformat()
+        }
+        self.save_memory()
+
+    @staticmethod
+    def _is_relocation_needed_for_job(company: str, job_title: str) -> bool:
+        """
+        Checks career_radar_v4.db for the target job's location:
+        Returns False if the job is Remote or located in Austin, TX;
+        Returns True if the job is On-Site / Hybrid outside Austin, TX.
+        """
+        if not company and not job_title:
+            return True
+        import sqlite3
+        db_path = os.path.join(os.path.dirname(BASE_DIR), "career_radar_v4.db")
+        if os.path.exists(db_path):
+            try:
+                with sqlite3.connect(db_path) as conn:
+                    row = conn.execute(
+                        "SELECT location FROM jobs WHERE LOWER(company) LIKE ? AND LOWER(title) LIKE ? LIMIT 1",
+                        (f"%{company.lower()[:12]}%", f"%{job_title.lower()[:15]}%")
+                    ).fetchone()
+                    if row and row[0]:
+                        loc_low = row[0].lower()
+                        if "austin" in loc_low:
+                            return False
+                        if "remote" in loc_low and not any(c in loc_low for c in ("new york", "seattle", "san francisco", "denver", "portland", "boston", "chicago")):
+                            return False
+            except Exception:
+                pass
+        return True
+
+    @staticmethod
+    def _normalize_label(text: str) -> str:
+        cleaned = re.sub(r"[\*\✱\n\r\t]+", " ", text or "").strip().lower()
+        cleaned = re.sub(r"\s+", " ", cleaned)
+        return cleaned
+
+    def match_option(self, target_intent: str, options: List[str]) -> Optional[str]:
+        """
+        Given a desired semantic answer (e.g. 'Yes', 'No', 'Male', 'Not a Veteran')
+        and the actual list of option strings present in the dropdown/radio group,
+        selects the best matching option string verbatim.
+        """
+        if not options:
+            return target_intent
+
+        clean_opts = [(opt, opt.strip().lower()) for opt in options if opt and opt.strip()]
+        target_low = (target_intent or "").strip().lower()
+
+        # 1. Exact case-insensitive match
+        for raw, low in clean_opts:
+            if low == target_low:
+                return raw
+
+        # 2. Yes / No / Agreement semantic intents
+        if target_low in ("yes", "true", "i agree", "acknowledge"):
+            for raw, low in clean_opts:
+                if low in ("yes", "i agree", "i acknowledge", "acknowledge", "agree", "true"):
+                    return raw
+            for raw, low in clean_opts:
+                if low.startswith("yes") or "i agree" in low or "i acknowledge" in low or "i confirm" in low or "i certify" in low:
+                    return raw
+            # If single-option agreement dropdown (like Anthropic arbitration agreement)
+            if len(clean_opts) == 1:
+                return clean_opts[0][0]
+
+        if target_low in ("no", "false"):
+            for raw, low in clean_opts:
+                if low == "no":
+                    return raw
+            for raw, low in clean_opts:
+                if (
+                    low.startswith("no,")
+                    or low.startswith("no ")
+                    or "do not require" in low
+                    or "not require" in low
+                    or "none of these apply" in low
+                    or "none of the above" in low
+                    or "do not apply to me" in low
+                    or "does not apply" in low
+                ):
+                    return raw
+
+        # 3. Veteran status matching (exclude 'I identify as a veteran, just not a protected veteran')
+        if "not a protected veteran" in target_low or "not a veteran" in target_low:
+            for raw, low in clean_opts:
+                if (
+                    (
+                        "not a protected veteran" in low
+                        or "not a veteran" in low
+                        or "no, i am not" in low
+                        or "do not identify as a veteran" in low
+                        or "never served" in low
+                        or "not served" in low
+                        or low == "no"
+                        or low.startswith("no,")
+                        or low.startswith("no ")
+                    )
+                    and not low.startswith("i identify as a veteran")
+                    and not low.startswith("i am a veteran")
+                    and not low.startswith("yes")
+                ):
+                    return raw
+
+        # 4. Disability status matching (supports both "Yes, I have a disability..." and "No, I do not...")
+        if ("have a disability" in target_low or "previously had a disability" in target_low or "disabled" in target_low) and "do not" not in target_low and "don't" not in target_low and "don’t" not in target_low:
+            for raw, low in clean_opts:
+                if (
+                    ("yes, i have a disability" in low or "i have a disability" in low or "i do have a disability" in low or "previously had a disability" in low or low == "yes")
+                    and "do not" not in low
+                    and "don't" not in low
+                    and "don’t" not in low
+                    and not low.startswith("no")
+                ):
+                    return raw
+        if "do not have a disability" in target_low or "don't have a disability" in target_low:
+            for raw, low in clean_opts:
+                if "do not have a disability" in low or "no, i don't" in low or "no, i don’t" in low or "no, i do not" in low:
+                    return raw
+
+        # 5. Gender matching (gender options)
+        if target_low in ("male", "man", "cis-man", "cis man", "cisgender male"):
+            for raw, low in clean_opts:
+                if low in ("male", "man"):
+                    return raw
+            for raw, low in clean_opts:
+                if low in ("cis-man", "cis man", "cisgender male", "cisgender man", "male (he/him)", "man (he/him)"):
+                    return raw
+            for raw, low in clean_opts:
+                if ("male" in low or "man" in low) and not any(x in low for x in ("female", "woman", "trans", "non-binary", "nonbinary")):
+                    return raw
+
+        # 6. Race / Ethnicity matching
+        if "white" in target_low:
+            for raw, low in clean_opts:
+                if "white" in low:
+                    return raw
+
+        # 7. Substring match
+        for raw, low in clean_opts:
+            if target_low and (target_low in low or low in target_low):
+                return raw
+
+        # 8. Decline fallback for demographic fields
+        for raw, low in clean_opts:
+            if "decline" in low or "prefer not" in low or "choose not" in low:
+                return raw
+
+        return clean_opts[0][0] if len(clean_opts) == 1 else None
+
+    def answer_question(
+        self,
+        label: str,
+        field_type: str = "text",
+        options: Optional[List[str]] = None,
+        company: str = "",
+        job_title: str = "",
+        required: bool = False,
+        field_name: str = "",
+        description: str = ""
+    ) -> Optional[str]:
+        """
+        Determines the appropriate value to fill for any form question.
+        """
+        options = options or []
+        clean_label = scrub_prompt_injection(label or "")
+        raw_desc_no_html = re.sub(r"<[^>]+>", " ", description or "")
+        clean_desc = scrub_prompt_injection(raw_desc_no_html)
+        short_low = self._normalize_label(clean_label)
+        desc_low = self._normalize_label(clean_desc)
+        low = f"{short_low} {desc_low}".strip()
+        fname = (field_name or "").lower()
+        ident = self.profile["identity"]
+        contact = self.profile["contact"]
+        links = self.profile["links"]
+        prefs = self.profile["work_preferences"]
+        eeo = self.profile["eeo_demographics"]
+        curr = self.profile["current_employment"]
+
+        # --- 0. Empty / Unlabeled Field Guard (Never guess 'Yes' on unlabeled fields; let Layer 3 Vision read the screen label!) ---
+        canonical_fnames = {
+            "first_name", "firstname", "last_name", "lastname", "name", "_systemfield_name",
+            "email", "_systemfield_email", "phone", "country", "location", "candidate-location",
+            "pronouns", "org", "gender", "eeo[gender]", "hispanic_ethnicity", "race", "eeo[race]",
+            "veteran_status", "eeo[veteran]", "disability_status", "comments", "cover_letter"
+        }
+        if len(low) < 3 and fname not in canonical_fnames:
+            return ""
+
+        # --- 1. Core Identity, Legal Signatures & Contact ---
+        if not options and (
+            "first and last name" in low
+            or "first, middle" in low
+            or "electronic signature" in low
+            or "please sign by typing" in low
+            or "type your full" in low
+        ):
+            return ident["full_name"]
+        if fname == "first_name" or short_low in ("first name", "legal first name", "what is your legal first name?", "what is your first name?"):
+            return ident["first_name"]
+        if fname == "last_name" or short_low in ("last name", "legal last name", "surname", "family name", "what is your legal last name?", "what is your last name?"):
+            return ident["last_name"]
+        if ("preferred" in short_low or "nickname" in short_low or "chosen name" in short_low or "prefer us to use" in short_low) and "name" in short_low and "last" not in short_low:
+            return ident["preferred_name"]
+        if "preferred last name" in short_low:
+            return ident["last_name"] if required else ""
+        if (
+            fname in ("name", "_systemfield_name")
+            or short_low in ("full name", "legal name", "your name", "candidate name")
+            or "full legal name" in low
+            or "name as it appears" in low
+            or "legal full name" in low
+        ):
+            return ident["full_name"]
+        if "pronounce your name" in low or "personal preferences" in short_low:
+            return ""
+        if "pronoun" in short_low or fname == "pronouns":
+            if "not listed above" in short_low and not required:
+                return ""
+            return self.match_option(ident["pronouns"], options) if options else ident["pronouns"]
+
+        if fname in ("email", "_systemfield_email") or short_low in ("email", "email address", "e-mail"):
+            pmode = (contact.get("portal_email_mode") or "").lower()
+            if pmode == "careers":
+                return contact.get("careers_email", "user@example.com")
+            if pmode == "junk" or contact.get("use_junk_for_portals"):
+                return contact.get("portal_email", "junk@example.com")
+            return contact["email"]
+        if "country phone code" in short_low or "phone code" in short_low:
+            if options:
+                for opt in options:
+                    if "united states" in opt.lower() or "+1" in opt:
+                        return opt
+            return "+1"
+        if (fname == "phone" or short_low in ("phone", "phone number", "mobile phone", "mobile") or field_type == "tel") and field_type != "radio" and not options:
+            return contact["phone"]
+
+        # --- 2. Location / Address / Country (matched on short_low so legal descriptions don't false-trigger) ---
+        if fname == "country" or short_low == "country":
+            return self.match_option(contact["country"], options) if options else contact["country"]
+        if "address line 2" in short_low:
+            return ""
+        if "address from which you plan on working" in low:
+            if "relocating" in low and self._is_relocation_needed_for_job(company, job_title):
+                return "relocating"
+            addr = (contact.get("address_line") or "").strip()
+            if addr:
+                return f"{addr}, {contact['city']}, {contact['state']} {contact['postal_code']}"
+            return f"{contact['city']}, {contact['state']} {contact['postal_code']}"
+        if "street address" in short_low or "mailing address" in short_low or "legal address" in short_low or short_low.startswith("address line 1"):
+            return (contact.get("address_line") or "").strip()
+        if (
+            "location preference" in short_low
+            or "preferred location" in short_low
+            or "desired working location" in short_low
+            or "working location" in short_low
+            or "which office" in short_low
+            or ("location" in short_low and options)
+        ):
+            hubs = contact.get("preferred_hub_locations", ["Austin", "Seattle", "Bellevue", "Portland", "Denver", "Boulder", "Fort Collins", "Colorado", "Los Angeles", "Costa Mesa", "Remote"])
+            if options:
+                for hub in hubs:
+                    for opt in options:
+                        if hub.lower() in opt.lower():
+                            return opt
+                return options[0]
+            return contact["location_string"]
+        if (
+            fname in ("location", "candidate-location")
+            or "current location" in short_low
+            or "where are you" in short_low
+            or "where do you" in short_low
+            or "plan on working from" in short_low
+            or "city, state" in short_low
+            or "city and state" in short_low
+            or "location (city)" in short_low
+            or short_low in ("location", "location*", "city", "city, state")
+        ):
+            if field_type in ("textarea", "text", "input_text") and fname not in ("location", "candidate-location") and (
+                "where are you" in short_low
+                or "where do you" in short_low
+                or "city, state" in short_low
+                or "city and state" in short_low
+            ):
+                if self._is_relocation_needed_for_job(company, job_title):
+                    return f"{contact['city']}, {contact['state']} (Open to relocation)"
+                return f"{contact['city']}, {contact['state']}"
+            return contact["location_string"]
+        if "postal" in short_low or "zip" in short_low:
+            return contact["postal_code"]
+        if (
+            "sponsorship" not in low
+            and "visa" not in low
+            and "authorized" not in low
+            and "united states" not in short_low
+            and (
+                short_low in ("state", "province", "state/province", "state/region")
+                or "state/region" in short_low
+                or "state or region" in short_low
+                or "state/province" in short_low
+                or "which state" in short_low
+                or (bool(re.search(r"\breside\b", short_low)) and ("state" in short_low or "region" in short_low or "province" in short_low))
+            )
+        ):
+            if options:
+                for st_cand in (contact["state_full"], contact["state"], "Another State in the US", "United States", "US", "Other"):
+                    for opt in options:
+                        if st_cand.lower() == opt.strip().lower() or st_cand.lower() in opt.strip().lower():
+                            return opt
+                return options[0]
+            return contact["state_full"]
+
+        # --- 3. Links / Portfolios / Profiles ---
+        if "linkedin" in short_low or "linkedin" in fname:
+            return links["linkedin"]
+        if "github" in short_low or "github" in fname:
+            return links["github"]
+        if "website" in short_low or "portfolio" in short_low or "personal site" in short_low:
+            return links["portfolio"]
+
+        # --- 4. Current Company / Title ---
+        if fname == "org" or "current company" in low or "current employer" in low or "most recent company" in low:
+            return curr["company"]
+        if "current title" in low or "current job title" in low or "most recent title" in low:
+            return curr["title"]
+
+        # --- 5. Visa Sponsorship & Work Authorization ---
+        # First check combined 'Authorized/Permitted to work WITHOUT current or future sponsorship' (e.g. Midi Health, Fullscript) so it always returns YES!
+        is_auth_without_sponsorship = (
+            (
+                "authorized to work" in low
+                or "legally authorized" in low
+                or "eligible to work" in low
+                or "legally eligible" in low
+                or "permitted to work" in low
+                or "legally permitted" in low
+            )
+            and "without " in low
+        )
+        if not is_auth_without_sponsorship and (
+            (("sponsorship" in low or "visa" in low or "h-1b" in low or "h1b" in low or "opt" in low or "cpt" in low or "immigration" in low) and ("require" in low or "need" in low or "future" in low or "status" in low or "seek" in low))
+            or "now or in the future, require" in low
+            or "now, or in the future, require" in low
+            or "require the support of" in low
+            or "maintain that authorization" in low
+            or "extend your current work authorization" in low
+            or "currently on a visa" in low
+            or "require immigration sponsorship" in low
+            or "require employment sponsorship" in low
+            or "require visa sponsorship" in low
+        ):
+            ans = "No" if not prefs["requires_sponsorship_future"] else "Yes"
+            return self.match_option(ans, options) if options else ans
+
+        if (
+            is_auth_without_sponsorship
+            or "without sponsorship" in low
+            or "authorized to work" in low
+            or "legally authorized" in low
+            or "legally eligible to work" in low
+            or "eligible to work" in low
+            or "eligible for employment" in low
+            or "authorized for employment" in low
+            or "eligibility to work" in low
+            or "eligibility for employment" in low
+            or "proof of eligibility" in low
+            or "proof of work authorization" in low
+            or "proof of authorization" in low
+            or "right to work" in low
+            or "entitled to work" in low
+            or "permitted to work" in low
+            or "legally permitted" in low
+            or "unrestricted right to work" in low
+            or "legal right to work" in low
+            or "legal us work authorization" in low
+            or "are you a u.s. citizen" in low
+            or "are you a us citizen" in low
+            or "citizen of the united states" in low
+            or "citizenship status" in short_low
+            or "work authorization status" in short_low
+            or "work authorization" in short_low
+        ):
+            if options:
+                for opt in options:
+                    ol = opt.lower()
+                    if ("citizen" in ol or "permanently authorized" in ol or "authorized" in ol or "permitted" in ol) and "not " not in ol and "non-" not in ol and "temporary" not in ol:
+                        return opt
+            ans = "Yes" if prefs["authorized_to_work_us"] else "No"
+            return self.match_option(ans, options) if options else ans
+
+        # --- 5b. Accommodation Requests vs. Essential Job Functions + Standard Knockout Filters ---
+        # First: Separate "Need/Require Interview or Application Accommodation?" (No / blank follow-up) from "Essential Functions" (Yes)
+        is_essential_functions_q = (
+            "essential functions" in low
+            or "essential duties" in low
+            or ("with or without" in low and "accommodation" in low)
+            or ("able to perform" in low and "accommodation" in low)
+        )
+        if not is_essential_functions_q and ("accommodation" in low or "adjustments to the recruitment" in low or "adjustments we can make" in low):
+            if not options and any(w in low for w in ("if yes", "please describe", "please specify", "describe the", "specify the", "what accommodation", "details")):
+                return ""
+            if options:
+                return self.match_option("No", options) or options[0]
+            if short_low.startswith(("do you ", "will you ", "would you ", "are you requesting")):
+                return "No"
+            return ""
+
+        is_legal_age_q = (
+            "at least 18" in low
+            or "18 years of age" in low
+            or "over the age of 18" in low
+            or "age 18" in low
+            or "18 or over" in low
+            or "18 or older" in low
+            or "18 and older" in low
+            or "18+" in low
+            or "age 21" in low
+            or "21 years of age" in low
+            or "21 or older" in low
+            or "21 or over" in low
+            or "21+" in low
+            or "legal working age" in low
+            or "legal age to work" in low
+            or "minimum age" in low
+            or (re.search(r"\b18\b", low) and any(w in low for w in ("age", "old", "over", "older", "years", "+", "at least")))
+        )
+
+        if (
+            is_legal_age_q
+            or "background check" in low
+            or "drug test" in low
+            or "drug screen" in low
+            or is_essential_functions_q
+            or "driver's license" in low
+            or "drivers license" in low
+            or "bachelor's degree or" in low
+            or "high school diploma" in low
+        ):
+            return self.match_option("Yes", options) if options else "Yes"
+
+        # --- 6. Relocation / Hybrid / In-Office / Travel ---
+        if "relocat" in low:
+            ans = "Yes" if prefs["open_to_relocation"] else "No"
+            if options:
+                matched = self.match_option(ans, options)
+                if matched and matched.strip().lower() not in ("select one", "select an option"):
+                    return matched
+                if prefs["open_to_relocation"]:
+                    for kw in ("anywhere", "nationwide", "yes", "open", "willing", "local", "statewide"):
+                        for opt in options:
+                            if kw in opt.lower() and "not interested" not in opt.lower() and not opt.lower().startswith("no"):
+                                return opt
+                else:
+                    for kw in ("not interested", "no", "none"):
+                        for opt in options:
+                            if kw in opt.lower():
+                                return opt
+            return ans
+
+        if "in-person" in low or "in-office" in low or "work in an office" in low or "regularly commute" in low or "from our" in low or "days per week" in low or "hybrid" in low or "on-site" in low or "onsite" in low:
+            ans = "Yes" if prefs["open_to_hybrid_in_office"] else "No"
+            return self.match_option(ans, options) if options else ans
+
+        if "travel" in low and ("willing" in low or "open" in low or "able" in low or "%" in low):
+            return self.match_option("Yes", options) if options else "Yes"
+
+        # --- 6b. Education Section Fields (Greenhouse school--0, degree--0, discipline--0, start-month--0, end-month--0, start-year--0, end-year--0) ---
+        if fname.startswith("school") or short_low in ("school", "school*", "university", "institution"):
+            return "State University - Main Campus"
+        if fname.startswith("degree") or short_low in ("degree", "degree*"):
+            if options:
+                for kw in ("master of business administration", "m.b.a.", "mba", "master's degree", "masters"):
+                    for opt in options:
+                        if kw in opt.lower():
+                            return opt
+            return "Master of Business Administration (M.B.A.)"
+        if fname.startswith("discipline") or short_low in ("discipline", "discipline*", "major", "field of study"):
+            if options:
+                for kw in ("business", "management", "operations", "other"):
+                    for opt in options:
+                        if kw in opt.lower():
+                            return opt
+            return "Business Administration"
+        if "start-month" in fname or "start date month" in short_low:
+            return "August"
+        if "end-month" in fname or "end date month" in short_low:
+            return "May"
+        if "start-year" in fname or "start date year" in short_low:
+            return "2020"
+        if "end-year" in fname or "end date year" in short_low:
+            return "2022"
+
+        # --- 7. Start Date / Timeline / Notice Period (Simplified, Direct, Non-Robotic) ---
+        if (
+            "notice period" in low
+            or "how much notice" in low
+            or "what is your notice" in low
+            or "notice do you require" in low
+            or "notice to your current" in low
+        ):
+            return "Two weeks"
+
+        if (
+            ("earliest" in low and "start" in low)
+            or "when can you start" in low
+            or "want to start working" in low
+            or "like to start working" in low
+            or "preferred start date" in low
+            or "start date" in short_low
+            or "date available" in low
+        ):
+            import calendar
+            now_dt = datetime.now()
+            yr, mo = now_dt.year, now_dt.month
+            last_day = calendar.monthrange(yr, mo)[1]
+            if last_day - now_dt.day < 7:
+                mo = 1 if mo == 12 else mo + 1
+                yr = yr + 1 if mo == 1 else yr
+                last_day = calendar.monthrange(yr, mo)[1]
+            if field_type == "date":
+                return f"{yr:04d}-{mo:02d}-{last_day:02d}"
+            return f"{mo:02d}/{last_day:02d}/{yr:04d}"
+
+        if "deadline" in low or "timeline consideration" in low:
+            return "No deadlines, available two weeks after offer."
+
+        # --- 7b. Conditional Visa Type / Accommodations / Referral Name Fields ---
+        if "what type of visa" in low or "what sponsorship would you require" in low:
+            return "Not applicable, U.S. Citizen" if required else ""
+        if "basis of your current employment authorization" in low:
+            return "U.S. Citizen (permanent authorization, no expiration)" if required else ""
+        if (
+            "accommodations to interview" in low
+            or "additional accommodations" in low
+            or "adjustments to the recruitment" in low
+            or "adjustments we can make" in low
+        ):
+            if options:
+                return self.match_option("No", options) or options[0]
+            return "No accommodations needed." if required else ""
+        if not options and (
+            ("referred" in low or "referral" in low or "know any current" in low)
+            and ("name" in low or "who" in low or "specify" in low or "enter" in low or "employee" in low)
+        ):
+            return "No" if ("did a current" in low or "do you know" in low) and required else ("Not applicable" if required else "")
+
+        # --- 8. Company History, Clearance, Export Controls, Conflict of Interest ---
+        if "clearance" in low and ("hold an active" in low or "eligibility" in low or "eligible to obtain" in low):
+            if options:
+                for opt in options:
+                    ol = opt.lower()
+                    if "eligible" in ol and "hold" not in ol:
+                        return opt
+                    if "n/a" in ol or "never held" in ol:
+                        return opt
+            return self.match_option("Yes", options) if options else "Yes"
+
+        if "what clearance level" in low or "held a u.s. security clearance in the past" in low:
+            if options:
+                for opt in options:
+                    if "n/a" in opt.lower() or "never" in opt.lower() or "none" in opt.lower():
+                        return opt
+            return "N/A"
+
+        if "school location" in low:
+            return "Main Campus, LA"
+
+        if (
+            "additional citizenship" in low
+            or "dual citizenship" in low
+            or "citizen of another" in low
+            or "in which country did you obtain citizenship" in low
+            or "iran, cuba" in low
+            or "north korea" in low
+            or "exports software and technology internationally" in low
+        ):
+            if options:
+                for opt in options:
+                    ol = opt.strip().lower()
+                    if ol in ("no", "none", "not applicable", "n/a", "other", "united states", "united states of america"):
+                        return opt
+            if "in which country" in low and not options:
+                return "United States"
+            return self.match_option("No", options) if options else "No"
+
+        if "export control" in low or "protected individual" in low or "u.s. person" in low:
+            if options:
+                for opt in options:
+                    if "citizen" in opt.lower() or opt.strip().lower() == "yes":
+                        return opt
+            return self.match_option("Yes", options) if options else "Yes"
+
+        # --- 8a. Prior Company Employment ("Have you ever worked for / been employed by [Company] / Alphabet?") ---
+        if (
+            "ever been employed" in low
+            or "been employed by" in low
+            or "been employed or" in low
+            or "employed with" in low
+            or "directly employed" in low
+            or "authorized dealer" in low
+            or "ever been an employee" in low
+            or "employee, intern" in low
+            or "temp, vendor" in low
+            or ("current or former" in low and any(w in low for w in ("employee", "intern", "vendor", "contractor", "temp")))
+            or "previously employed" in low
+            or "previously worked for" in low
+            or "ever worked for" in low
+            or "former employee" in low
+            or "worked as an employee or contractor" in low
+            or "working as a contractor" in low
+            or "worked as a contractor" in low
+        ):
+            comp_low = (company or "").strip().lower()
+            named_other = any(other_co in low for other_co in ("alphabet", "google", "capital one", "deloitte", "pwc", "kpmg", "ernst", "deutsche telekom", "softbank", "authorized dealer"))
+            is_prior_employer = (not named_other) and any(emp in comp_low for emp in ("amazon", "aws", "boeing", "employer-b", "Employer C"))
+            ans = "Yes" if is_prior_employer else "No"
+            return self.match_option(ans, options) if options else ans
+
+        # --- 8b. Non-Compete, Restrictive Covenants, Conflict of Interest, Relatives, Known Employees & External Auditors ---
+        if (
+            "non-compete" in low
+            or "noncompete" in low
+            or "non-solicitation" in low
+            or "nonsolicitation" in low
+            or "restrictive covenant" in low
+            or "bound by any agreement" in low
+            or "subject to any agreement" in low
+            or "agreement that would restrict" in low
+            or "agreement that restricts" in low
+            or "contractual obligation" in low
+            or "prevent you from performing" in low
+            or "prevent you from working" in low
+            or "conflict of interest" in low
+            or "relatives" in low
+            or "family member" in low
+            or "immediate family" in low
+            or "close personal relationship" in low
+            or "do you know anyone" in low
+            or "know anyone who" in low
+            or "know any current" in low
+            or "has been or is employed" in low
+            or "friends or relatives" in low
+            or "friends or family" in low
+            or "deloitte" in low
+            or "pwc" in low
+            or "pricewaterhouse" in low
+            or "ernst & young" in low
+            or "kpmg" in low
+            or "external auditor" in low
+            or "independent auditor" in low
+            or "ever interviewed" in low
+            or "previously interviewed" in low
+            or "previously applied" in low
+            or "history with " in low
+            or "current employee" in low
+            or "are you a current " in low
+            or "worked for the us government" in low
+            or "government employment" in low
+            or "employee of a u.s." in low
+            or "government agency" in low
+            or "government official" in low
+            or "debarred" in low
+            or "felony" in low
+            or "convicted" in low
+            or "currently enrolled" in low
+            or "intend to enroll in a postgraduate" in low
+            or "tax credit" in low
+            or "wotc" in low
+            or "work opportunity" in low
+            or "snap" in low
+            or "food stamps" in low
+            or "tanf" in low
+            or "afdc" in low
+            or "supplemental security income" in low
+            or "ssi" in short_low.split()
+            or "unemployment compensation" in low
+            or "unemployed for" in low
+            or "vocational rehabilitation" in low
+            or "ticket to work" in low
+            or "empowerment zone" in low
+            or "rural renewal" in low
+            or "conditional certification" in low
+            or "sworn statement" in low
+            or "targeted group" in low
+        ):
+            return self.match_option("No", options) if options else "No"
+
+        # --- 9. Policies, Arbitration, Terms, AI Policy, Safe Sender, GDPR Consent ---
+        if (
+            "arbitration" in low
+            or "ai policy" in low
+            or "terms and privacy" in low
+            or "privacy policy" in low
+            or "i confirm i have read" in low
+            or "i acknowledge" in low
+            or "i hereby certify" in low
+            or "by checking this box" in low
+            or "i consent" in low
+            or "i agree to allow" in low
+            or "retain my data" in low
+            or "talent community" in low
+            or "safe sender" in low
+            or "stay connected" in low
+            or "consent" in fname
+            or "gdpr" in fname
+        ):
+            if options:
+                matched = self.match_option("Yes", options)
+                if matched:
+                    return matched
+                return options[0]
+            return "Yes"
+
+        # --- 10. Compensation / Salary Expectations (exclude behavioral 'Describe a...' essay prompts) ---
+        is_essay_prompt = short_low.startswith(("describe ", "tell us ", "explain ", "walk us through ", "share an example "))
+        if not is_essay_prompt and ("salary" in low or "compensation" in low or "pay expectation" in low):
+            if "within the posted salary band" in low:
+                return self.match_option("Yes", options) if options else "Yes"
+            if options:
+                return self.match_option(str(prefs["desired_salary_target"]), options) or options[-1]
+            if field_type == "number":
+                return str(prefs["desired_salary_target"])
+            return prefs["desired_salary_text"]
+
+        # --- 11. Years of Experience & Education ---
+        if "years of experience" in low or "how many years" in low or ("do you have" in low and "years of" in low and options):
+            if options:
+                yn_match = self.match_option("Yes", options)
+                if yn_match and any(o.strip().lower().startswith("yes") for o in options):
+                    return yn_match
+                for pref in ("10+", "8+", "7+", "5+", "6-10", "8-10", "5-7"):
+                    for opt in options:
+                        if pref in opt:
+                            return opt
+                return options[-1]
+            return prefs["years_of_experience_total"]
+
+        if "highest level of education" in low or "degree" in low:
+            if options:
+                for kw in ("master", "mba", "graduate"):
+                    for opt in options:
+                        if kw in opt.lower():
+                            return opt
+            return "Master of Business Administration (MBA)"
+
+        if "if other, please specify" in low or "if you selected other" in low or "if (f) other" in low or "previous google" in low or "provide your ldap" in low:
+            return "Not applicable" if required else ""
+
+        if "how familiar were you" in low and options:
+            for kw in ("already familiar", "heard of"):
+                for opt in options:
+                    if kw in opt.lower():
+                        return opt
+            return options[0]
+
+        if "hear about" in low or "how did you hear" in low or "where did you hear" in low or "how did you find" in low or "where did you find" in low or "source" in short_low:
+            if options:
+                non_ref_opts = [o for o in options if "recruiter contacted" not in o.lower() and "referred by" not in o.lower()]
+                search_pool = non_ref_opts or options
+                for kw in ("linkedin job", "linkedin", "google", "indeed", "company website", "careers page", "job board", "other"):
+                    for opt in search_pool:
+                        if kw in opt.lower():
+                            return opt
+                return search_pool[0]
+            return prefs["referral_source_default"]
+
+        # --- 12. EEO / Demographics ---
+        if fname in ("gender", "eeo[gender]") or "gender" in short_low:
+            return self.match_option(eeo["gender"], options) if options else eeo["gender"]
+        if fname == "hispanic_ethnicity" or "hispanic" in short_low or "latino" in short_low:
+            return self.match_option(eeo["hispanic_ethnicity"], options) if options else eeo["hispanic_ethnicity"]
+        if fname in ("race", "eeo[race]") or "race" in short_low or "ethnic" in short_low:
+            return self.match_option(eeo["race"], options) if options else eeo["race"]
+        if ("spouse" in low or "family" in low or "dependent" in low or "domestic partner" in low) and ("veteran" in low or "military" in low or "armed forces" in low or "served" in low):
+            return self.match_option("No", options) if options else "No"
+        if "served in the u.s. military" in low or "served in the military" in low or "section 4212" in low:
+            return self.match_option(eeo["veteran_status"], options) if options else "No"
+        if fname in ("veteran_status", "eeo[veteran]") or "veteran" in short_low:
+            return self.match_option(eeo["veteran_status"], options) if options else eeo["veteran_status"]
+        if fname == "disability_status" or "disability" in short_low or "disabled" in short_low:
+            return self.match_option(eeo["disability_status"], options) if options else eeo["disability_status"]
+
+        if "employee id" in short_low:
+            return ""
+
+        # --- 13. Cover Letter & Optional Open-Ended Gate ---
+        if ("cover letter" in short_low or "cover_letter" in fname) and "anything else" not in low and "additional information" not in low:
+            if not required:
+                return ""
+            return "__SKIP_REQUIRED_COVER_LETTER__"
+
+        if not required and ("(optional)" in low or low.startswith("optional")):
+            return ""
+
+        if "personal preferences" in low:
+            return ""
+
+        if "additional information" in low or "anything else" in low or fname == "comments" or "candidate comments" in low:
+            if not required:
+                return ""
+            reloc_tag = "Based in Austin, TX (open to relocation)." if self._is_relocation_needed_for_job(company, job_title) else "Based in Austin, TX."
+            return (
+                f"{reloc_tag} Over the past 10 years across Amazon, Employer B, and Boeing, I've focused on building high-quality "
+                "operational systems and executing complex cross-functional programs at scale."
+            )
+
+        # --- 13b. Polar Yes/No Question Guardrail (Never allow 'Do you...', 'Have you...', 'Are you...', 'Will you...' or comboboxes to become essays) ---
+        is_discrete_field = bool(options) or field_type in ("select", "combobox", "radio", "checkbox")
+        is_polar_yes_no = (
+            field_type != "textarea"
+            and short_low.startswith((
+                "do you ", "have you ", "are you ", "will you ", "would you ", "can you ", "did you ", "were you ", "has anyone ", "is there any "
+            ))
+            and not any(w in low for w in ("describe ", "explain ", "tell us ", "if yes, please", "if so, who", "additional information"))
+        )
+
+        if is_polar_yes_no:
+            neg_cues = (
+                "sponsorship", "visa", "conflict", "non-compete", "noncompete", "restrict", "covenant",
+                "felony", "convicted", "debarred", "government", "official", "auditor", "deloitte",
+                "pwc", "kpmg", "ernst", "relatives", "family", "know anyone", "know any",
+                "employed by", "previously employed", "ever been an", "current or former",
+                "worked for", "previously", "interviewed", "applied", "accommodations", "adjustments",
+                "tax credit", "wotc", "work opportunity", "snap", "food stamps", "tanf", "afdc",
+                "supplemental security", "unemployment", "vocational rehabilitation", "ticket to work",
+                "empowerment zone", "rural renewal", "targeted group"
+            )
+            ans = "No" if any(nc in low for nc in neg_cues) else "Yes"
+            return self.match_option(ans, options) if options else ans
+
+        # --- 14. Multi-Pass Semantic Question Understanding Engine (Strictly for open-ended text/textarea fields, NEVER combobox/select/radio) ---
+        if not is_discrete_field:
+            essay_ans = self.run_three_pass_question_engine(
+                label=clean_label,
+                description=clean_desc,
+                company=company,
+                job_title=job_title,
+                required=required,
+                field_type=field_type
+            )
+            if essay_ans is not None:
+                return essay_ans
+
+        # --- 15. Check Learned Memory Only for Short Factual Dropdown/Radio/Input Fields ---
+        learned_map = self.memory.get("learned_answers", {})
+        for mem_key in (short_low, low):
+            if not mem_key:
+                continue
+            if mem_key in learned_map:
+                entry = learned_map[mem_key]
+                saved = self._sanitize_outbound_answer(entry.get("answer", ""))
+                if saved and entry.get("field_type") != "textarea" and len(saved) <= 80:
+                    return self.match_option(saved, options) if options else saved
+
+        # --- 16. Layer 2 Local Ollama Smart Question & Option Parser (qwen2.5:3b) + Safe Fallbacks ---
+        if required and is_discrete_field:
+            neg_cues = (
+                "sponsorship", "visa", "conflict", "non-compete", "felony", "convicted",
+                "government", "previously", "employed by", "ever been an", "current or former",
+                "relatives", "know anyone", "family", "tax credit", "wotc", "work opportunity",
+                "snap", "food stamps", "tanf", "afdc", "supplemental security", "unemployment",
+                "vocational rehabilitation", "ticket to work", "empowerment zone", "rural renewal",
+                "targeted group"
+            )
+            if any(nc in low for nc in neg_cues):
+                return self.match_option("No", options) if options else "No"
+
+            # Check if this is a binary Yes/No field where label is corrupted, degraded, or pure option text
+            # E.g. "Yes\n\nNo", "Yes", "No", "Select an option", ""
+            lbl_words = [w.lower() for w in re.findall(r"[a-zA-Z]+", clean_label)]
+            placeholder_words = {"yes", "no", "select", "one", "option", "options", "choice", "choices", "an", "a", "the", "please", "pick", "choose"}
+            is_pure_opts = (not lbl_words) or (len(lbl_words) <= 4 and all(w in placeholder_words for w in lbl_words)) or len(clean_label.strip()) <= 3
+            clean_opts_low = [o.strip().lower() for o in options]
+            is_binary_yn = len(options) == 2 and any(o in ("yes", "true", "i agree") for o in clean_opts_low) and any(o in ("no", "false") for o in clean_opts_low)
+
+            if is_binary_yn and is_pure_opts:
+                # Corrupted/unreadable label with Yes/No options:
+                # Defaulting to "No" is a fatal knockout disqualifier!
+                # Compliance guard guarantees "Yes" for age/eligibility/work auth
+                return self.match_option("Yes", options) or "Yes"
+
+            if options and not is_pure_opts:
+                try:
+                    from ollama_helper import ask_ollama_question_fallback
+                    ol_pick = ask_ollama_question_fallback(
+                        label=clean_label,
+                        field_type=field_type,
+                        options=options,
+                        company=company,
+                        job_title=job_title,
+                        description=clean_desc,
+                    )
+                    if ol_pick:
+                        return ol_pick
+                except Exception:
+                    pass
+            yn = self.match_option("Yes", options) if options else "Yes"
+            if yn:
+                return yn
+            return options[0] if options else "Yes"
+
+        if required and not is_discrete_field:
+            if field_type == "number" or "how many" in low:
+                return "10"
+            if field_type != "textarea" and not any(w in low for w in ("explain", "describe", "elaborate")) and any(k in low for k in ("if yes", "if applicable", "please specify", "if other", "dates of employment", "dates of contract")):
+                return "Not applicable"
+            if field_type == "textarea" or any(w in low for w in ("describe ", "tell us ", "tell me ", "explain ", "briefly ", "why ", "walk us through ", "share ")):
+                return self.generate_custom_essay_with_backoff(
+                    prompt_label=clean_label,
+                    job_description=clean_desc,
+                    company=company,
+                    job_title=job_title
+                )
+            try:
+                from ollama_helper import ask_ollama_question_fallback
+                ol_short = ask_ollama_question_fallback(
+                    label=clean_label,
+                    field_type=field_type,
+                    options=[],
+                    company=company,
+                    job_title=job_title,
+                    description=clean_desc,
+                )
+                if ol_short:
+                    return ol_short
+            except Exception:
+                pass
+            return "Not applicable"
+
+        return None
+
+    @staticmethod
+    def _clean_natural_english(text: str) -> str:
+        """
+        Ensures open-ended prose answers read in clean, natural English with ZERO em-dashes,
+        ZERO en-dashes, and ZERO word-slashes (e.g., 'defense/aerospace' -> 'defense and aerospace').
+        Explicitly skips URLs, email addresses, numeric dates, and option tokens.
+        """
+        if not text:
+            return ""
+        s = str(text).strip()
+        # Never touch URLs, emails, numeric dates (MM/DD/YYYY or YYYY-MM-DD), or sentinel tokens
+        if (
+            s.startswith(("http://", "https://", "www.", "__SKIP_"))
+            or "@" in s
+            or "linkedin.com" in s.lower()
+            or "github.com" in s.lower()
+            or re.fullmatch(r"[\d/\-\.\s\+()]+", s)
+        ):
+            return s
+        # Replace em-dashes, en-dashes, and spaced double-hyphens with natural commas or 'to'
+        s = re.sub(r"(\d)\s*[–—]\s*(\d)", r"\1 to \2", s)
+        s = re.sub(r"\s*[—–]\s*", ", ", s)
+        s = re.sub(r"\s+--\s+", ", ", s)
+        # Replace common slash shorthands in prose sentences
+        s = re.sub(r"(?i)\band/or\b", "and", s)
+        s = re.sub(r"(?i)\bn/a\b", "Not applicable", s)
+        s = re.sub(r"\b([A-Za-z]+)/([A-Za-z]+)/([A-Za-z]+)\b", r"\1, \2, and \3", s)
+        s = re.sub(r"\b([A-Za-z]+)/([A-Za-z]+)\b", r"\1 and \2", s)
+        # Clean up any double punctuation or extra spaces
+        s = re.sub(r",\s*,+", ",", s)
+        s = re.sub(r"\s{2,}", " ", s).strip()
+        return s
+
+    def select_matching_star_story(
+        self,
+        question_text: str,
+        required_topics: List[str],
+        company_key: str,
+        seed_val: int = 0
+    ) -> Optional[str]:
+        """
+        Evaluates all 24 STAR stories in star_stories_bank.json:
+          1. 'Does this story fit and answer the question? Yes or No?' (Topic & keyword alignment check)
+          2. Rotates evenly across all matching stories (avoiding cherry-picking the same story repeatedly).
+        """
+        if not self.star_stories:
+            return None
+
+        q_low = (question_text or "").lower()
+        req_set = set(required_topics or [])
+
+        # Infer additional topic cues directly from the question text
+        inferred_topics = set(req_set)
+        keyword_topic_map = {
+            "complex": ["complex_project", "complex_problem"],
+            "project": ["complex_project", "project_delivery", "build_from_scratch"],
+            "forecast": ["forecasting", "capacity_model"],
+            "capacity": ["capacity_model", "capacity_optimization", "resource_planning"],
+            "scratch": ["build_from_scratch"],
+            "process": ["process_improvement", "process_ritual", "standardization", "sops"],
+            "ritual": ["process_ritual", "tracking_system", "team_adoption"],
+            "tracking": ["tracking_system", "data_analytics", "visibility"],
+            "adopt": ["team_adoption", "change_management", "influence"],
+            "roadblock": ["roadblock", "obstacle", "tight_deadline"],
+            "obstacle": ["obstacle", "roadblock", "root_cause"],
+            "disagree": ["disagreement", "pushback", "stakeholder_pushback", "unpopular_stance"],
+            "pushback": ["pushback", "stakeholder_pushback", "influence"],
+            "resist": ["team_adoption", "pushback", "change_management"],
+            "budget": ["budget", "cost_management", "cost_savings", "frugality"],
+            "cost": ["cost_savings", "cost_management", "budget"],
+            "financial": ["financial_turnaround", "financial_accountability", "budget"],
+            "billing": ["billing", "quote_to_cash", "deal_to_billing", "financial_turnaround"],
+            "quote": ["quote_to_cash", "deal_to_billing", "contracts"],
+            "contract": ["contracts", "quote_to_cash", "vendor_management"],
+            "client": ["client_trust", "difficult_customer", "client_management", "account_expansion"],
+            "customer": ["customer_experience", "customer_needs", "difficult_customer", "client_trust"],
+            "vendor": ["vendor_management", "partner_alignment"],
+            "partner": ["partner_alignment", "vendor_management"],
+            "team": ["team_restructure", "underperforming_team", "team_adoption", "coaching", "leadership"],
+            "mistake": ["mistake", "integrity", "quality_standards"],
+            "fail": ["mistake", "root_cause", "team_restructure"],
+            "deadline": ["tight_deadline", "roadblock"],
+            "autom": ["automation", "workflow_automation", "ai_tools"],
+            "ai ": ["ai_tools", "automation"],
+            "data": ["data_analytics", "data_integrity", "data_accuracy", "metrics"],
+            "metric": ["metrics", "data_analytics", "kpis"],
+            "kpi": ["kpis", "metrics", "program_governance"],
+            "security": ["security", "compliance"],
+            "compliance": ["compliance", "governance", "security"],
+            "audit": ["audit_governance", "compliance", "security", "root_cause"],
+            "event": ["events_programs", "brand_events"],
+            "brand": ["brand_events", "events_programs", "gtm"],
+            "defense": ["defense_aerospace"],
+            "aerospace": ["defense_aerospace"],
+            "flight": ["defense_aerospace"],
+            "quality": ["quality_assurance", "quality_standards", "lean_six_sigma", "quality_control"],
+            "qa": ["quality_control", "quality_assurance", "quality_standards", "lean_six_sigma"],
+            "validation": ["quality_control", "data_integrity", "data_accuracy"],
+            "scorecard": ["metrics", "kpis", "data_analytics", "quality_control", "program_governance"],
+            "training": ["onboarding", "sops", "knowledge_management", "coaching", "standardization"],
+            "enablement": ["onboarding", "sops", "knowledge_management", "coaching", "team_adoption"],
+            "coaching": ["coaching", "onboarding", "leadership", "underperforming_team"],
+            "performance": ["metrics", "kpis", "quality_standards", "data_analytics", "coaching"],
+            "robot": ["hardware", "ai_project", "complex_project", "budget"],
+            "hardware": ["hardware", "manufacturing", "ai_project"],
+            "warehouse": ["automation", "workflow_automation", "capacity_optimization", "program_governance", "system_fix"],
+            "distribution": ["automation", "workflow_automation", "capacity_optimization", "program_governance"],
+            "logistics": ["automation", "workflow_automation", "capacity_optimization", "program_governance"],
+            "facility": ["hardware", "automation", "capacity_optimization", "system_fix"],
+            "strategy": ["strategy", "vision", "think_big"],
+            "vision": ["vision", "strategy", "think_big"],
+            "onboard": ["onboarding", "sops", "knowledge_management"],
+            "sop": ["sops", "standardization", "knowledge_management"],
+        }
+        for kw, mapped in keyword_topic_map.items():
+            if kw in q_low:
+                inferred_topics.update(mapped)
+
+        # Evaluate Yes/No fit for every story in the bank
+        is_niche_domain_q = any(k in q_low for k in ("defense", "aerospace", "air force", "flight", "event", "trade show", "brand event", "catalog", "barcode"))
+        fitting_stories: List[Tuple[int, Dict[str, Any]]] = []
+        for idx, st in enumerate(self.star_stories):
+            sid = st.get("id", "")
+            is_niche_story = sid in ("story_22_boeing_flightline_quality", "story_23_project-e_dam_catalog_overhaul", "story_24_project-e_tradeshow_production")
+            if is_niche_story and not is_niche_domain_q:
+                continue
+            st_topics = set(st.get("topics", []))
+            if req_set:
+                fits = bool(st_topics & req_set)
+                overlap_count = len(st_topics & req_set) * 2 + len(st_topics & inferred_topics)
+            else:
+                fits = bool(st_topics & inferred_topics)
+                overlap_count = len(st_topics & inferred_topics)
+            if fits:
+                fitting_stories.append((overlap_count, st))
+
+        is_behavioral_or_project_prompt = any(
+            k in q_low
+            for k in (
+                "time when", "describe a", "tell us about", "tell me about",
+                "walk us through", "share an example", "give an example", "example of",
+                "complex project", "a project", "past project", "project you",
+                "accomplishment", "achievement", "proud of", "impressive",
+                "challenge", "obstacle", "roadblock", "built", "from scratch", "designed",
+                "explain your experience", "describe your experience", "hands on experience",
+                "hands-on experience", "experience evaluating", "experience with", "if yes"
+            )
+        )
+        if not is_behavioral_or_project_prompt and not req_set:
+            return None
+
+        if not fitting_stories:
+            fitting_stories = [
+                (1, st) for st in self.star_stories
+                if "complex_project" in st.get("topics", []) and st.get("id") not in ("story_23_project-e_dam_catalog_overhaul", "story_24_project-e_tradeshow_production")
+            ]
+
+        # Sort fitting stories highest score first
+        fitting_stories.sort(key=lambda x: x[0], reverse=True)
+        max_score = fitting_stories[0][0]
+        strong_fit_pool = [st for score, st in fitting_stories if score >= max(1, max_score - 1)]
+
+        used_company = self._used_essay_keys_by_company.setdefault(company_key, [])
+
+        # Let local Ollama (qwen2.5:3b) review the question and pick the best story_id from the unused candidate stories in star_stories_bank.json (zero prose generation!)
+        # If Ollama returns "NONE" (because the question asks for a software/CRM tool list, industry opinion, or non-story topic), return None so it falls through to gemini-2.5-flash!
+        unused_candidates = [st for score, st in fitting_stories[:10] if st["id"] not in used_company]
+        if unused_candidates:
+            try:
+                from ollama_helper import select_story_id_with_ollama
+            except ImportError:
+                from auto_applier.ollama_helper import select_story_id_with_ollama
+            ollama_picked_id = select_story_id_with_ollama(question_text, unused_candidates)
+            if ollama_picked_id == "NONE":
+                return None
+            if ollama_picked_id:
+                picked_st = next((st for st in unused_candidates if st["id"] == ollama_picked_id), None)
+                if picked_st:
+                    used_company.append(ollama_picked_id)
+                    if ollama_picked_id not in self._used_story_ids_global:
+                        self._used_story_ids_global.append(ollama_picked_id)
+                        if len(self._used_story_ids_global) >= min(15, len(self.star_stories)):
+                            self._used_story_ids_global.pop(0)
+                    return self._clean_natural_english(picked_st["star_narrative"])
+
+        if len(strong_fit_pool) > 1 and seed_val:
+            shift = seed_val % len(strong_fit_pool)
+            strong_fit_pool = strong_fit_pool[shift:] + strong_fit_pool[:shift]
+
+        # First pass: pick a strong-fitting story not yet used for this company AND not yet used in the current global cycle
+        for st in strong_fit_pool:
+            sid = st["id"]
+            if sid not in used_company and sid not in self._used_story_ids_global:
+                used_company.append(sid)
+                self._used_story_ids_global.append(sid)
+                if len(self._used_story_ids_global) >= min(15, len(self.star_stories)):
+                    self._used_story_ids_global.pop(0)
+                return self._clean_natural_english(st["star_narrative"])
+
+        # Second pass: pick any strong-fitting story not yet used on this company's form
+        for st in strong_fit_pool:
+            sid = st["id"]
+            if sid not in used_company:
+                used_company.append(sid)
+                return self._clean_natural_english(st["star_narrative"])
+
+        return self._clean_natural_english(strong_fit_pool[0]["star_narrative"])
+
+    def _analyze_question_semantics(self, label: str, description: str, company: str, job_title: str) -> Dict[str, Any]:
+        """
+        PASS 1: Reads and deconstructs the full question prompt + helper description to determine:
+          - Primary question intent ('why_company_ethos', 'why_role_fit', 'purpose_meaning',
+            'build_from_scratch', 'gtm_revops_comp', 'ai_tools', 'mastery_accomplishment',
+            'domain_specialization', 'exploring_leaving', 'star_project_or_behavioral', or 'general_open')
+          - Required STAR topic tags for Yes/No story matching
+        """
+        short_low = self._normalize_label(label)
+        desc_low = self._normalize_label(description)
+        full_low = f"{short_low} {desc_low}".strip()
+        comp_low = (company or "").strip().lower()
+
+        has_na_escape = any(
+            p in full_low
+            for p in ("please put na", "please put n/a", "type na", "type n/a", "if none, put na")
+        )
+        has_involvement_clause = (
+            "haven't owned one" in full_low
+            or "haven’t owned one" in full_low
+            or "how you've been involved" in full_low
+            or "how you’ve been involved" in full_low
+        )
+
+        # 1. Explicit Purpose / Mission Meaning
+        if "purpose is" in full_low and "means to you" in full_low:
+            return {"intent": "purpose_meaning", "sub_topic": "purpose", "has_na_escape": has_na_escape}
+
+        # 2. Why [Company] / Company Ethos / What Excites You About Working Here
+        is_why_company = (
+            (comp_low and f"why {comp_low}" in full_low)
+            or "why anthropic" in full_low
+            or "why do you want to work" in full_low
+            or "why would you like to work" in full_low
+            or "why are you interested in working" in full_low
+            or "what excites you about working" in full_low
+            or "what excites you most about joining" in full_low
+            or "what draws you to" in full_low
+            or "why you're applying to work here" in full_low
+            or "why you’re applying to work here" in full_low
+            or ("what excites you" in full_low and "this role" not in short_low and "this position" not in short_low)
+        )
+        if is_why_company:
+            return {"intent": "why_company_ethos", "sub_topic": "company_ethos", "has_na_escape": has_na_escape}
+
+        # 3. Why This Role / Position / What Makes You a Great Fit
+        is_why_role = (
+            "why are you interested in this position" in full_low
+            or "why are you interested in this role" in full_low
+            or "what makes you a great fit" in full_low
+            or "why are you a good fit" in full_low
+            or "why you’re a fit" in full_low
+            or "why you're a fit" in full_low
+            or "what excited you about this role" in full_low
+            or "what excites you about this role" in full_low
+            or "why are you applying" in full_low
+        )
+        if is_why_role and "air force" not in full_low and "defense industry" not in full_low:
+            return {"intent": "why_role_fit", "sub_topic": "role_fit", "has_na_escape": has_na_escape}
+
+        # 4. AI Tools & Workflow Automation ("What AI tools are you using? What are you using them for?")
+        if "what ai tools" in full_low or "ai tools are you using" in full_low or "how do you use ai" in full_low:
+            return {"intent": "ai_tools", "sub_topic": "ai_workflow", "has_na_escape": has_na_escape}
+
+        # 5. Build From Scratch: Forecasting/Capacity Model vs. Scorecard/QA/Training vs. Operational Process/Ritual/Tracking System
+        if (
+            "forecasting or capacity model" in full_low
+            or "capacity model you built" in full_low
+            or "forecasting model" in full_low
+            or ("from scratch" in full_low and any(w in full_low for w in ("model", "process", "ritual", "tracking system", "system", "program", "built", "scorecard", "qa", "training")))
+        ):
+            if "forecast" in full_low or "capacity" in full_low:
+                sub = "capacity_forecasting"
+            elif any(w in full_low for w in ("scorecard", "qa ", "quality", "training", "enablement", "onboarding", "coaching")):
+                sub = "scorecard_qa_training"
+            else:
+                sub = "process_tracking_system"
+            return {"intent": "build_from_scratch", "sub_topic": sub, "has_na_escape": has_na_escape}
+
+        # 6. GTM / RevOps / Variable Compensation / Quote-to-Cash / Deal-to-Billing Alignment
+        if (
+            "variable compensation" in full_low
+            or "compensation plan you designed" in full_low
+            or ("quotes" in full_low and "contracts" in full_low)
+            or "deal structuring" in full_low
+            or "handoff to billing" in full_low
+            or "quote-to-cash" in full_low
+        ):
+            sub = "variable_comp" if ("compensation plan" in full_low or "variable compensation" in full_low or has_involvement_clause) else "deal_to_billing"
+            return {"intent": "gtm_revops_comp", "sub_topic": sub, "has_involvement_clause": has_involvement_clause}
+
+        # 7. Mastery / Hard Work Over Long Period vs. Most Impressive Accomplishment / Complex Project
+        if (
+            "sought mastery" in full_low
+            or "worked really hard over a long period" in full_low
+            or "get better at" in full_low
+        ):
+            return {"intent": "mastery_accomplishment", "sub_topic": "long_term_mastery", "has_na_escape": has_na_escape}
+
+        # 8. Technical Specialization / Defense / Aerospace / Niche Domain Experience
+        if (
+            "engineering expertise or specialization" in full_low
+            or "technical program management" in full_low
+            or "defense industry experience" in full_low
+            or "air force experience" in full_low
+            or "aerospace" in full_low
+            or "cryptocurrencies and blockchain" in full_low
+            or "employer brand events" in full_low
+        ):
+            if "defense" in full_low or "air force" in full_low or "aerospace" in full_low:
+                sub = "defense_aerospace"
+            elif "employer brand" in full_low or "events" in full_low:
+                sub = "events_programs"
+            elif "cryptocurrencies" in full_low or "blockchain" in full_low:
+                sub = "emerging_tech"
+            else:
+                sub = "tpm_specialization"
+            return {"intent": "domain_specialization", "sub_topic": sub, "has_na_escape": has_na_escape}
+
+        # 9. Why Exploring New Opportunities / Why Leaving
+        if (
+            "exploring new opportunities" in full_low
+            or "why did you leave" in full_low
+            or "reason for leaving" in full_low
+            or "looking for a new role" in full_low
+        ):
+            return {"intent": "exploring_leaving", "sub_topic": "career_move", "has_na_escape": has_na_escape}
+
+        # 10. Project / Complexity / Accomplishment / Behavioral STAR Questions
+        if any(
+            w in full_low
+            for w in (
+                "most impressive thing",
+                "greatest accomplishment",
+                "biggest achievement",
+                "most proud of",
+                "proud of",
+                "complex",
+                "project",
+                "challenge",
+                "difficult",
+                "conflict",
+                "ambiguity",
+                "stakeholder",
+                "obstacle",
+                "roadblock",
+                "turnaround",
+                "tell us about a time",
+                "tell me about a time",
+                "describe a time",
+                "walk us through",
+                "share an example",
+                "give an example",
+            )
+        ):
+            return {"intent": "star_project_or_behavioral", "sub_topic": "star_match", "has_na_escape": has_na_escape}
+
+        return {"intent": "general_open", "sub_topic": "general", "has_na_escape": has_na_escape}
+
+    def run_three_pass_question_engine(
+        self,
+        label: str,
+        description: str,
+        company: str,
+        job_title: str,
+        required: bool,
+        field_type: str = "text"
+    ) -> Optional[str]:
+        """
+        Executes the 3-Pass Question Understanding & STAR Response Pipeline:
+          - Pass 1: Deconstruct question semantics and sub-questions.
+          - Pass 2: Match against natural, company-name-free boilerplates ('a company like this')
+                    or the 24-story STAR Knowledge Bank using Yes/No question-fit matching.
+          - Pass 3: Sanitize natural English (zero dashes, zero slashes) and guarantee zero duplicate answers.
+        """
+        sem = self._analyze_question_semantics(label, description, company, job_title)
+        intent = sem["intent"]
+        sub_topic = sem.get("sub_topic", "")
+        full_q_text = f"{label or ''} {description or ''}".strip()
+
+        if intent in ("general_open", "star_project_or_behavioral"):
+            short_low = self._normalize_label(label)
+            is_open_q = (
+                field_type == "textarea"
+                or any(
+                    short_low.startswith(p)
+                    for p in (
+                        "describe ", "tell us ", "tell me ", "explain ", "briefly ",
+                        "walk us through ", "share ", "give an example", "why ",
+                        "what is the most impressive", "what's the most impressive",
+                        "what is your greatest", "what's something you"
+                    )
+                )
+            )
+            if not is_open_q or (intent == "general_open" and not required):
+                return None
+
+        if intent == "exploring_leaving" and not required:
+            return ""
+
+        co = (company or "").strip()
+        seed_val = sum(ord(c) for c in f"{co.lower()}::{label.lower()}")
+        comp_key = re.sub(r"[^a-z0-9]", "", co.lower()) or "default"
+        used_keys = self._used_essay_keys_by_company.setdefault(comp_key, [])
+
+        candidates: List[Tuple[str, str]] = []
+
+        # --- A. Why This Company / What Excites You (Simple, Natural English, 'a company like this', Zero Company Name Mad-Libs) ---
+        if intent == "why_company_ethos":
+            candidates = [
+                (
+                    "why_co_simple_1",
+                    "I have spent the last 10 years honing my skills in program management, operational quality, and executing at a high level. "
+                    "At this stage in my career, I want to put that experience to use with a high-achieving, cutting-edge company like this where "
+                    "the ethos and the work actually make a difference, and where I can keep pushing myself and growing alongside a strong team."
+                ),
+                (
+                    "why_co_simple_2",
+                    "Over the past decade, I have built my career around operational rigor, process quality, and delivering results on complex initiatives. "
+                    "I am at a place now where I want to bring those skills to a cutting-edge company like this that executes at a very high level, "
+                    "values a strong ethos, and gives me the environment to keep expanding and challenging myself."
+                ),
+                (
+                    "why_co_simple_3",
+                    "I have spent the last 10 years developing my skills in operations and program execution, focusing on quality and building systems that scale. "
+                    "I want to join a high-achieving company like this because the ethos and standard of execution really stand out, and I want to put a decade "
+                    "of experience toward work that makes a real impact while continuing to grow."
+                ),
+                (
+                    "why_co_simple_4",
+                    "Having spent the past decade building my career around quality, cross-functional execution, and solving complex operational problems, "
+                    "I am looking to put those skills to work for a good, cutting-edge company that executes at a high standard. "
+                    "A company like this is the exact kind of environment where I can contribute right away, push myself, and continue growing."
+                ),
+                (
+                    "why_co_simple_5",
+                    "Over the last 10 years, I have focused on mastering program delivery and operational quality in fast-moving environments. "
+                    "What draws me to a company like this is the ethos behind the work and the high bar for execution. "
+                    "I want to bring my experience to a high-achieving team where the work matters and where I can keep pushing my own ceiling."
+                ),
+            ]
+
+        elif intent == "purpose_meaning":
+            candidates = [
+                (
+                    "purpose_meaning_1",
+                    "To me, that purpose is about removing operational barriers and building reliable, high-quality systems that empower people and businesses to succeed on their own terms. "
+                    "Over the past 10 years, I have built my career around operational rigor and high-level execution, and I want to put those skills to use at a mission-driven company like this "
+                    "where the work makes a tangible, lasting difference."
+                )
+            ]
+
+        elif intent == "why_role_fit":
+            candidates = [
+                (
+                    "why_role_1",
+                    "Over the past 10 years, I have built my career around stepping into fast-moving environments and turning complex, ambiguous initiatives into clean, repeatable execution. "
+                    "Having led enterprise program governance, scaled day-to-day company operations, and built quality systems from the ground up, "
+                    "I bring a hands-on toolkit built for a role like this and am excited to contribute alongside a high-performing team."
+                ),
+                (
+                    "why_role_2",
+                    "My background over the last decade sits right at the intersection of cross-functional program leadership, operational quality, and scalable process design. "
+                    "I know how to step into a complex environment, clear operational bottlenecks, and keep teams aligned around a shared goal, which is "
+                    "why this position is such a strong fit for where I do my best work."
+                ),
+                (
+                    "why_role_3",
+                    "I have spent the past decade honing the exact operational and program execution skills this role calls for, from designing capacity and tracking systems "
+                    "to scaling cross-functional delivery. I thrive in high-accountability roles where I can bring structure, quality, and momentum from day one while continuing to grow with the team."
+                ),
+            ]
+
+        elif intent == "ai_tools":
+            candidates = [
+                (
+                    "ai_tools_1",
+                    "I use Claude, Gemini, and custom AI-assisted automation workflows daily to turn messy operational data into structured decisions and cut out manual reporting overhead. "
+                    "Practically, I use them to synthesize cross-functional program telemetry, stress-test capacity and risk models, draft executive review briefs, and build lightweight "
+                    "JavaScript and VBA workflow tools that automate repetitive intake and document validation steps."
+                )
+            ]
+
+        elif intent == "build_from_scratch":
+            if sub_topic == "capacity_forecasting":
+                star_ans = self.select_matching_star_story(
+                    full_q_text,
+                    required_topics=["forecasting", "capacity_model"],
+                    company_key=comp_key,
+                    seed_val=seed_val
+                )
+            elif sub_topic == "scorecard_qa_training":
+                star_ans = self.select_matching_star_story(
+                    full_q_text,
+                    required_topics=["quality_control", "quality_assurance", "knowledge_management", "sops", "onboarding", "coaching", "metrics", "data_analytics"],
+                    company_key=comp_key,
+                    seed_val=seed_val
+                )
+            else:
+                star_ans = self.select_matching_star_story(
+                    full_q_text,
+                    required_topics=["build_from_scratch", "tracking_system", "process_ritual"],
+                    company_key=comp_key,
+                    seed_val=seed_val
+                )
+            if star_ans:
+                return star_ans
+
+        elif intent == "gtm_revops_comp":
+            if sub_topic == "variable_comp":
+                candidates = [
+                    (
+                        "gtm_comp_1",
+                        "While I have not served as the sole compensation administrator, as Head of Operations at Employer B I partnered directly with executive leadership to structure "
+                        "the performance measures, utilization targets, and expansion-contract incentives for our client-facing delivery and account leads. "
+                        "By tying clear KPIs such as realized margin, on-time milestone delivery, and account expansion tracked in our Tableau reporting system to quarterly reviews, we drove strong team accountability and multi-year account growth."
+                    )
+                ]
+            else:
+                star_ans = self.select_matching_star_story(
+                    full_q_text,
+                    required_topics=["quote_to_cash", "deal_to_billing", "billing"],
+                    company_key=comp_key,
+                    seed_val=seed_val
+                )
+                if star_ans:
+                    return star_ans
+
+        elif intent == "mastery_accomplishment":
+            candidates = [
+                (
+                    "mastery_long_1",
+                    "Over the past decade, I have worked consistently to get better at turning chaotic, high-friction workflows into clean, self-running systems. "
+                    "That journey started with hands-on Lean Six Sigma Black Belt root-cause analysis on the flight line at Boeing, evolved into building multi-system "
+                    "Tableau and Excel operational architectures as Head of Operations at Employer B, and now includes building custom JavaScript and AI-assisted workflow tools at Amazon. "
+                    "Continuously pushing my ceiling on how to build higher-quality operational systems has been the common thread of the last 10 years."
+                )
+            ]
+
+        elif intent == "domain_specialization":
+            if sub_topic == "defense_aerospace":
+                star_ans = self.select_matching_star_story(
+                    full_q_text,
+                    required_topics=["defense_aerospace"],
+                    company_key=comp_key,
+                    seed_val=seed_val
+                )
+                if star_ans:
+                    return star_ans
+            elif sub_topic == "events_programs":
+                star_ans = self.select_matching_star_story(
+                    full_q_text,
+                    required_topics=["events_programs", "brand_events"],
+                    company_key=comp_key,
+                    seed_val=seed_val
+                )
+                if star_ans:
+                    return star_ans
+            elif sub_topic == "emerging_tech":
+                if not required:
+                    return ""
+                candidates = [
+                    (
+                        "domain_emerging_1",
+                        "As Head of Operations at Employer B, I directed operations and technical program delivery across emerging technology, AI, software, and connected hardware client engagements, focusing on "
+                        "rigorous security compliance, scalable operational governance, and turning complex technical roadmaps into reliable execution."
+                    )
+                ]
+            else:
+                candidates = [
+                    (
+                        "domain_tpm_1",
+                        "My technical program management specialization centers on cross-functional systems governance, operational telemetry, and end-to-end delivery across hardware, software, and infrastructure programs, "
+                        "spanning enterprise infrastructure capacity governance at Amazon, multi-disciplinary hardware, software, and AI program delivery as Head of Operations at Employer B, and aerospace quality systems at Boeing."
+                    )
+                ]
+
+        elif intent == "exploring_leaving":
+            candidates = [
+                (
+                    "exploring_1",
+                    "After 10 years of building my skills in program management and operational execution, most recently on an enterprise Program Management contract at Amazon, I am looking for a full-time role "
+                    "with a high-achieving, cutting-edge company like this where I can put that experience to work over the long term, push myself alongside a strong team, and continue growing."
+                )
+            ]
+
+        elif intent == "star_project_or_behavioral":
+            star_ans = self.select_matching_star_story(
+                full_q_text,
+                required_topics=[],
+                company_key=comp_key,
+                seed_val=seed_val
+            )
+            if star_ans:
+                return star_ans
+
+        # Pass 3: Select a candidate that has NOT yet been used on this company's application or recent global cycle
+        if candidates:
+            ordered = candidates[seed_val % len(candidates):] + candidates[:seed_val % len(candidates)]
+            for key_id, text_val in ordered:
+                if key_id not in used_keys and key_id not in self._used_story_ids_global:
+                    used_keys.append(key_id)
+                    self._used_story_ids_global.append(key_id)
+                    if len(self._used_story_ids_global) >= 12:
+                        self._used_story_ids_global.pop(0)
+                    return self._clean_natural_english(text_val)
+            for key_id, text_val in ordered:
+                if key_id not in used_keys:
+                    used_keys.append(key_id)
+                    return self._clean_natural_english(text_val)
+            return self._clean_natural_english(ordered[0][1])
+
+        # For general open questions, check if a STAR story fits first before falling back
+        star_fallback = self.select_matching_star_story(
+            full_q_text,
+            required_topics=[],
+            company_key=comp_key,
+            seed_val=seed_val
+        )
+        if star_fallback:
+            return star_fallback
+
+        return self.generate_custom_essay_with_backoff(
+            prompt_label=label,
+            job_description=description,
+            company=company,
+            job_title=job_title
+        )
+
+    @staticmethod
+    def _sanitize_outbound_answer(ans: Optional[str]) -> str:
+        """Guarantees that no 'Error', 'None', '429', or 'RESOURCE_EXHAUSTED' string is ever typed into a form field."""
+        if ans is None:
+            return ""
+        s = str(ans).strip()
+        bad_tokens = ("resource_exhausted", "429 ", "rate limit", "traceback", "exception:", "error:")
+        if s.lower() in ("none", "null", "error", "undefined") or any(bt in s.lower() for bt in bad_tokens):
+            return ""
+        return scrub_prompt_injection(s)
+
+    def generate_custom_essay_with_backoff(self, prompt_label: str, job_description: str = "", company: str = "", job_title: str = "") -> str:
+        """
+        Resilient open-text answer generator with exponential backoff + jitter (2s -> 5s -> 12s)
+        and STAR story bank fallback that aligns with the specific question asked.
+        """
+        clean_q = scrub_prompt_injection(prompt_label)
+        clean_jd = scrub_prompt_injection(job_description)[:2500]
+        api_key = os.getenv("GEMINI_API_KEY", "").strip()
+        if api_key:
+            import urllib.request
+            models = ["gemini-2.5-flash", "gemini-2.0-flash"]
+            delays = [2.0, 5.0, 12.0]
+            for attempt, base_delay in enumerate(delays):
+                model = models[min(attempt, len(models) - 1)]
+                url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+                sys_prompt = (
+                    f"Answer the job application question in natural, conversational first-person English for Candidate Name "
+                    f"(10 years building program management, quality, and operational execution skills across Amazon, Employer B, Employer C, and Boeing). "
+                    f"STRICT RULES: (1) Directly answer what the question asks using a natural STAR story flow rather than a robotic list of metrics. "
+                    f"(2) NEVER use em-dashes, en-dashes, or forward slashes. "
+                    f"(3) Never claim hands-on SQL query writing or software engineering. "
+                    f"Question: {clean_q}\nContext: {clean_jd}\n"
+                    f"Write 3 to 4 natural sentences. No placeholders, no markdown."
+                )
+                body = json.dumps({"contents": [{"parts": [{"text": sys_prompt}]}]}).encode("utf-8")
+                req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"}, method="POST")
+                try:
+                    with urllib.request.urlopen(req, timeout=12) as resp:
+                        data = json.loads(resp.read().decode("utf-8"))
+                        cand_text = data.get("candidates", [{}])[0].get("content", {}).get("parts", [{}])[0].get("text", "")
+                        sanitized = self._clean_natural_english(self._sanitize_outbound_answer(cand_text))
+                        if len(sanitized) > 30:
+                            return sanitized
+                except Exception:
+                    time.sleep(base_delay + random.uniform(0.2, 1.4))
+
+        # Route to the dedicated Resume-Grounded Short-Answer Persona on local 7B Ollama (qwen2.5vl:7b)
+        # so non-STAR prompts get a tailored 2-3 sentence answer from Candidate's resume without touching Chrome's Carbon Gem!
+        try:
+            from ollama_helper import ask_ollama_resume_short_answer
+        except ImportError:
+            from auto_applier.ollama_helper import ask_ollama_resume_short_answer
+        persona_ans = ask_ollama_resume_short_answer(clean_q, company=company, job_title=job_title)
+        if persona_ans:
+            return persona_ans
+
+        co = (company or "").strip()
+        comp_key = re.sub(r"[^a-z0-9]", "", co.lower()) or "default"
+        seed_val = sum(ord(c) for c in f"{co.lower()}::{clean_q.lower()}")
+        star_ans = self.select_matching_star_story(clean_q, required_topics=[], company_key=comp_key, seed_val=seed_val)
+        if star_ans:
+            return star_ans
+
+        return self._clean_natural_english(
+            "Over the past 10 years, I have focused on building high-quality operational systems and executing complex cross-functional programs at scale, "
+            "clearing operational bottlenecks, aligning teams around a single source of truth, and delivering consistent, measurable results."
+        )
+
+    @staticmethod
+    def parse_career_xpert_v4_2_output(raw_llm_output: str) -> Dict[str, Any]:
+        """
+        Extracts Phase 6 (```markdown resume) and Phase 7 (```text Workday injection payload)
+        from a full Career Xpert v4.2 - The Hybrid Architect Edition response.
+        """
+        result: Dict[str, Any] = {
+            "socratic_pause": False,
+            "pause_message": "",
+            "phase6_markdown": "",
+            "phase7_workday_payload": "",
+            "parsed_workday_roles": {}
+        }
+
+        if "⚠️ SOCRATIC PAUSE:" in raw_llm_output:
+            result["socratic_pause"] = True
+            idx = raw_llm_output.find("⚠️ SOCRATIC PAUSE:")
+            result["pause_message"] = raw_llm_output[idx:idx + 500].strip()
+            return result
+
+        # Extract ```markdown ... ``` block (Phase 6)
+        md_matches = re.findall(r"```markdown\s*(.*?)```", raw_llm_output, flags=re.DOTALL | re.IGNORECASE)
+        if md_matches:
+            result["phase6_markdown"] = md_matches[-1].strip()
+        else:
+            # Fallback if fence lacked language specifier but starts with ## Candidate Name
+            generic_blocks = re.findall(r"```\w*\s*(## Candidate Name.*?)```", raw_llm_output, flags=re.DOTALL | re.IGNORECASE)
+            if generic_blocks:
+                result["phase6_markdown"] = generic_blocks[-1].strip()
+
+        # Extract ```text ... ``` block (Phase 7 Workday injection payload)
+        txt_matches = re.findall(r"```text\s*(.*?)```", raw_llm_output, flags=re.DOTALL | re.IGNORECASE)
+        if txt_matches:
+            payload = txt_matches[-1].strip()
+            result["phase7_workday_payload"] = payload
+            # Parse Company :: [Name] Description :: [Text]
+            pattern = re.compile(r"Company\s*::\s*(.*?)\s+Description\s*::\s*(.*?)(?=Company\s*::|$)", re.DOTALL)
+            for comp, desc in pattern.findall(payload):
+                result["parsed_workday_roles"][comp.strip()] = desc.strip()
+
+        return result

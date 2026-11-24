@@ -304,6 +304,11 @@ def clear_jobs_db(keep_saved: bool = True) -> dict:
         else:
             cursor.execute("DELETE FROM jobs")
         deleted_count = cursor.rowcount
-        conn.execute("VACUUM")
+        conn.commit()
         remaining_count = conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
+    try:
+        with sqlite3.connect(DB_PATH, isolation_level=None) as vconn:
+            vconn.execute("VACUUM")
+    except Exception:
+        pass
     return {"status": "ok", "deleted": deleted_count, "remaining": remaining_count}

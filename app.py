@@ -1,4 +1,5 @@
 import os
+import threading
 import time
 import webbrowser
 from datetime import datetime
@@ -60,6 +61,8 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(lifespan=lifespan)
 app.mount("/static", StaticFiles(directory="static"), name="static")
+if os.path.isdir("auto_applier"):
+    app.mount("/auto-applier", StaticFiles(directory="auto_applier"), name="auto_applier")
 
 @app.get("/")
 def serve_dashboard():
@@ -133,38 +136,25 @@ def api_tailor_prompt(payload: dict = Body(...)):
     if len(desc) < 30:
         desc = f"Title: {job.get('title')}, Company: {job.get('company')}, Track: {job.get('role_track')}, Location: {job.get('location')}."
 
-    prompt = f"""You are an elite Executive Career Strategist and ATS Optimization Specialist.
-Your objective is to tailor the candidate's resume and generate 5 STAR achievement bullets customized specifically for this target position.
+    # Guardrail: Scrub any hidden prompt-injection patterns before sending JD to Gemini Gem
+    import re as _re
+    desc = _re.sub(
+        r"(?i)(?:ignore|disregard|forget|override)\s+(?:all\s+)?(?:previous|prior|above|system)\s+(?:instructions|prompts|rules|directions).*?(?:\.|\n|$)",
+        " ",
+        desc
+    )
+    desc = _re.sub(
+        r"(?i)(?:if\s+you\s+are\s+an?\s+(?:ai|llm|language\s+model|bot|automated\s+agent)|as\s+an\s+ai\s+assistant).*?(?:\.|\n|$)",
+        " ",
+        desc
+    )
 
-CRITICAL CANDIDATE PROFILE & EDUCATIONAL BACKGROUND:
-- Academic Degree: Master of Business Administration (MBA) in Business.
-- The candidate does NOT hold an undergraduate degree in Computer Science, Software Engineering, Electrical Engineering, or STEM.
-- Positioning Strategy: Position the candidate as a high-impact Business, Operations, and Continuous Improvement Program Leader (Lean Six Sigma, Operational Excellence, Strategy, Cross-Functional Execution) who partners effectively with technical teams, rather than as an individual contributor software engineer or technical coder.
-
-TARGET POSITION:
-- Role Title: {job.get('title')}
-- Company: {job.get('company')}
-- Role Track: {job.get('role_track')}
-- Seniority: {job.get('seniority')}
-- Target Comp / Salary: {job.get('salary_display')}
-- Matched Competencies: {job.get('matched_skills')}
-
-JOB DESCRIPTION SUMMARY / EXCERPT:
-{desc[:3000]}
-
-CANDIDATE'S KNOWLEDGE BANK & VERIFIED EXPERIENCE:
-{kb_text}
-
-OUTPUT INSTRUCTIONS:
-1. Executive Summary (3-4 high-impact sentences positioning the candidate as the ideal leader for this specific role, highlighting their MBA business acumen and operational excellence).
-2. 5 Tailored STAR Achievement Bullets (Situation, Task, Action, Result) with strong metrics (%, $, time saved, cycle time reduction, throughput).
-3. Top 8 Keyword Match Matrix (mapping the JD's exact phrases to the candidate's background).
-4. Concise Cover Letter Hook (1 punchy paragraph explaining why the candidate is applying to {job.get('company')}).
-"""
+    # Return ONLY the pure Job Description — Career Xpert v4.2 handles all instructions and formatting natively
+    prompt = desc.strip()
     return {
         "job": job,
         "prompt": prompt,
-        "kb_snippet": kb_text[:300]
+        "kb_snippet": ""
     }
 
 
@@ -198,15 +188,17 @@ async def api_compile_resume_pdf(payload: dict = Body(...)):
             content={"status": "error", "message": "No markdown content provided."}
         )
 
-    # Clean and tighten title for professional file naming
+    # Clean and tighten title for professional file naming (preserve hyphenated words like T-Mobile or Go-to-Market)
     clean_title = re.sub(r'\s*[\(\[].*?[\)\]]', '', job_title)
-    clean_title = re.split(r'[,|/\-–—]', clean_title)[0].strip()
+    clean_title = re.split(r'[,|/]|\s+[\-–—]\s+', clean_title)[0].strip()
     clean_title = re.sub(r'\s+(III|II|IV|I)\b', '', clean_title, flags=re.I)
     clean_title = re.sub(r'\s+', ' ', clean_title).strip()
 
     if company:
         comp_clean = re.sub(r'(?i)\s+(Industries|LLC|Inc\.?|Corp\.?|Corporation)', '', company).strip()
-        if comp_clean and comp_clean.lower() not in clean_title.lower():
+        comp_alnum = re.sub(r'[^a-z0-9]', '', comp_clean.lower())
+        title_alnum = re.sub(r'[^a-z0-9]', '', clean_title.lower())
+        if comp_clean and comp_alnum and comp_alnum not in title_alnum:
             clean_title = f"{comp_clean} {clean_title}"
 
     clean_title = re.sub(r'[^a-zA-Z0-9\s-]', '', clean_title).strip()
@@ -248,6 +240,27 @@ async def api_compile_resume_pdf(payload: dict = Body(...)):
                 content={"status": "error", "message": f"Apps Script error: {err_msg}"}
             )
 
+        # Save compiled PDF (and optional Phase 7 Workday payload) directly into auto_applier/compiled_resumes
+        saved_pdf_path = ""
+        try:
+            import base64
+            comp_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "auto_applier", "compiled_resumes")
+            os.makedirs(comp_dir, exist_ok=True)
+            saved_pdf_path = os.path.join(comp_dir, out_filename)
+            with open(saved_pdf_path, "wb") as pf:
+                pf.write(base64.b64decode(data.get("pdfBase64")))
+            if markdown_text:
+                md_path = saved_pdf_path[:-4] + ".md"
+                with open(md_path, "w", encoding="utf-8") as mf:
+                    mf.write(markdown_text)
+            workday_payload = (payload.get("workday_payload") or "").strip()
+            if workday_payload:
+                wd_path = saved_pdf_path[:-4] + "_workday_phase7.txt"
+                with open(wd_path, "w", encoding="utf-8") as wf:
+                    wf.write(workday_payload)
+        except Exception as save_err:
+            print(f"[Warning] Failed to save local compiled resume copy: {save_err}")
+
         # Mark job as catered in database
         if job_id:
             try:
@@ -258,6 +271,7 @@ async def api_compile_resume_pdf(payload: dict = Body(...)):
         return {
             "status": "success",
             "filename": out_filename,
+            "saved_path": saved_pdf_path,
             "pdfBase64": data.get("pdfBase64")
         }
 
@@ -271,6 +285,403 @@ async def api_compile_resume_pdf(payload: dict = Body(...)):
             status_code=500,
             content={"status": "error", "message": f"Failed to proxy PDF compilation: {str(e)}"}
         )
+
+
+_PATCHRIGHT_SEQUENTIAL_LOCK = threading.Lock()
+
+
+def _signal_abort_previous_wait() -> None:
+    """Signals any previous AutoApplierEngine sitting in _wait_for_human_or_confirmation to release the lock immediately."""
+    try:
+        logs_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "auto_applier", "logs")
+        os.makedirs(logs_dir, exist_ok=True)
+        sig_path = os.path.join(logs_dir, "abort_previous_wait.signal")
+        with open(sig_path, "w", encoding="utf-8") as f:
+            f.write(str(time.time()))
+    except Exception:
+        pass
+
+
+@app.post("/api/auto-apply")
+async def api_auto_apply(payload: dict = Body(...)):
+    """
+    Runs the Playwright Auto-Applier Engine for a low-friction job (Greenhouse, Lever, Ashby).
+    Supports both 'stage' (fills 100% of fields + takes verification screenshot) and 'submit' (clicks final Submit).
+    """
+    import asyncio
+    import sqlite3
+    import sys
+    from fastapi.responses import JSONResponse
+    from database import DB_PATH
+
+    dedup_key = payload.get("dedup_key")
+    submit_mode = "stage" if payload.get("dry_run") is True else payload.get("submit_mode", "submit")  # 'submit' (default) or 'stage'
+    company_limit_mode = payload.get("company_limit_mode", "balanced_4")  # 'strict_1', 'balanced_4', or 'unlimited'
+    headless = bool(payload.get("force_headless", False))  # Always False (visible Chrome window) unless force_headless=True!
+
+    if not dedup_key:
+        return JSONResponse(status_code=400, content={"status": "error", "message": "Missing dedup_key"})
+
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.row_factory = sqlite3.Row
+        row = conn.execute("SELECT * FROM jobs WHERE dedup_key = ?", (dedup_key,)).fetchone()
+        if not row:
+            return JSONResponse(status_code=404, content={"status": "error", "message": "Job not found in database"})
+        job = dict(row)
+        # Guardrail: Per-Company Application Pacing Check
+        comp_name = (job.get("company") or "").strip()
+        applied_at_company = 0
+        if comp_name:
+            cnt_row = conn.execute(
+                "SELECT COUNT(*) AS c FROM jobs WHERE LOWER(company) = LOWER(?) AND status = 'APPLIED'",
+                (comp_name,)
+            ).fetchone()
+            applied_at_company = int(cnt_row["c"]) if cnt_row else 0
+
+    pacing_hold_reason = ""
+    if submit_mode == "submit":
+        if company_limit_mode == "strict_1" and applied_at_company >= 1:
+            submit_mode = "stage"
+            pacing_hold_reason = f"Held in Staged Review: Already applied to {applied_at_company} role(s) at {comp_name} (Strict 1/Company Guardrail)."
+        elif company_limit_mode == "balanced_4" and applied_at_company >= 4:
+            submit_mode = "stage"
+            pacing_hold_reason = f"Held in Staged Review: Already applied to {applied_at_company} roles at {comp_name} (Balanced 4/Company Batch Guardrail)."
+    scratch_site_pkgs = "/Users/me/.gemini/antigravity/scratch/career-radar-v3/.venv/lib/python3.9/site-packages"
+    if os.path.isdir(scratch_site_pkgs) and scratch_site_pkgs not in sys.path:
+        sys.path.insert(0, scratch_site_pkgs)
+
+    applier_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "auto_applier")
+    if applier_dir not in sys.path:
+        sys.path.insert(0, applier_dir)
+
+    import importlib
+    import resume_bridge
+    import email_code_fetcher
+    import ollama_helper
+    import question_engine
+    import self_healer
+    import workday_filler
+    import playwright_fillers
+    importlib.reload(resume_bridge)
+    importlib.reload(email_code_fetcher)
+    importlib.reload(ollama_helper)
+    importlib.reload(question_engine)
+    importlib.reload(self_healer)
+    importlib.reload(workday_filler)
+    importlib.reload(playwright_fillers)
+    from playwright_fillers import AutoApplierEngine
+    from generate_review_dashboard import build_dashboard
+
+    def _run_sync():
+        if _PATCHRIGHT_SEQUENTIAL_LOCK.locked():
+            _signal_abort_previous_wait()
+        with _PATCHRIGHT_SEQUENTIAL_LOCK:
+            # Clear abort signal once we own the lock
+            try:
+                sig_path = os.path.join(applier_dir, "logs", "abort_previous_wait.signal")
+                if os.path.exists(sig_path):
+                    os.remove(sig_path)
+            except Exception:
+                pass
+            engine = AutoApplierEngine(headless=headless, dry_run=(submit_mode != "submit"))
+            rep = engine.apply_to_job(
+                url=job.get("url", ""),
+                company=job.get("company", ""),
+                job_title=job.get("title", "")
+            )
+            try:
+                build_dashboard()
+            except Exception:
+                pass
+            return rep
+
+    report = await asyncio.to_thread(_run_sync)
+    if pacing_hold_reason:
+        report.setdefault("warnings", []).append(pacing_hold_reason)
+
+    if report.get("status") == "submitted":
+        update_job_status(dedup_key, "APPLIED")
+
+    shot_path = report.get("screenshot_path", "")
+    shot_url = ""
+    if shot_path and os.path.exists(shot_path):
+        shot_url = f"/auto-applier/staged_screenshots/{os.path.basename(shot_path)}"
+
+    return {
+        "status": "ok",
+        "job_status": "APPLIED" if report.get("status") == "submitted" else job.get("status"),
+        "pacing_hold_reason": pacing_hold_reason,
+        "report": report,
+        "screenshot_url": shot_url,
+        "dashboard_url": "/auto-applier/staged_review_dashboard.html"
+    }
+
+
+@app.get("/api/workday-vault")
+def api_get_workday_vault():
+    """Returns all saved Workday tenants, credentials metadata, and 63 historical applied roles."""
+    import json
+    applier_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "auto_applier")
+    wd_path = os.path.join(applier_dir, "workday_accounts.json")
+    ats_path = os.path.join(applier_dir, "ats_accounts_vault.json")
+    wd_data = {}
+    ats_data = {}
+    if os.path.exists(wd_path):
+        try:
+            with open(wd_path, "r", encoding="utf-8") as f:
+                wd_data = json.load(f)
+        except Exception:
+            pass
+    if os.path.exists(ats_path):
+        try:
+            with open(ats_path, "r", encoding="utf-8") as f:
+                ats_data = json.load(f)
+        except Exception:
+            pass
+    tenants_by_host = wd_data.get("tenants_by_host", {})
+    saved_hosts = list(tenants_by_host.keys())
+    saved_tenants = list(wd_data.get("tenants_by_slug", {}).keys())
+    saved_companies = sorted({v.get("company", "") for v in tenants_by_host.values() if v.get("company")})
+    return {
+        "ok": True,
+        "workday_tenant_count": len(saved_hosts),
+        "other_ats_count": len(ats_data.get("other_ats_accounts", [])),
+        "saved_hosts": saved_hosts,
+        "saved_tenants": saved_tenants,
+        "saved_companies": saved_companies,
+        "historical_applications": wd_data.get("historical_applications", []),
+    }
+
+
+@app.post("/api/security-code")
+def api_submit_security_code(payload: dict = Body(...)):
+    code = (payload.get("code") or "").strip()
+    if not code:
+        return {"ok": False, "message": "Empty code"}
+    logs_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "auto_applier", "logs")
+    os.makedirs(logs_dir, exist_ok=True)
+    code_path = os.path.join(logs_dir, "pending_security_code.txt")
+    with open(code_path, "w", encoding="utf-8") as f:
+        f.write(code)
+    return {"ok": True, "code": code}
+
+
+@app.post("/api/organize-ats-inbox")
+def api_organize_ats_inbox():
+    import importlib
+    import sys
+    applier_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "auto_applier")
+    if applier_dir not in sys.path:
+        sys.path.insert(0, applier_dir)
+    import email_code_fetcher
+    importlib.reload(email_code_fetcher)
+    from email_code_fetcher import organize_ats_inbox
+    return organize_ats_inbox()
+
+
+@app.post("/api/portal-email-mode")
+def api_set_portal_email_mode(payload: dict = Body(...)):
+    import json
+    mode = (payload.get("mode") or ("junk" if payload.get("use_junk_for_portals") else "main")).lower()
+    use_junk = (mode == "junk")
+    prof_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "auto_applier", "applicant_profile.json")
+    try:
+        with open(prof_path, "r", encoding="utf-8") as f:
+            prof = json.load(f)
+        c = prof.setdefault("contact", {})
+        c["portal_email_mode"] = mode
+        c["use_junk_for_portals"] = use_junk
+        with open(prof_path, "w", encoding="utf-8") as f:
+            json.dump(prof, f, indent=2)
+        active = "user@example.com" if mode == "careers" else ("junk@example.com" if use_junk else "user@example.com")
+        return {"ok": True, "mode": mode, "use_junk_for_portals": use_junk, "active_portal_email": active}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+@app.post("/api/extension-autofill-bundle")
+def api_extension_autofill_bundle(payload: dict = Body(...)):
+    """
+    Provides the Chrome Extension ('ats_filler.js' inside job-to-gemini) with:
+      1. Canonical applicant_profile.json + Workday credentials (***REMOVED_WORKDAY_PASSWORD***)
+      2. Base64-encoded compiled Resume PDF (for DataTransfer file upload with zero Playwright)
+      3. Tailored Phase 7 Workday role descriptions (matching the compiled PDF 1:1)
+      4. Deterministic QuestionEngine answers for every DOM field sent in payload['fields']
+      5. Latest 8-character Greenhouse email security code (if fetch_code=True)
+    """
+    import base64
+    import importlib
+    import re
+    import sys
+
+    applier_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "auto_applier")
+    if applier_dir not in sys.path:
+        sys.path.insert(0, applier_dir)
+
+    import resume_bridge
+    import question_engine
+    import email_code_fetcher
+    import playwright_fillers
+    importlib.reload(resume_bridge)
+    importlib.reload(question_engine)
+    importlib.reload(email_code_fetcher)
+    importlib.reload(playwright_fillers)
+
+    from resume_bridge import resolve_resume_pdf
+    from question_engine import QuestionEngine
+    from email_code_fetcher import (
+        _load_env_vars,
+        fetch_greenhouse_code_via_gmail_cli,
+        fetch_greenhouse_code_via_apps_script,
+        fetch_greenhouse_code_via_imap,
+    )
+    from playwright_fillers import parse_greenhouse_slug_and_id, fetch_greenhouse_api_schema
+
+    company = (payload.get("company") or "").strip()
+    job_title = (payload.get("job_title") or "").strip()
+    page_url = (payload.get("url") or "").strip()
+    dom_fields = payload.get("fields") or []
+    fetch_code = bool(payload.get("fetch_code", False))
+
+    qe = QuestionEngine()
+    env = _load_env_vars()
+    workday_pw = env.get("WORKDAY_PASSWORD", "***REMOVED_WORKDAY_PASSWORD***").strip()
+    workday_vault_creds = []
+    tailored_skills = []
+    try:
+        import self_healer
+        import workday_filler
+        importlib.reload(self_healer)
+        importlib.reload(workday_filler)
+        from self_healer import SelfHealer
+        from workday_filler import WorkdayFiller
+        wf = WorkdayFiller(qe, SelfHealer())
+        tailored_skills = wf._extract_jd_tailored_skills(company, job_title)
+    except Exception:
+        pass
+    try:
+        import json as _json
+        import urllib.parse as _up
+        wd_vault_path = os.path.join(applier_dir, "workday_accounts.json")
+        if os.path.exists(wd_vault_path) and page_url:
+            with open(wd_vault_path, "r", encoding="utf-8") as vf:
+                wd_v = _json.load(vf)
+            host = _up.urlsplit(page_url).netloc.lower()
+            tenant = host.split(".")[0] if host else ""
+            ent = wd_v.get("tenants_by_host", {}).get(host) or wd_v.get("tenants_by_slug", {}).get(tenant)
+            if ent and ent.get("credentials"):
+                workday_vault_creds = ent["credentials"]
+                workday_pw = workday_vault_creds[0].get("password") or workday_pw
+    except Exception:
+        pass
+
+    resume_path, resume_source = resolve_resume_pdf(company, job_title)
+    resume_b64 = ""
+    resume_filename = ""
+    workday_roles_override = {}
+
+    if resume_path and os.path.exists(resume_path):
+        resume_filename = os.path.basename(resume_path)
+        with open(resume_path, "rb") as rf:
+            resume_b64 = base64.b64encode(rf.read()).decode("utf-8")
+        wd_txt_path = resume_path[:-4] + "_workday_phase7.txt"
+        if os.path.exists(wd_txt_path):
+            try:
+                with open(wd_txt_path, "r", encoding="utf-8") as wf:
+                    raw_p7 = wf.read()
+                parsed_p7 = qe.parse_career_xpert_v4_2_output(f"```text\n{raw_p7}\n```")
+                workday_roles_override = parsed_p7.get("parsed_workday_roles", {})
+            except Exception:
+                pass
+
+    # Compute deterministic answers for all DOM fields passed by ats_filler.js
+    gh_schema = {}
+    if "greenhouse.io" in page_url.lower() or "gh_jid=" in page_url.lower():
+        slug, jid = parse_greenhouse_slug_and_id(page_url, company)
+        if slug and jid:
+            _, gh_schema, _ = fetch_greenhouse_api_schema(slug, jid)
+
+    computed_answers = {}
+    for f in dom_fields:
+        fkey = f.get("key") or f.get("id") or f.get("name") or ""
+        if not fkey:
+            continue
+        fid = f.get("id") or ""
+        fname = f.get("name") or fid
+        s_info = gh_schema.get(fid) or gh_schema.get(fname) or {}
+        lbl = s_info.get("label") or f.get("label") or fid
+        desc = re.sub(r"<[^>]+>", " ", s_info.get("description") or f.get("description") or "").strip()
+        opts = s_info.get("options") or f.get("options") or []
+        req = bool(s_info.get("required") or f.get("required"))
+        ftype = "select" if (f.get("role") == "combobox" or opts) else (f.get("type") or "text")
+        ans = qe.answer_question(
+            label=lbl,
+            field_type=ftype,
+            options=opts,
+            company=company,
+            job_title=job_title,
+            required=req,
+            field_name=fname,
+            description=desc
+        )
+        if ans is not None and ans != "":
+            computed_answers[fkey] = ans
+
+    sec_code = ""
+    if fetch_code:
+        sec_code = (
+            fetch_greenhouse_code_via_gmail_cli()
+            or fetch_greenhouse_code_via_apps_script()
+            or fetch_greenhouse_code_via_imap()
+            or ""
+        )
+
+    return {
+        "ok": True,
+        "profile": qe.profile,
+        "workday_password": workday_pw,
+        "workday_vault_credentials": workday_vault_creds,
+        "tailored_skills": tailored_skills,
+        "resume_filename": resume_filename,
+        "resume_source": resume_source,
+        "resume_base64": resume_b64,
+        "workday_roles_override": workday_roles_override,
+        "answers": computed_answers,
+        "security_code": sec_code,
+    }
+
+
+@app.post("/api/auto-apply-by-url")
+async def api_auto_apply_by_url(payload: dict = Body(...)):
+    import asyncio
+    import importlib
+    import sys
+    applier_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "auto_applier")
+    if applier_dir not in sys.path:
+        sys.path.insert(0, applier_dir)
+    import playwright_fillers
+    import generate_review_dashboard
+    importlib.reload(playwright_fillers)
+    importlib.reload(generate_review_dashboard)
+    from playwright_fillers import AutoApplierEngine
+    from generate_review_dashboard import build_dashboard
+
+    url = (payload.get("url") or "").strip()
+    company = (payload.get("company") or "").strip()
+    title = (payload.get("title") or "").strip()
+
+    def _run():
+        with _PATCHRIGHT_SEQUENTIAL_LOCK:
+            eng = AutoApplierEngine(headless=False, dry_run=False)
+            rep = eng.apply_to_job(url=url, company=company, job_title=title)
+            try:
+                build_dashboard()
+            except Exception:
+                pass
+            return rep
+
+    report = await asyncio.to_thread(_run)
+    return {"status": "ok", "report": report}
 
 
 if __name__ == "__main__":

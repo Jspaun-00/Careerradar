@@ -60,6 +60,23 @@ def clean_and_prune_description(raw: str, pre_min=None, pre_max=None) -> str:
             break
         text = decoded
 
+    # Guardrail: Strip hidden DOM prompt-injection traps (font-size: 0px, display: none, opacity: 0) before removing HTML tags
+    text = re.sub(
+        r"(?is)<\s*(?:span|div|p|section|font)[^>]*style\s*=\s*['\"][^'\"]*(?:font-size\s*:\s*0|display\s*:\s*none|visibility\s*:\s*hidden|opacity\s*:\s*0)[^'\"]*['\"][^>]*>.*?<\s*/\s*(?:span|div|p|section|font)\s*>",
+        " ",
+        text
+    )
+    text = re.sub(
+        r"(?i)(?:ignore|disregard|forget|override)\s+(?:all\s+)?(?:previous|prior|above|system)\s+(?:instructions|prompts|rules|directions).*?(?:\.|\n|$)",
+        " ",
+        text
+    )
+    text = re.sub(
+        r"(?i)(?:if\s+you\s+are\s+an?\s+(?:ai|llm|language\s+model|bot|automated\s+agent)|as\s+an\s+ai\s+assistant).*?(?:\.|\n|$)",
+        " ",
+        text
+    )
+
     # Convert HTML linebreaks and list items to structured plain text
     text = re.sub(r'(?i)<br\s*/?>', '\n', text)
     text = re.sub(r'(?i)</?(p|div|h[1-6]|tr|table|ul|ol)[^>]*>', '\n', text)
@@ -193,30 +210,35 @@ async def scrape_eightfold_direct(client: httpx.AsyncClient, ef_site: dict, prof
             pass
     return jobs
 
-# 3. WORKDAY DIRECT CXS CONNECTOR (Boeing, Salesforce/Tableau, Nike, Dell, Intel, etc.)
+# 3. WORKDAY DIRECT CXS CONNECTOR (Boeing, Salesforce/Tableau, Nike, Dell, Intel, NVIDIA, CrowdStrike, etc.)
 async def scrape_workday(client: httpx.AsyncClient, wd: dict, profiles: list, config: dict):
     endpoint = f"https://{wd['host']}/wday/cxs/{wd['tenant']}/{wd['site']}/jobs"
     wd_headers = {
-        **HEADERS,
+        "User-Agent": HEADERS["User-Agent"],
+        "Accept": "application/json",
         "Content-Type": "application/json",
         "Origin": f"https://{wd['host']}",
         "Referer": f"https://{wd['host']}/en-US/{wd['site']}"
     }
     jobs = []
+    seen_paths = set()
     lookback_days = max(1, int(config.get("lookback_hours", 24) / 24))
 
-    for term in ["Program Manager", "Process Improvement", "Continuous Improvement"]:
-        payload = {"appliedFacets": {}, "limit": 25, "offset": 0, "searchText": term}
+    for term in ["Program Manager", "Process Improvement", "Business Operations"]:
+        payload = {"appliedFacets": {}, "limit": 20, "offset": 0, "searchText": term}
         try:
             r = await client.post(endpoint, json=payload, headers=wd_headers, timeout=15)
             if r.status_code == 200:
                 for j in r.json().get("jobPostings", []):
+                    ext_path = j.get("externalPath", "")
+                    if ext_path and ext_path in seen_paths:
+                        continue
                     posted_str = (j.get("postedOn") or "").lower()
                     # Recency check
                     is_recent = ("today" in posted_str) or ("yesterday" in posted_str)
-                    if not is_recent and lookback_days >= 3:
+                    if not is_recent and lookback_days >= 2:
                         for d in range(1, min(lookback_days + 1, 15)):
-                            if f"{d} day" in posted_str:
+                            if re.search(rf"\b{d}\s+day", posted_str):
                                 is_recent = True
                                 break
                     if not is_recent:
@@ -226,6 +248,32 @@ async def scrape_workday(client: httpx.AsyncClient, wd: dict, profiles: list, co
                     loc = j.get("locationsText", "")
                     if not matches_role_keywords(title, config):
                         continue
+
+                    canonical_url = f"https://{wd['host']}/en-US/{wd['site']}{ext_path}"
+                    jd_text = " ".join(j.get("bulletFields", []) or [])
+                    s_min, s_max = None, None
+                    detail_fetched = False
+
+                    # If locationsText is generic like "2 Locations" or "3 Locations", fetch detail first to get real cities
+                    if "locations" in loc.lower() and ext_path:
+                        try:
+                            detail_url = f"https://{wd['host']}/wday/cxs/{wd['tenant']}/{wd['site']}{ext_path}"
+                            detail_resp = await client.get(detail_url, headers=wd_headers, timeout=10)
+                            detail_fetched = True
+                            if detail_resp.status_code == 200:
+                                p_info = detail_resp.json().get("jobPostingInfo", {})
+                                primary_loc = p_info.get("location", "")
+                                add_locs = p_info.get("additionalLocations", []) or []
+                                all_locs = [x for x in [primary_loc] + add_locs if x]
+                                if all_locs:
+                                    loc = "; ".join(all_locs[:4])
+                                raw_desc = p_info.get("jobDescription", "")
+                                if raw_desc:
+                                    jd_text = raw_desc
+                                    s_min, s_max = extract_raw_salary_bounds(raw_desc)
+                        except Exception:
+                            pass
+
                     matching_profiles = [
                         p for p in profiles
                         if strict_location_match(loc, p, config.get("include_remote_us", False))
@@ -233,12 +281,10 @@ async def scrape_workday(client: httpx.AsyncClient, wd: dict, profiles: list, co
                     if not matching_profiles:
                         continue
 
-                    ext_path = j.get("externalPath", "")
-                    canonical_url = f"https://{wd['host']}/en-US/{wd['site']}{ext_path}"
-                    jd_text = " ".join(j.get("bulletFields", []) or [])
-                    s_min, s_max = None, None
-
                     if ext_path:
+                        seen_paths.add(ext_path)
+
+                    if ext_path and not detail_fetched:
                         try:
                             detail_url = f"https://{wd['host']}/wday/cxs/{wd['tenant']}/{wd['site']}{ext_path}"
                             detail_resp = await client.get(detail_url, headers=wd_headers, timeout=10)

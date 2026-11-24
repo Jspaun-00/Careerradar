@@ -2,39 +2,40 @@
 <html lang="en" data-theme="dark">
 <head>
   <meta charset="UTF-8" />
-  <title>Career Radar v4 — Multi-Hub ATS & Knowledge Bank Command Center</title>
+  <title>Career Scanner — Multi-Hub ATS & Opportunity Command Center</title>
   <style>
-    /* 1. Deep Slate / Midnight (Default Dark) */
+    /* 1. Dark Grey (Default Executive Dark) */
     :root, [data-theme="dark"] {
-      --bg: #090d16;
-      --panel: #111827;
-      --panel-secondary: #0f172a;
-      --border: #1f2937;
-      --border-focus: #3b82f6;
-      --text: #f3f4f6;
-      --muted: #9ca3af;
+      --bg: #121417;
+      --panel: #181b20;
+      --panel-secondary: #1e2228;
+      --border: #282d36;
+      --border-focus: #10b981;
+      --text: #f0f2f5;
+      --muted: #8c96a5;
       --emerald: #10b981;
       --blue: #3b82f6;
       --amber: #f59e0b;
       --purple: #a855f7;
-      --th-bg: #0d1322;
-      --input-bg: #0b1120;
-      --btn-bg: #1f2937;
-      --btn-hover: #374151;
-      --card-hover: rgba(255, 255, 255, 0.03);
+      --th-bg: #14171c;
+      --input-bg: #13161a;
+      --btn-bg: #1c2026;
+      --btn-hover: #262c35;
+      --card-hover: rgba(255, 255, 255, 0.035);
       --link-color: #34d399;
       --comp-color: #fde68a;
-      --badge-bg: #0f172a;
+      --badge-bg: #1e2228;
       --badge-text: #e2e8f0;
-      --kpi-bg: #0f172a;
+      --kpi-bg: #181b20;
+      --radius: 2px;
     }
 
     /* 2. Executive Light (Clean Paper & Subtle Slate) */
     [data-theme="light"] {
-      --bg: #f8fafc;
+      --bg: #f5f6f8;
       --panel: #ffffff;
-      --panel-secondary: #f1f5f9;
-      --border: #e2e8f0;
+      --panel-secondary: #f0f2f5;
+      --border: #e1e4ea;
       --border-focus: #2563eb;
       --text: #0f172a;
       --muted: #64748b;
@@ -42,7 +43,7 @@
       --blue: #2563eb;
       --amber: #d97706;
       --purple: #7c3aed;
-      --th-bg: #f1f5f9;
+      --th-bg: #f0f2f5;
       --input-bg: #ffffff;
       --btn-bg: #f8fafc;
       --btn-hover: #e2e8f0;
@@ -51,15 +52,16 @@
       --comp-color: #b45309;
       --badge-bg: #f1f5f9;
       --badge-text: #1e293b;
-      --kpi-bg: #f8fafc;
+      --kpi-bg: #ffffff;
+      --radius: 2px;
     }
 
     /* 3. Minimal Gray / Cool Modern */
     [data-theme="minimal-gray"] {
-      --bg: #eaedf0;
-      --panel: #ffffff;
-      --panel-secondary: #f3f4f6;
-      --border: #d1d5db;
+      --bg: #e6e8eb;
+      --panel: #fbfcfd;
+      --panel-secondary: #f0f2f5;
+      --border: #cbd0d8;
       --border-focus: #0284c7;
       --text: #111827;
       --muted: #4b5563;
@@ -67,21 +69,22 @@
       --blue: #0284c7;
       --amber: #ea580c;
       --purple: #6366f1;
-      --th-bg: #e2e8f0;
-      --input-bg: #f9fafb;
-      --btn-bg: #e5e7eb;
-      --btn-hover: #d1d5db;
+      --th-bg: #e3e6ea;
+      --input-bg: #ffffff;
+      --btn-bg: #e5e8ec;
+      --btn-hover: #d2d7de;
       --card-hover: rgba(0, 0, 0, 0.03);
       --link-color: #0f766e;
       --comp-color: #c2410c;
-      --badge-bg: #f3f4f6;
+      --badge-bg: #f0f2f5;
       --badge-text: #1f2937;
-      --kpi-bg: #f3f4f6;
+      --kpi-bg: #fbfcfd;
+      --radius: 2px;
     }
 
     /* 4. Cyberpunk Neon (Vivid Retro-Futuristic) */
     [data-theme="cyberpunk"] {
-      --bg: #06030e;
+      --bg: #07040d;
       --panel: #110722;
       --panel-secondary: #1a0833;
       --border: rgba(255, 0, 127, 0.45);
@@ -102,46 +105,113 @@
       --badge-bg: #1a0833;
       --badge-text: #00f0ff;
       --kpi-bg: #1a0833;
+      --radius: 2px;
     }
 
     * { box-sizing: border-box; margin: 0; padding: 0; }
-    body { background: var(--bg); color: var(--text); font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; padding: 20px; transition: background 0.2s, color 0.2s; }
-    .container { max-width: 1560px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
-    .card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 16px; box-shadow: 0 1px 3px rgba(0,0,0,0.05); }
-    .row-between { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; }
-    h1 { font-size: 20px; font-weight: 700; color: var(--text); }
-    .subtext { font-size: 12px; color: var(--muted); margin-top: 3px; }
-    .btn-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-    button { cursor: pointer; border: 1px solid var(--border); background: var(--btn-bg); color: var(--text); padding: 8px 13px; border-radius: 8px; font-size: 13px; font-weight: 600; transition: 0.15s; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+      padding: 8px 12px;
+      margin: 0;
+      width: 100%;
+      min-height: 100vh;
+      box-sizing: border-box;
+      transition: background 0.15s, color 0.15s;
+    }
+    .container {
+      width: 100%;
+      max-width: 100%;
+      margin: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px;
+      box-shadow: 0 1px 3px rgba(0,0,0,0.15);
+    }
+    .row-between { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; }
+    h1 { font-size: 18px; font-weight: 800; color: var(--text); }
+    .subtext { font-size: 12px; color: var(--muted); margin-top: 2px; }
+    .btn-row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+    button {
+      cursor: pointer;
+      border: 1px solid var(--border);
+      background: var(--btn-bg);
+      color: var(--text);
+      padding: 7px 11px;
+      border-radius: var(--radius);
+      font-size: 12px;
+      font-weight: 600;
+      transition: 0.12s;
+    }
     button:hover { background: var(--btn-hover); }
     button.primary { background: var(--emerald); border-color: var(--emerald); color: #042f2e; }
     [data-theme="light"] button.primary, [data-theme="minimal-gray"] button.primary { color: #ffffff; }
     button.city-btn { background: var(--btn-bg); border-color: var(--blue); color: var(--blue); }
-    input, select, textarea { background: var(--input-bg); border: 1px solid var(--border); color: var(--text); padding: 8px 12px; border-radius: 8px; font-size: 13px; transition: border-color 0.15s; }
+    input, select, textarea {
+      background: var(--input-bg);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 7px 10px;
+      border-radius: var(--radius);
+      font-size: 12px;
+      transition: border-color 0.15s;
+    }
     input:focus, select:focus, textarea:focus { border-color: var(--border-focus); outline: none; }
     
     /* KPI Stats Bar */
-    .kpi-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin-top: 6px; }
-    .kpi-pill { background: var(--kpi-bg); border: 1px solid var(--border); border-radius: 10px; padding: 10px 14px; display: flex; flex-direction: column; gap: 2px; }
-    .kpi-title { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
-    .kpi-num { font-size: 19px; font-weight: 800; color: var(--text); }
+    .kpi-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 8px; margin-top: 2px; }
+    .kpi-pill {
+      background: var(--kpi-bg);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 9px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .kpi-title { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+    .kpi-num { font-size: 18px; font-weight: 800; color: var(--text); font-variant-numeric: tabular-nums; }
 
     /* Polished Filter Control Panel */
-    .filter-panel { display: flex; flex-direction: column; gap: 10px; background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 14px; }
-    .filter-tier { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+    .filter-panel {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 12px 14px;
+    }
+    .filter-tier { display: flex; gap: 8px; flex-wrap: wrap; align-items: flex-end; }
     .filter-group { display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 170px; }
-    .filter-group label { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
-    .search-group { flex: 2.2; min-width: 260px; }
+    .filter-group label { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+    .search-group { flex: 2.2; min-width: 250px; }
 
     table { width: 100%; border-collapse: collapse; font-size: 13px; }
-    th, td { padding: 12px 12px; text-align: left; border-bottom: 1px solid var(--border); vertical-align: middle; }
-    th { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; background: var(--th-bg); user-select: none; }
+    th, td { padding: 10px 12px; text-align: left; border-bottom: 1px solid var(--border); vertical-align: middle; }
+    th { color: var(--muted); font-size: 10px; text-transform: uppercase; letter-spacing: 0.06em; background: var(--th-bg); user-select: none; font-weight: 700; }
     th.sortable { cursor: pointer; }
     th.sortable:hover { color: var(--text); }
     tr:hover { background: var(--card-hover); }
-    .company-name { font-size: 16px; font-weight: 800; color: var(--text); letter-spacing: -0.01em; }
+    .company-name { font-size: 15px; font-weight: 800; color: var(--text); letter-spacing: -0.01em; }
     .sub-brand { font-size: 11px; color: var(--muted); }
-    .badge { display: inline-block; font-size: 11px; padding: 3px 8px; border-radius: 6px; font-weight: 600; border: 1px solid var(--border); background: var(--badge-bg); color: var(--badge-text); }
+    .badge {
+      display: inline-block;
+      font-size: 11px;
+      padding: 2px 7px;
+      border-radius: var(--radius);
+      font-weight: 600;
+      border: 1px solid var(--border);
+      background: var(--badge-bg);
+      color: var(--badge-text);
+    }
     
     /* Tier styling */
     .tier-1 { border-color: var(--purple); color: var(--purple); background: rgba(168, 85, 247, 0.12); }
@@ -152,36 +222,317 @@
     .track-pi { border-color: var(--amber); color: var(--amber); background: rgba(245, 158, 11, 0.12); }
     .track-tpm { border-color: var(--purple); color: var(--purple); background: rgba(168, 85, 247, 0.12); }
     
-    .chip-box { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; padding: 10px; background: var(--input-bg); border-radius: 8px; border: 1px solid var(--border); }
-    .chip { background: var(--btn-bg); color: var(--text); padding: 4px 10px; border-radius: 999px; font-size: 12px; display: flex; align-items: center; gap: 6px; border: 1px solid var(--border); }
+    .chip-box {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 8px;
+      padding: 8px;
+      background: var(--input-bg);
+      border-radius: var(--radius);
+      border: 1px solid var(--border);
+    }
+    .chip {
+      background: var(--btn-bg);
+      color: var(--text);
+      padding: 3px 8px;
+      border-radius: var(--radius);
+      font-size: 11px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      border: 1px solid var(--border);
+    }
     .chip span { cursor: pointer; color: #ef4444; font-weight: bold; }
     .hidden { display: none !important; }
-    a.job-link { color: var(--link-color); text-decoration: none; font-weight: 600; font-size: 14px; }
+    a.job-link { color: var(--link-color); text-decoration: none; font-weight: 600; font-size: 13.5px; }
     a.job-link:hover { text-decoration: underline; }
 
     /* Posted timestamp styling */
-    .posted-cell { display: flex; flex-direction: column; gap: 3px; min-width: 145px; }
-    .posted-time { font-weight: 700; font-size: 13px; color: var(--text); }
-    .exact-pill { display: inline-flex; align-items: center; gap: 4px; border-color: var(--emerald); color: var(--emerald); background: rgba(16, 185, 129, 0.12); font-size: 10px; padding: 2px 6px; border-radius: 4px; font-weight: 600; }
-    .date-pill { display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--border); font-size: 10px; padding: 2px 6px; border-radius: 4px; opacity: 0.8; }
+    .posted-cell { display: flex; flex-direction: column; gap: 3px; min-width: 140px; }
+    .posted-time { font-weight: 700; font-size: 12.5px; color: var(--text); }
+    .exact-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      border: 1px solid var(--emerald);
+      color: var(--emerald);
+      background: rgba(16, 185, 129, 0.12);
+      font-size: 10px;
+      padding: 1px 5px;
+      border-radius: var(--radius);
+      font-weight: 600;
+    }
+    .date-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      border: 1px solid var(--border);
+      font-size: 10px;
+      padding: 1px 5px;
+      border-radius: var(--radius);
+      opacity: 0.8;
+    }
+
+    /* Precision Multi-Select Dropdowns */
+    .multi-select-container { position: relative; width: 100%; }
+    .multi-select-btn {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      width: 100%;
+      background: var(--input-bg);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 7px 10px;
+      border-radius: var(--radius);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      text-align: left;
+      user-select: none;
+      transition: border-color 0.15s, background 0.15s;
+    }
+    .multi-select-btn:hover, .multi-select-btn:focus { border-color: var(--border-focus); outline: none; }
+    .multi-btn-arrow { font-size: 9px; color: var(--muted); margin-left: 6px; }
+    .multi-select-menu {
+      position: absolute;
+      top: calc(100% + 4px);
+      left: 0;
+      width: 100%;
+      min-width: 230px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.55), 0 8px 10px -6px rgba(0, 0, 0, 0.4);
+      z-index: 1000;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .multi-select-actions {
+      display: flex;
+      gap: 6px;
+      padding: 6px 8px;
+      border-bottom: 1px solid var(--border);
+      background: var(--panel-secondary);
+    }
+    .mini-btn {
+      padding: 2px 7px;
+      font-size: 10px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      border-radius: var(--radius);
+      background: var(--btn-bg);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      cursor: pointer;
+      transition: 0.12s;
+    }
+    .mini-btn:hover { color: var(--text); background: var(--btn-hover); border-color: var(--border-focus); }
+    .multi-options-list {
+      padding: 4px;
+      overflow-y: auto;
+      max-height: 240px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .multi-option {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 5px 8px;
+      border-radius: var(--radius);
+      cursor: pointer;
+      user-select: none;
+      font-size: 12px;
+      color: var(--text);
+      transition: background 0.1s;
+    }
+    .multi-option:hover { background: var(--card-hover); }
+    .multi-option input[type="checkbox"] {
+      width: 13px;
+      height: 13px;
+      accent-color: var(--emerald);
+      cursor: pointer;
+      margin: 0;
+      border-radius: var(--radius);
+    }
+    .multi-opt-text { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 11.5px; }
+    .multi-badge {
+      font-size: 10px;
+      padding: 1px 5px;
+      border-radius: var(--radius);
+      background: var(--panel-secondary);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+    }
+    .track-dot { width: 7px; height: 7px; border-radius: var(--radius); flex-shrink: 0; }
+
+    /* Bespoke Brand Logo & Header Layout */
+    .brand-row { display: flex; align-items: center; gap: 12px; }
+    .brand-mark { width: 34px; height: 34px; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+    .brand-title { font-size: 17px; font-weight: 800; letter-spacing: 0.04em; color: var(--text); text-transform: uppercase; }
 
     /* Modal Overlay & Drawer */
-    .modal-overlay { position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0, 0, 0, 0.75); backdrop-filter: blur(4px); display: flex; justify-content: center; align-items: center; z-index: 9999; padding: 20px; }
-    .modal-content { width: 100%; max-width: 920px; max-height: 90vh; display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.5), 0 10px 10px -5px rgba(0, 0, 0, 0.04); }
+    .modal-overlay { position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0, 0, 0, 0.75); backdrop-filter: blur(4px); display: flex; justify-content: center; align-items: center; z-index: 9999; padding: 12px; }
+    .modal-content { width: 100%; max-width: 920px; max-height: 90vh; display: flex; flex-direction: column; overflow: hidden; border-radius: var(--radius); box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.6), 0 10px 10px -5px rgba(0, 0, 0, 0.4); }
+
+    /* Sleek Action Cluster & Auto-Apply Command Bar */
+    .action-cluster { display: inline-flex; align-items: center; gap: 4px; flex-wrap: nowrap; white-space: nowrap; }
+    tr.active-job-row {
+      background: rgba(16, 185, 129, 0.11) !important;
+      box-shadow: inset 4px 0 0 0 var(--emerald), inset 0 0 0 1px rgba(16, 185, 129, 0.35);
+      transition: background 0.2s ease, box-shadow 0.2s ease;
+    }
+    tr.active-job-row td:first-child {
+      padding-left: 14px;
+    }
+    @keyframes activeRowPulse {
+      0% { background: rgba(16, 185, 129, 0.28); }
+      100% { background: rgba(16, 185, 129, 0.11); }
+    }
+    tr.active-job-row.pulse-return {
+      animation: activeRowPulse 1.2s ease-out;
+    }
+    .active-row-pin {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      background: rgba(16, 185, 129, 0.18);
+      border: 1px solid var(--emerald);
+      color: var(--emerald);
+      font-size: 9.5px;
+      font-weight: 800;
+      padding: 1px 6px;
+      border-radius: var(--radius);
+      margin-left: 6px;
+      vertical-align: middle;
+    }
+    .jump-active-pill {
+      position: fixed;
+      bottom: 18px;
+      right: 22px;
+      z-index: 9500;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      background: var(--panel);
+      border: 1px solid var(--emerald);
+      color: var(--text);
+      padding: 8px 13px;
+      border-radius: 999px;
+      box-shadow: 0 10px 25px rgba(0, 0, 0, 0.65);
+      font-size: 11.5px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: transform 0.15s ease, box-shadow 0.15s ease;
+    }
+    .jump-active-pill:hover {
+      transform: translateY(-2px);
+      box-shadow: 0 14px 28px rgba(16, 185, 129, 0.25);
+    }
+    .btn-auto-apply {
+      background: rgba(16, 185, 129, 0.14);
+      border: 1px solid var(--emerald);
+      color: var(--emerald);
+      font-weight: 700;
+      font-size: 10.5px;
+      padding: 3px 7px;
+      border-radius: var(--radius);
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .btn-auto-apply:hover:not(:disabled) {
+      background: var(--emerald);
+      color: #090d16;
+    }
+    .btn-cater {
+      background: rgba(168, 85, 247, 0.10);
+      border: 1px solid #a855f7;
+      color: #c084fc;
+      font-weight: 600;
+      font-size: 10.5px;
+      padding: 3px 6px;
+      border-radius: var(--radius);
+      cursor: pointer;
+    }
+    .btn-cater.catered {
+      background: rgba(16, 185, 129, 0.08);
+      border-color: rgba(16, 185, 129, 0.45);
+      color: var(--emerald);
+    }
+    .icon-pill-group {
+      display: inline-flex;
+      align-items: center;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      overflow: hidden;
+      background: var(--panel-secondary);
+    }
+    .icon-pill-btn {
+      border: none;
+      border-right: 1px solid var(--border);
+      background: transparent;
+      color: var(--muted);
+      padding: 3px 5.5px;
+      font-size: 11px;
+      cursor: pointer;
+      border-radius: 0;
+      line-height: 1;
+    }
+    .icon-pill-btn:last-child { border-right: none; }
+    .icon-pill-btn:hover { background: var(--card-hover); color: var(--text); }
+    .icon-pill-btn.active-star { color: #f59e0b; background: rgba(245, 158, 11, 0.12); font-weight: 700; }
+    .icon-pill-btn.active-applied { color: var(--emerald); background: rgba(16, 185, 129, 0.14); font-weight: 700; }
+    .icon-pill-btn.danger:hover { color: #ef4444; background: rgba(239, 68, 68, 0.12); }
+    .auto-bar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+      padding: 10px 14px;
+      background: linear-gradient(90deg, rgba(16, 185, 129, 0.08) 0%, rgba(59, 130, 246, 0.06) 100%);
+      border: 1px solid rgba(16, 185, 129, 0.35);
+      border-radius: var(--radius);
+    }
   </style>
 </head>
 <body>
   <div class="container">
     <!-- Top Command Bar with Lookback & Theme Selectors -->
-    <div class="card row-between">
-      <div>
-        <h1>Career Radar v4: Direct ATS & Multi-Hub Command Center</h1>
-        <p id="telemetryText" class="subtext">Ready to scan direct ATS endpoints (Greenhouse, Lever, Ashby, Workday, Amazon) & LinkedIn/Indeed sweeps.</p>
+    <div class="card row-between" style="padding: 10px 14px;">
+      <div class="brand-row">
+        <div class="brand-mark">
+          <svg width="34" height="34" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <rect x="2" y="2" width="28" height="28" rx="2" stroke="var(--emerald)" stroke-width="1.75" />
+            <circle cx="16" cy="16" r="9" stroke="var(--muted)" stroke-width="1" stroke-dasharray="2 2" opacity="0.65" />
+            <circle cx="16" cy="16" r="4.5" stroke="var(--text)" stroke-width="1" opacity="0.85" />
+            <line x1="16" y1="2" x2="16" y2="7" stroke="var(--emerald)" stroke-width="1.5" />
+            <line x1="16" y1="25" x2="16" y2="30" stroke="var(--emerald)" stroke-width="1.5" />
+            <line x1="2" y1="16" x2="7" y2="16" stroke="var(--emerald)" stroke-width="1.5" />
+            <line x1="25" y1="16" x2="30" y2="16" stroke="var(--emerald)" stroke-width="1.5" />
+            <rect x="14.25" y="14.25" width="3.5" height="3.5" rx="0.5" fill="var(--emerald)" />
+            <path d="M16 16L24 8" stroke="var(--emerald)" stroke-width="1.25" stroke-linecap="round" opacity="0.9" />
+          </svg>
+        </div>
+        <div>
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <h1 class="brand-title">CAREER SCANNER</h1>
+            <span class="badge" style="font-size: 9.5px; letter-spacing: 0.08em; padding: 1px 5px; border-color: var(--emerald); color: var(--emerald); font-weight: 800;">DIRECT ATS RADAR</span>
+          </div>
+          <p id="telemetryText" class="subtext">Ready to scan direct ATS endpoints (Greenhouse, Lever, Ashby, Workday, SmartRecruiters, Amazon) & LinkedIn/Indeed sweeps.</p>
+        </div>
       </div>
       <div class="btn-row">
         <!-- Theme Toggle Dropdown -->
         <select id="themeSelect" onchange="setTheme(this.value)" style="width: auto; font-weight: 600;">
-          <option value="dark">🌙 Deep Slate</option>
+          <option value="dark">🌙 Dark Grey</option>
           <option value="light">☀️ Executive Light</option>
           <option value="minimal-gray">🪨 Minimal Gray</option>
           <option value="cyberpunk">⚡ Cyberpunk Neon</option>
@@ -204,6 +555,7 @@
         <button class="city-btn" onclick="triggerRun('austin_tx')">⚡ Austin</button>
         <button onclick="togglePanel('visualSettings')">🎛 Keywords & Hubs</button>
         <button onclick="togglePanel('kbDrawer')">🧠 Knowledge Bank</button>
+        <button onclick="togglePanel('vaultDrawer')" style="border-color: var(--amber); color: var(--amber);">🔑 Vault & Past Apps (<span id="vaultCountTop">152</span>)</button>
         <button onclick="exportCSV()">⬇ CSV</button>
         <button onclick="confirmClearJobs()" style="border-color: #ef4444; color: #ef4444;">🗑️ Reset / Clear Jobs</button>
       </div>
@@ -273,7 +625,7 @@
           <input id="webhookUrlInput" type="text" placeholder="https://script.google.com/macros/s/.../exec" style="flex: 1;" />
           <button class="primary" onclick="saveVisualSettings()">💾 Save Settings</button>
         </div>
-        <p class="subtext" style="font-size: 11px; margin-top: 4px; color: var(--text-muted);">When you click <strong>✨ Cater Resume</strong>, Career Radar sends Gemini's tailored resume Markdown directly to this Webhook to format and compile your executive PDF.</p>
+        <p class="subtext" style="font-size: 11px; margin-top: 4px; color: var(--text-muted);">When you click <strong>✨ Cater Resume</strong>, Career Scanner sends Gemini's tailored resume Markdown directly to this Webhook to format and compile your executive PDF.</p>
       </div>
     </div>
 
@@ -289,6 +641,27 @@
       <textarea id="kbTextarea" rows="7" style="width: 100%; margin-top: 6px;"></textarea>
     </div>
 
+    <!-- Saved Workday Credential Vault & Past Applications Drawer -->
+    <div id="vaultDrawer" class="card hidden">
+      <div class="row-between" style="margin-bottom: 10px;">
+        <div>
+          <strong>🔑 Workday Credential Vault & Historical Applications Log</strong>
+          <p class="subtext">Imported from your Google Passwords export: <strong>152 Workday tenants</strong> and <strong>122 other ATS accounts</strong> are wired into <code>workday_accounts.json</code> for automatic 1-click Sign-In, plus <strong>63 past applied roles</strong>.</p>
+        </div>
+        <button onclick="togglePanel('vaultDrawer')">✕ Close</button>
+      </div>
+      <div style="display: grid; grid-template-columns: 1fr 1.3fr; gap: 16px;">
+        <div>
+          <label class="subtext"><strong>🏢 Companies with Saved Workday Logins (<span id="vaultCompanyCount">152</span>)</strong> — Click any company to filter jobs</label>
+          <div id="vaultCompaniesBox" class="chip-box" style="max-height: 220px; overflow-y: auto; margin-top: 6px;"></div>
+        </div>
+        <div>
+          <label class="subtext"><strong>📜 Historical Applied Roles Extracted from Password Vault (<span id="vaultPastAppsCount">63</span>)</strong></label>
+          <div id="vaultPastAppsBox" style="max-height: 220px; overflow-y: auto; margin-top: 6px; border: 1px solid var(--border); border-radius: var(--radius); padding: 8px; font-size: 11.5px;"></div>
+        </div>
+      </div>
+    </div>
+
     <!-- Revamped Filter Bar (Never gets lost!) -->
     <div class="filter-panel">
       <!-- Tier 1: Search, Sort & Recency -->
@@ -301,11 +674,16 @@
         <div class="filter-group">
           <label>↕ Sort Order</label>
           <select id="fSort" onchange="render()">
+            <option value="auto_apply_recent">⚡ Auto-Apply First (1-Page → Workday, Newest)</option>
+            <option value="auto_apply_fit">⚡ Auto-Apply First (Best Fit → Low)</option>
+            <option value="vault_workday_recent">🔑 Saved Workday Logins First (Newest → Oldest)</option>
+            <option value="workday_recent">🏢 Workday Auto-Apply First (Newest → Oldest)</option>
             <option value="posted_recent">🕒 Most Recent First (Newest)</option>
-            <option value="posted_oldest">🕒 Oldest First</option>
             <option value="score_high">🎯 Match Fit (High → Low)</option>
             <option value="salary_high">💰 Base Salary (High → Low)</option>
             <option value="company_az">🏢 Company Name (A → Z)</option>
+            <option value="location_az">📍 Location / Region (A → Z)</option>
+            <option value="posted_oldest">🕒 Oldest First</option>
           </select>
         </div>
 
@@ -323,17 +701,62 @@
         </div>
 
         <div class="filter-group">
-          <label>🌐 ATS / Platform</label>
-          <select id="fATS" onchange="render()">
-            <option value="ALL">All ATS & Platforms</option>
-            <option value="Greenhouse">Greenhouse Direct</option>
-            <option value="Lever">Lever Direct</option>
-            <option value="Ashby">Ashby Direct</option>
-            <option value="Workday">Workday Direct</option>
-            <option value="Amazon">Amazon Direct</option>
-            <option value="LinkedIn">LinkedIn</option>
-            <option value="Indeed">Indeed</option>
-          </select>
+          <label>🌐 ATS / Platform (Multi-Select)</label>
+          <div class="multi-select-container">
+            <button type="button" class="multi-select-btn" onclick="toggleMultiSelect('ats')">
+              <span id="atsMultiLabel">All ATS & Sweeps (8/8)</span>
+              <span class="multi-btn-arrow">▾</span>
+            </button>
+            <div class="multi-select-menu hidden" id="atsMultiMenu">
+              <div class="multi-select-actions">
+                <button type="button" class="mini-btn" onclick="setMultiSelect('ats', true)">All</button>
+                <button type="button" class="mini-btn" onclick="setMultiSelect('ats', 'direct')">⚡ Direct Only</button>
+                <button type="button" class="mini-btn" onclick="setMultiSelect('ats', false)">Clear</button>
+              </div>
+              <div class="multi-options-list">
+                <label class="multi-option">
+                  <input type="checkbox" value="Greenhouse" checked onchange="onMultiCheckboxChange('ats', this.value, this.checked)" />
+                  <span class="multi-opt-text">Greenhouse Direct</span>
+                  <span class="multi-badge" data-count-ats="Greenhouse">0</span>
+                </label>
+                <label class="multi-option">
+                  <input type="checkbox" value="Ashby" checked onchange="onMultiCheckboxChange('ats', this.value, this.checked)" />
+                  <span class="multi-opt-text">Ashby Direct</span>
+                  <span class="multi-badge" data-count-ats="Ashby">0</span>
+                </label>
+                <label class="multi-option">
+                  <input type="checkbox" value="Lever" checked onchange="onMultiCheckboxChange('ats', this.value, this.checked)" />
+                  <span class="multi-opt-text">Lever Direct</span>
+                  <span class="multi-badge" data-count-ats="Lever">0</span>
+                </label>
+                <label class="multi-option">
+                  <input type="checkbox" value="Workday" checked onchange="onMultiCheckboxChange('ats', this.value, this.checked)" />
+                  <span class="multi-opt-text">Workday Direct</span>
+                  <span class="multi-badge" data-count-ats="Workday">0</span>
+                </label>
+                <label class="multi-option">
+                  <input type="checkbox" value="SmartRecruiters" checked onchange="onMultiCheckboxChange('ats', this.value, this.checked)" />
+                  <span class="multi-opt-text">SmartRecruiters Direct</span>
+                  <span class="multi-badge" data-count-ats="SmartRecruiters">0</span>
+                </label>
+                <label class="multi-option">
+                  <input type="checkbox" value="Amazon" checked onchange="onMultiCheckboxChange('ats', this.value, this.checked)" />
+                  <span class="multi-opt-text">Amazon Direct</span>
+                  <span class="multi-badge" data-count-ats="Amazon">0</span>
+                </label>
+                <label class="multi-option">
+                  <input type="checkbox" value="LinkedIn" checked onchange="onMultiCheckboxChange('ats', this.value, this.checked)" />
+                  <span class="multi-opt-text">LinkedIn Sweeps</span>
+                  <span class="multi-badge" data-count-ats="LinkedIn">0</span>
+                </label>
+                <label class="multi-option">
+                  <input type="checkbox" value="Indeed" checked onchange="onMultiCheckboxChange('ats', this.value, this.checked)" />
+                  <span class="multi-opt-text">Indeed Sweeps</span>
+                  <span class="multi-badge" data-count-ats="Indeed">0</span>
+                </label>
+              </div>
+            </div>
+          </div>
         </div>
 
         <div class="filter-group" style="max-width: 150px;">
@@ -350,25 +773,82 @@
       <!-- Tier 2: Category, Metro, Tier & Reset -->
       <div class="filter-tier">
         <div class="filter-group">
-          <label>Track Specialization</label>
-          <select id="fTrack" onchange="render()">
-            <option value="ALL">All 3 Tracks</option>
-            <option value="Non-Tech / Business PM">🟢 Non-Tech / Business PM</option>
-            <option value="Process Improvement & Ops">🟠 Process Improvement & Ops</option>
-            <option value="Technical PM (TPM)">🟣 Technical PM (TPM)</option>
-          </select>
+          <label>Track Specialization (Multi-Select)</label>
+          <div class="multi-select-container">
+            <button type="button" class="multi-select-btn" onclick="toggleMultiSelect('track')">
+              <span id="trackMultiLabel">All Tracks (3/3)</span>
+              <span class="multi-btn-arrow">▾</span>
+            </button>
+            <div class="multi-select-menu hidden" id="trackMultiMenu">
+              <div class="multi-select-actions">
+                <button type="button" class="mini-btn" onclick="setMultiSelect('track', true)">Select All</button>
+                <button type="button" class="mini-btn" onclick="setMultiSelect('track', false)">Clear</button>
+              </div>
+              <div class="multi-options-list">
+                <label class="multi-option">
+                  <input type="checkbox" value="Non-Tech / Business PM" checked onchange="onMultiCheckboxChange('track', this.value, this.checked)" />
+                  <span class="track-dot" style="background: var(--emerald);"></span>
+                  <span class="multi-opt-text">Non-Tech / Business PM</span>
+                  <span class="multi-badge" data-count-track="Non-Tech / Business PM">0</span>
+                </label>
+                <label class="multi-option">
+                  <input type="checkbox" value="Process Improvement & Ops" checked onchange="onMultiCheckboxChange('track', this.value, this.checked)" />
+                  <span class="track-dot" style="background: var(--amber);"></span>
+                  <span class="multi-opt-text">Process Improvement & Ops</span>
+                  <span class="multi-badge" data-count-track="Process Improvement & Ops">0</span>
+                </label>
+                <label class="multi-option">
+                  <input type="checkbox" value="Technical PM (TPM)" checked onchange="onMultiCheckboxChange('track', this.value, this.checked)" />
+                  <span class="track-dot" style="background: var(--purple);"></span>
+                  <span class="multi-opt-text">Technical PM (TPM)</span>
+                  <span class="multi-badge" data-count-track="Technical PM (TPM)">0</span>
+                </label>
+              </div>
+            </div>
+          </div>
         </div>
 
         <div class="filter-group">
-          <label>Target Hub</label>
-          <select id="fCity" onchange="render()">
-            <option value="ALL">All Hubs & National Sweep</option>
-            <option value="us_national">⚡ All USA (National Sweep)</option>
-            <option value="seattle_wa">Seattle / Bellevue, WA</option>
-            <option value="denver_co">Denver / Boulder, CO</option>
-            <option value="portland_or">Portland / Beaverton, OR</option>
-            <option value="austin_tx">Austin / Round Rock, TX</option>
-          </select>
+          <label>Target Hubs (Multi-Select)</label>
+          <div class="multi-select-container">
+            <button type="button" class="multi-select-btn" onclick="toggleMultiSelect('hub')">
+              <span id="hubMultiLabel">All Hubs (5/5)</span>
+              <span class="multi-btn-arrow">▾</span>
+            </button>
+            <div class="multi-select-menu hidden" id="hubMultiMenu">
+              <div class="multi-select-actions">
+                <button type="button" class="mini-btn" onclick="setMultiSelect('hub', true)">Select All</button>
+                <button type="button" class="mini-btn" onclick="setMultiSelect('hub', false)">Clear</button>
+              </div>
+              <div class="multi-options-list">
+                <label class="multi-option">
+                  <input type="checkbox" value="us_national" checked onchange="onMultiCheckboxChange('hub', this.value, this.checked)" />
+                  <span class="multi-opt-text">⚡ All USA (National Sweep)</span>
+                  <span class="multi-badge" data-count-hub="us_national">0</span>
+                </label>
+                <label class="multi-option">
+                  <input type="checkbox" value="seattle_wa" checked onchange="onMultiCheckboxChange('hub', this.value, this.checked)" />
+                  <span class="multi-opt-text">Seattle / Bellevue, WA</span>
+                  <span class="multi-badge" data-count-hub="seattle_wa">0</span>
+                </label>
+                <label class="multi-option">
+                  <input type="checkbox" value="denver_co" checked onchange="onMultiCheckboxChange('hub', this.value, this.checked)" />
+                  <span class="multi-opt-text">Denver / Boulder, CO</span>
+                  <span class="multi-badge" data-count-hub="denver_co">0</span>
+                </label>
+                <label class="multi-option">
+                  <input type="checkbox" value="portland_or" checked onchange="onMultiCheckboxChange('hub', this.value, this.checked)" />
+                  <span class="multi-opt-text">Portland / Beaverton, OR</span>
+                  <span class="multi-badge" data-count-hub="portland_or">0</span>
+                </label>
+                <label class="multi-option">
+                  <input type="checkbox" value="austin_tx" checked onchange="onMultiCheckboxChange('hub', this.value, this.checked)" />
+                  <span class="multi-opt-text">Austin / Round Rock, TX</span>
+                  <span class="multi-badge" data-count-hub="austin_tx">0</span>
+                </label>
+              </div>
+            </div>
+          </div>
         </div>
 
         <div class="filter-group">
@@ -389,10 +869,82 @@
           </select>
         </div>
 
+        <div class="filter-group" style="max-width: 195px;">
+          <label>🎯 Role Scope</label>
+          <select id="fRoleFocus" onchange="render()">
+            <option value="CORE_PM_OPS">🎯 Core PM & Ops (Clean)</option>
+            <option value="NO_DIRECTORS">📌 IC / Manager Only (No Dir)</option>
+            <option value="ALL">🌐 All Roles (Include All Dir)</option>
+          </select>
+        </div>
+
+        <div class="filter-group" style="max-width: 170px;">
+          <label>💰 Comp Window</label>
+          <select id="fMinSalary" onchange="render()">
+            <option value="0">All Salaries</option>
+            <option value="120000">$120k+ Window</option>
+            <option value="150000">$150k+ Target Window</option>
+            <option value="180000">$180k+ Executive</option>
+          </select>
+        </div>
+
         <div class="filter-group" style="max-width: 140px; justify-content: flex-end;">
           <label>&nbsp;</label>
           <button onclick="resetFilters()" style="padding: 7px 12px;">Reset Filters</button>
         </div>
+      </div>
+    </div>
+
+    <!-- Autonomous Overnight / Favorites Batch Auto-Applier Bar -->
+    <div class="auto-bar">
+      <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+        <span class="badge" style="border-color: var(--emerald); color: var(--emerald); font-weight: 800; padding: 3px 8px;">🤖 AUTONOMOUS APPLIER</span>
+        <button id="toggleAutoEligibleBtn" class="city-btn" style="font-size: 11.5px; padding: 4px 10px; border-color: var(--emerald); color: var(--emerald);" onclick="toggleAutoEligibleFilter()">
+          ⚡ Show Only Auto-Apply Eligible (0)
+        </button>
+        <span class="subtext" id="autoQueueSummaryText" style="font-size: 12px; color: var(--text);">
+          <strong>Tandem Mode Active:</strong> Click 2+ jobs manually to run Gemini windows in tandem, or star (★) jobs to run them in the Favorites Queue.
+        </span>
+      </div>
+      <div class="btn-row" style="gap: 8px; flex-wrap: wrap;">
+        <span class="badge" style="padding: 6px 10px; font-size: 11.5px; font-weight: 600; border-color: var(--border); color: var(--text);" title="All applications and PDF resumes use user@example.com (while your 152 saved Workday Vault accounts sign in automatically)">
+          📧 user@example.com
+        </span>
+        <select id="autoApplyEngineSelect" style="width: auto; font-size: 11.5px; font-weight: 600;" title="Choose between Patchright Stealth Browser or Pure In-Tab Chrome Extension (Zero-Playwright)">
+          <option value="patchright">🤖 Engine: Patchright Stealth Window</option>
+          <option value="extension">🛡️ Engine: Pure Chrome Extension Tab</option>
+        </select>
+        <select id="batchQueueSource" onchange="updateBatchQueueCounter()" style="width: auto; font-size: 11.5px; font-weight: 600;">
+          <option value="SAVED">★ Apply to Favorited / Saved Jobs</option>
+          <option value="HIGH_FIT_150K">🎯 High-Fit (≥85%) & $150k+ Window</option>
+          <option value="HIGH_FIT_120K">🎯 High-Fit (≥80%) & $120k+ Window</option>
+        </select>
+        <select id="autoApplySubmitMode" style="width: auto; font-size: 11.5px; font-weight: 600;">
+          <option value="submit">🚀 Full Auto-Submit (End-to-End)</option>
+          <option value="stage">🛡️ Dry-Run Stage Only (No Submit)</option>
+        </select>
+        <select id="companyLimitModeSelect" style="width: auto; font-size: 11.5px; font-weight: 600;" title="Guardrail: Holds additional applications at the same company in Staged Review once your per-company limit is reached">
+          <option value="balanced_4">🛡️ Pacing: Max 4/Company (Batch)</option>
+          <option value="strict_1">🔒 Pacing: Strict 1/Company</option>
+          <option value="unlimited">🌐 Pacing: Unlimited/Company</option>
+        </select>
+        <select id="queueSpacingModeSelect" style="width: auto; font-size: 11.5px; font-weight: 600;" title="Spacing between consecutive applications in Batch Queue mode">
+          <option value="fast">⏱️ Spacing: Interactive (5s)</option>
+          <option value="natural">⏱️ Spacing: Natural 3–8m Jitter</option>
+        </select>
+        <button id="runBatchQueueBtn" class="primary" style="background: var(--emerald); color: #090d16; font-weight: 800;" onclick="runBatchAutoApplyQueue()">
+          ⚡ Auto-Apply Queue (0)
+        </button>
+        <div style="display: inline-flex; align-items: center; gap: 4px; background: var(--panel-secondary); border: 1px solid var(--border); padding: 2px 6px; border-radius: var(--radius);">
+          <input id="secCodeInput" type="text" placeholder="🔑 8-char Email Code" style="width: 125px; font-size: 11px; padding: 3px 6px; border: none; background: transparent;" onkeydown="if(event.key==='Enter')sendSecurityCode()" />
+          <button type="button" class="city-btn" style="padding: 3px 7px; font-size: 10.5px; border-color: #f59e0b; color: #f59e0b;" onclick="sendSecurityCode()">Send Code</button>
+        </div>
+        <button id="sortInboxBtn" type="button" class="city-btn" style="padding: 6px 10px; font-size: 11.5px; border-color: var(--purple); color: var(--purple);" onclick="organizeAtsInbox()" title="Moves automated ATS receipts, rejections, and verification codes in user@example.com into the 'Careers/ATS Automated' Gmail folder while keeping real recruiter emails in your primary Inbox">
+          📁 Sort ATS Inbox
+        </button>
+        <a href="/auto-applier/staged_review_dashboard.html" target="_blank" class="city-btn" style="text-decoration: none; padding: 6px 10px; font-size: 11.5px; border-color: var(--blue); color: var(--blue);">
+          📊 Review Staged Apps ↗
+        </a>
       </div>
     </div>
 
@@ -421,20 +973,318 @@
 
   <script>
     let state = { jobs: [], meta: {}, config: {} };
+    let activeJobKey = sessionStorage.getItem("cr_active_job_key") || "";
+    let lastKnownScrollY = Number(sessionStorage.getItem("cr_scroll_y") || 0);
+
+    function setActiveJob(dedupKey) {
+      if (!dedupKey) return;
+      activeJobKey = dedupKey;
+      lastKnownScrollY = window.scrollY;
+      try {
+        sessionStorage.setItem("cr_active_job_key", dedupKey);
+        sessionStorage.setItem("cr_scroll_y", String(window.scrollY));
+      } catch (e) {}
+      document.querySelectorAll("#jobsBody tr.active-job-row").forEach(tr => {
+        tr.classList.remove("active-job-row", "pulse-return");
+        const pin = tr.querySelector(".active-row-pin");
+        if (pin) pin.remove();
+      });
+      const row = document.getElementById(`jobRow_${dedupKey}`);
+      if (row) {
+        row.classList.add("active-job-row");
+        const link = row.querySelector(".job-link");
+        if (link && !row.querySelector(".active-row-pin")) {
+          const pin = document.createElement("span");
+          pin.className = "active-row-pin";
+          pin.textContent = "📍 Active";
+          link.insertAdjacentElement("afterend", pin);
+        }
+      }
+      updateJumpToActivePill();
+    }
+
+    function updateJumpToActivePill() {
+      const pill = document.getElementById("jumpToActiveJobPill");
+      const lbl = document.getElementById("jumpToActiveJobLabel");
+      if (!pill || !lbl) return;
+      if (!activeJobKey) {
+        pill.classList.add("hidden");
+        return;
+      }
+      const job = (state.jobs || []).find(j => j.dedup_key === activeJobKey);
+      if (!job) {
+        pill.classList.add("hidden");
+        return;
+      }
+      lbl.textContent = `📍 Jump to: ${job.company.slice(0, 18)} — ${job.title.slice(0, 26)}`;
+      pill.classList.remove("hidden");
+    }
+
+    function scrollToActiveJob() {
+      if (!activeJobKey) return;
+      const row = document.getElementById(`jobRow_${activeJobKey}`);
+      if (row) {
+        row.scrollIntoView({ behavior: "smooth", block: "center" });
+        row.classList.remove("pulse-return");
+        void row.offsetWidth;
+        row.classList.add("pulse-return");
+      } else if (lastKnownScrollY > 0) {
+        window.scrollTo({ top: lastKnownScrollY, behavior: "smooth" });
+      }
+    }
+
+    window.addEventListener("scroll", () => {
+      if (!window._suppressScrollSave) {
+        lastKnownScrollY = window.scrollY;
+        try { sessionStorage.setItem("cr_scroll_y", String(window.scrollY)); } catch (e) {}
+      }
+    }, { passive: true });
+
+    window.addEventListener("focus", () => {
+      if (activeJobKey) {
+        const row = document.getElementById(`jobRow_${activeJobKey}`);
+        if (row) {
+          row.classList.remove("pulse-return");
+          void row.offsetWidth;
+          row.classList.add("pulse-return");
+        }
+      }
+    });
+
+    // Multi-Select Filter State Management
+    const multiFilters = {
+      track: new Set(["Non-Tech / Business PM", "Process Improvement & Ops", "Technical PM (TPM)"]),
+      hub: new Set(["us_national", "seattle_wa", "denver_co", "portland_or", "austin_tx"]),
+      ats: new Set(["Greenhouse", "Ashby", "Lever", "Workday", "SmartRecruiters", "Amazon", "LinkedIn", "Indeed"])
+    };
+
+    function toggleMultiSelect(type) {
+      const menu = document.getElementById(`${type}MultiMenu`);
+      if (!menu) return;
+      const isHidden = menu.classList.contains("hidden");
+      document.querySelectorAll(".multi-select-menu").forEach(m => m.classList.add("hidden"));
+      if (isHidden) {
+        menu.classList.remove("hidden");
+      }
+    }
+
+    document.addEventListener("click", (e) => {
+      if (!e.target.closest(".multi-select-container")) {
+        document.querySelectorAll(".multi-select-menu").forEach(m => m.classList.add("hidden"));
+      }
+    });
+
+    function onMultiCheckboxChange(type, value, isChecked) {
+      if (isChecked) {
+        multiFilters[type].add(value);
+      } else {
+        multiFilters[type].delete(value);
+      }
+      if (type === "track") updateTrackSummary();
+      if (type === "hub") updateHubSummary();
+      if (type === "ats") updateAtsSummary();
+      render();
+    }
+
+    function setMultiSelect(type, value) {
+      if (type === "track") {
+        const all = ["Non-Tech / Business PM", "Process Improvement & Ops", "Technical PM (TPM)"];
+        if (value === true) multiFilters.track = new Set(all);
+        else if (value === false) multiFilters.track.clear();
+        document.querySelectorAll("#trackMultiMenu input[type='checkbox']").forEach(cb => {
+          cb.checked = multiFilters.track.has(cb.value);
+        });
+        updateTrackSummary();
+      } else if (type === "hub") {
+        const all = ["us_national", "seattle_wa", "denver_co", "portland_or", "austin_tx"];
+        if (value === true) multiFilters.hub = new Set(all);
+        else if (value === false) multiFilters.hub.clear();
+        document.querySelectorAll("#hubMultiMenu input[type='checkbox']").forEach(cb => {
+          cb.checked = multiFilters.hub.has(cb.value);
+        });
+        updateHubSummary();
+      } else if (type === "ats") {
+        const all = ["Greenhouse", "Ashby", "Lever", "Workday", "SmartRecruiters", "Amazon", "LinkedIn", "Indeed"];
+        if (value === true) {
+          multiFilters.ats = new Set(all);
+        } else if (value === false) {
+          multiFilters.ats.clear();
+        } else if (value === "direct") {
+          multiFilters.ats = new Set(["Greenhouse", "Ashby", "Lever", "Workday", "SmartRecruiters", "Amazon"]);
+        }
+        document.querySelectorAll("#atsMultiMenu input[type='checkbox']").forEach(cb => {
+          cb.checked = multiFilters.ats.has(cb.value);
+        });
+        updateAtsSummary();
+      }
+      render();
+    }
+
+    function updateTrackSummary() {
+      const allTracks = ["Non-Tech / Business PM", "Process Improvement & Ops", "Technical PM (TPM)"];
+      const selected = allTracks.filter(t => multiFilters.track.has(t));
+      const el = document.getElementById("trackMultiLabel");
+      if (!el) return;
+      if (selected.length === allTracks.length) {
+        el.textContent = "All Tracks (3/3)";
+      } else if (selected.length === 0) {
+        el.textContent = "None Selected (0/3)";
+      } else if (selected.length === 1) {
+        const shortName = selected[0].replace(" / Business PM", "").replace(" & Ops", "");
+        el.textContent = `${shortName} (1/3)`;
+      } else {
+        el.textContent = `${selected.length} Tracks Selected`;
+      }
+    }
+
+    function updateHubSummary() {
+      const allHubs = [
+        { id: "us_national", name: "National" },
+        { id: "seattle_wa", name: "Seattle" },
+        { id: "denver_co", name: "Denver" },
+        { id: "portland_or", name: "Portland" },
+        { id: "austin_tx", name: "Austin" }
+      ];
+      const selected = allHubs.filter(h => multiFilters.hub.has(h.id));
+      const el = document.getElementById("hubMultiLabel");
+      if (!el) return;
+      if (selected.length === allHubs.length) {
+        el.textContent = "All Hubs (5/5)";
+      } else if (selected.length === 0) {
+        el.textContent = "None Selected (0/5)";
+      } else if (selected.length <= 2) {
+        el.textContent = selected.map(h => h.name).join(", ");
+      } else {
+        el.textContent = `${selected.length} Hubs Selected`;
+      }
+    }
+
+    function updateAtsSummary() {
+      const allAts = ["Greenhouse", "Ashby", "Lever", "Workday", "SmartRecruiters", "Amazon", "LinkedIn", "Indeed"];
+      const selected = allAts.filter(a => multiFilters.ats.has(a));
+      const el = document.getElementById("atsMultiLabel");
+      if (!el) return;
+      const directAts = ["Greenhouse", "Ashby", "Lever", "Workday", "SmartRecruiters", "Amazon"];
+      const isDirectOnly = directAts.every(a => multiFilters.ats.has(a)) && !multiFilters.ats.has("LinkedIn") && !multiFilters.ats.has("Indeed");
+
+      if (selected.length === allAts.length) {
+        el.textContent = "All ATS & Sweeps (8/8)";
+      } else if (selected.length === 0) {
+        el.textContent = "None Selected (0/8)";
+      } else if (isDirectOnly) {
+        el.textContent = "Direct ATS Only (6)";
+      } else if (selected.length <= 2) {
+        el.textContent = selected.join(", ");
+      } else {
+        el.textContent = `${selected.length} Platforms Selected`;
+      }
+    }
+
+    function updateMultiCounts() {
+      const jobs = state.jobs || [];
+      const trackCounts = {};
+      const hubCounts = {};
+      const atsCounts = {};
+
+      jobs.forEach(j => {
+        if (j.role_track) trackCounts[j.role_track] = (trackCounts[j.role_track] || 0) + 1;
+        if (j.profile_id) hubCounts[j.profile_id] = (hubCounts[j.profile_id] || 0) + 1;
+        const ats = getDetectedAtsLabel(j);
+        ["Greenhouse", "Ashby", "Lever", "Workday", "SmartRecruiters", "Amazon", "LinkedIn", "Indeed"].forEach(a => {
+          if (ats.toLowerCase().includes(a.toLowerCase())) {
+            atsCounts[a] = (atsCounts[a] || 0) + 1;
+          }
+        });
+      });
+
+      document.querySelectorAll("[data-count-track]").forEach(el => {
+        const k = el.getAttribute("data-count-track");
+        el.textContent = trackCounts[k] || 0;
+      });
+      document.querySelectorAll("[data-count-hub]").forEach(el => {
+        const k = el.getAttribute("data-count-hub");
+        el.textContent = hubCounts[k] || 0;
+      });
+      document.querySelectorAll("[data-count-ats]").forEach(el => {
+        const k = el.getAttribute("data-count-ats");
+        el.textContent = atsCounts[k] || 0;
+      });
+    }
 
     // Theme Management with LocalStorage Persistence
     function setTheme(theme) {
       document.documentElement.setAttribute("data-theme", theme);
+      localStorage.setItem("careerScannerTheme", theme);
       localStorage.setItem("careerRadarTheme", theme);
       const sel = document.getElementById("themeSelect");
       if (sel) sel.value = theme;
     }
 
-    const savedTheme = localStorage.getItem("careerRadarTheme") || "dark";
+    const savedTheme = localStorage.getItem("careerScannerTheme") || localStorage.getItem("careerRadarTheme") || "dark";
     setTheme(savedTheme);
 
+    let vaultState = {
+      savedHosts: new Set(),
+      savedTenants: new Set(),
+      savedCompanies: new Set(),
+      historicalApps: []
+    };
+
+    async function loadVaultState() {
+      try {
+        const res = await fetch("/api/workday-vault");
+        const v = await res.json();
+        if (v && v.ok) {
+          vaultState.savedHosts = new Set((v.saved_hosts || []).map(x => x.toLowerCase()));
+          vaultState.savedTenants = new Set((v.saved_tenants || []).map(x => x.toLowerCase()));
+          vaultState.savedCompanies = new Set((v.saved_companies || []).map(x => x.toLowerCase()));
+          vaultState.historicalApps = v.historical_applications || [];
+
+          const cntTop = document.getElementById("vaultCountTop");
+          if (cntTop) cntTop.textContent = v.workday_tenant_count || 152;
+          const cntCo = document.getElementById("vaultCompanyCount");
+          if (cntCo) cntCo.textContent = (v.saved_companies || []).length;
+          const cntPast = document.getElementById("vaultPastAppsCount");
+          if (cntPast) cntPast.textContent = vaultState.historicalApps.length;
+
+          const coBox = document.getElementById("vaultCompaniesBox");
+          if (coBox) {
+            coBox.innerHTML = (v.saved_companies || []).map(c =>
+              `<div class="chip" style="cursor:pointer;" onclick="document.getElementById('fSearch').value='${c.replace(/'/g, "\\'")}'; render();" title="Click to search jobs at ${c}">🔑 ${c}</div>`
+            ).join("");
+          }
+
+          const pastBox = document.getElementById("vaultPastAppsBox");
+          if (pastBox) {
+            pastBox.innerHTML = vaultState.historicalApps.map(a =>
+              `<div style="padding: 4px 0; border-bottom: 1px solid var(--border); display:flex; justify-content:space-between; gap:8px;">
+                <div><strong>${a.company}</strong> <span class="badge" style="font-size:10px;">${a.ats}</span> — <span style="opacity:0.85;">${a.role_slug.replace(/[-_]+/g, ' ')}</span></div>
+                <a href="${a.url}" target="_blank" style="color:var(--emerald); text-decoration:none; white-space:nowrap;">Portal ↗</a>
+              </div>`
+            ).join("");
+          }
+        }
+      } catch (err) {
+        console.warn("Vault fetch error:", err);
+      }
+    }
+
+    function hasVaultLogin(j) {
+      const u = ((j && j.url) || "").toLowerCase();
+      const c = ((j && j.company) || "").toLowerCase().trim();
+      if (c && vaultState.savedCompanies.has(c)) return true;
+      if (u.includes("myworkdayjobs.com") || u.includes("myworkdaysite.com")) {
+        try {
+          const host = new URL(j.url).hostname.toLowerCase();
+          const tenant = host.split(".")[0];
+          if (vaultState.savedHosts.has(host) || vaultState.savedTenants.has(tenant)) return true;
+        } catch (e) {}
+      }
+      return false;
+    }
+
     async function loadState() {
-      const res = await fetch("/api/state");
+      const [res] = await Promise.all([fetch("/api/state"), loadVaultState()]);
       state = await res.json();
       document.getElementById("lookbackSelect").value = String(state.config.lookback_hours || 24);
       document.getElementById("kbTextarea").value = state.config.knowledge_bank_text || "";
@@ -452,7 +1302,11 @@
       }
       renderChips();
       populateCompanyDropdown();
-      render();
+      updateMultiCounts();
+      updateTrackSummary();
+      updateHubSummary();
+      updateAtsSummary();
+      render(lastKnownScrollY);
     }
 
     function populateCompanyDropdown() {
@@ -528,15 +1382,34 @@
 
     function resetFilters() {
       document.getElementById("fSearch").value = "";
-      document.getElementById("fSort").value = "posted_recent";
+      document.getElementById("fSort").value = "auto_apply_recent";
       document.getElementById("fPosted").value = "ALL";
-      document.getElementById("fATS").value = "ALL";
       document.getElementById("fStatus").value = "ACTIVE";
-      document.getElementById("fTrack").value = "ALL";
-      document.getElementById("fCity").value = "ALL";
       document.getElementById("fTier").value = "ALL";
       document.getElementById("fCompany").value = "ALL";
-      render();
+      if (document.getElementById("fRoleFocus")) document.getElementById("fRoleFocus").value = "CORE_PM_OPS";
+      if (document.getElementById("fMinSalary")) document.getElementById("fMinSalary").value = "0";
+      filterAutoEligibleOnly = false;
+      const eligBtn = document.getElementById("toggleAutoEligibleBtn");
+      if (eligBtn) {
+        eligBtn.style.background = "transparent";
+        eligBtn.style.color = "var(--emerald)";
+        eligBtn.style.fontWeight = "600";
+      }
+
+      // Reset multi-selects to all active
+      multiFilters.track = new Set(["Non-Tech / Business PM", "Process Improvement & Ops", "Technical PM (TPM)"]);
+      multiFilters.hub = new Set(["us_national", "seattle_wa", "denver_co", "portland_or", "austin_tx"]);
+      multiFilters.ats = new Set(["Greenhouse", "Ashby", "Lever", "Workday", "SmartRecruiters", "Amazon", "LinkedIn", "Indeed"]);
+
+      document.querySelectorAll("#trackMultiMenu input[type='checkbox']").forEach(cb => cb.checked = true);
+      document.querySelectorAll("#hubMultiMenu input[type='checkbox']").forEach(cb => cb.checked = true);
+      document.querySelectorAll("#atsMultiMenu input[type='checkbox']").forEach(cb => cb.checked = true);
+
+      updateTrackSummary();
+      updateHubSummary();
+      updateAtsSummary();
+      render(lastKnownScrollY);
     }
 
     async function triggerRun(profileId) {
@@ -559,49 +1432,242 @@
         btn.textContent = "▶ Scan All Hubs";
         btn.disabled = false;
         populateCompanyDropdown();
+        updateMultiCounts();
         render();
       }
     }
 
     async function setJobStatus(dedupKey, status) {
+      setActiveJob(dedupKey);
+      const savedY = window.scrollY;
+      const job = state.jobs.find(j => j.dedup_key === dedupKey);
+      // Allow toggling SAVED or APPLIED off back to NEW when clicked again
+      const nextStatus = (job && job.status === status && (status === "SAVED" || status === "APPLIED")) ? "NEW" : status;
       await fetch("/api/job/status", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ dedup_key: dedupKey, status })
+        body: JSON.stringify({ dedup_key: dedupKey, status: nextStatus })
       });
-      const job = state.jobs.find(j => j.dedup_key === dedupKey);
-      if (job) job.status = status;
+      if (job) job.status = nextStatus;
+      render(savedY);
+    }
+
+    let filterAutoEligibleOnly = false;
+
+    function isLowFrictionJob(j) {
+      const u = ((j && j.url) || "").toLowerCase();
+      const a = ((j && j.ats) || "").toLowerCase();
+      return (
+        u.includes("greenhouse.io") ||
+        u.includes("grnh.se") ||
+        u.includes("gh_jid=") ||
+        u.includes("lever.co") ||
+        u.includes("ashbyhq.com") ||
+        u.includes("myworkdayjobs.com") ||
+        u.includes("myworkdaysite.com") ||
+        u.includes("smartrecruiters.com") ||
+        u.includes("workable.com") ||
+        u.includes("rippling.com") ||
+        u.includes("bamboohr.com") ||
+        a.includes("greenhouse") ||
+        a.includes("lever") ||
+        a.includes("ashby") ||
+        a.includes("workday") ||
+        a.includes("smartrecruiters")
+      );
+    }
+
+    function isWorkdayJob(j) {
+      const u = ((j && j.url) || "").toLowerCase();
+      const a = ((j && j.ats) || "").toLowerCase();
+      return u.includes("myworkdayjobs.com") || u.includes("myworkdaysite.com") || a.includes("workday");
+    }
+
+    function getAutoApplyTier(j) {
+      if (!isLowFrictionJob(j)) return 0;
+      if (isWorkdayJob(j)) return 1; // 6-Step Workday
+      return 2; // 1-Page Instant (Greenhouse, Ashby, Lever, SmartRecruiters, Workable, Rippling, Jobvite)
+    }
+
+    function getDetectedAtsLabel(j) {
+      const u = ((j && j.url) || "").toLowerCase();
+      const rawAts = (j && j.ats) || "Direct";
+      const a = rawAts.toLowerCase();
+      let detected = null;
+      if (u.includes("greenhouse.io") || u.includes("grnh.se") || u.includes("gh_jid=")) detected = "Greenhouse";
+      else if (u.includes("ashbyhq.com")) detected = "Ashby";
+      else if (u.includes("lever.co")) detected = "Lever";
+      else if (u.includes("myworkdayjobs.com") || u.includes("myworkdaysite.com")) detected = "Workday";
+      else if (u.includes("smartrecruiters.com")) detected = "SmartRecruiters";
+      else if (u.includes("workable.com")) detected = "Workable";
+      else if (u.includes("rippling.com")) detected = "Rippling";
+      else if (u.includes("jobvite.com")) detected = "Jobvite";
+      else if (u.includes("bamboohr.com")) detected = "BambooHR";
+      else if (u.includes("paylocity.com")) detected = "Paylocity";
+      else if (u.includes("icims.com")) detected = "iCIMS";
+      else if (u.includes("ultipro.com") || u.includes("ukg.net")) detected = "UKG";
+      else if (u.includes("dayforcehcm.com")) detected = "Dayforce";
+      if (detected && !a.includes(detected.toLowerCase())) {
+        return `${detected} · ${rawAts}`;
+      }
+      return rawAts;
+    }
+
+    function toggleAutoEligibleFilter() {
+      filterAutoEligibleOnly = !filterAutoEligibleOnly;
+      const btn = document.getElementById("toggleAutoEligibleBtn");
+      if (btn) {
+        if (filterAutoEligibleOnly) {
+          btn.style.background = "var(--emerald)";
+          btn.style.color = "#090d16";
+          btn.style.fontWeight = "800";
+        } else {
+          btn.style.background = "transparent";
+          btn.style.color = "var(--emerald)";
+          btn.style.fontWeight = "600";
+        }
+      }
       render();
     }
 
-    function render() {
+    function getBatchQueueCandidateJobs() {
+      const srcEl = document.getElementById("batchQueueSource");
+      const mode = srcEl ? srcEl.value : "SAVED";
+      return state.jobs.filter(j => {
+        if (!isLowFrictionJob(j)) return false;
+        if (j.status === "APPLIED" || j.status === "HIDDEN") return false;
+        if (mode === "SAVED") {
+          return j.status === "SAVED";
+        }
+        const comp = j.salary_max || j.salary_min || 0;
+        if (mode === "HIGH_FIT_150K") {
+          return (j.fit_score || 0) >= 85 && comp >= 150000;
+        }
+        if (mode === "HIGH_FIT_120K") {
+          return (j.fit_score || 0) >= 80 && comp >= 120000;
+        }
+        return false;
+      });
+    }
+
+    function updateBatchQueueCounter() {
+      const btn = document.getElementById("runBatchQueueBtn");
+      const eligBtn = document.getElementById("toggleAutoEligibleBtn");
+      if (eligBtn) {
+        const totalElig = state.jobs.filter(j => isLowFrictionJob(j) && j.status !== "HIDDEN" && j.status !== "APPLIED").length;
+        eligBtn.textContent = filterAutoEligibleOnly
+          ? `⚡ Showing Auto-Apply Eligible Only (${totalElig}) ✕`
+          : `⚡ Show Only Auto-Apply Eligible (${totalElig})`;
+      }
+      if (!btn || window._batchQueueRunning) return;
+      const candidates = getBatchQueueCandidateJobs();
+      btn.textContent = `⚡ Auto-Apply Queue (${candidates.length})`;
+    }
+
+    function isTruePmOpsRole(j, mode) {
+      if (!mode || mode === "ALL") return true;
+      const t = ((j && j.title) || "").toLowerCase();
+      if (mode === "NO_DIRECTORS") {
+        if (t.includes("director") || t.includes("vp ") || t.includes("vice president")) return false;
+      }
+      // Exclude off-track Sales / Art / Account / Marketing / HRBP / Legal / Tax / Medical Director titles
+      // that only matched because of the broad word 'Director'
+      const offTrackDirectorTerms = [
+        "art director",
+        "creative director",
+        "sales director",
+        "director of sales",
+        "director, sales",
+        "account director",
+        "client director",
+        "hrbp director",
+        "director, partner marketing",
+        "director of marketing",
+        "marketing director",
+        "director, webinars",
+        "tax director",
+        "medical director",
+        "nursing director",
+        "clinical director",
+        "funeral director",
+        "communications director",
+        "public relations director"
+      ];
+      if (offTrackDirectorTerms.some(term => t.includes(term))) return false;
+
+      // If title has 'director', ensure it also has an Operations / Program / Strategy / Process / PMO / Transformation anchor
+      if (t.includes("director")) {
+        const validAnchors = [
+          "program",
+          "project",
+          "operation",
+          "process",
+          "continuous improvement",
+          "strategy",
+          "strategic",
+          "transformation",
+          "pmo",
+          "delivery",
+          "supply chain",
+          "logistics",
+          "business",
+          "chief of staff",
+          "quality",
+          "lean"
+        ];
+        if (!validAnchors.some(a => t.includes(a))) return false;
+      }
+      return true;
+    }
+
+    function render(preserveScrollY) {
+      const targetScrollY = typeof preserveScrollY === "number" ? preserveScrollY : window.scrollY;
+      const prevDocHeight = document.documentElement.scrollHeight;
+      window._suppressScrollSave = true;
+      document.body.style.minHeight = `${prevDocHeight}px`;
+
       const m = state.meta || {};
       document.getElementById("telemetryText").textContent = m.last_run
         ? `Last Snapshot: ${m.last_run} (${m.trigger} in ${m.duration_sec}s • ${m.new_count} new roles • ${m.total_scanned} scanned) | Daily 10:00 AM Cron Active`
-        : "Direct ATS endpoints (Greenhouse, Lever, Ashby, Workday, Amazon) & LinkedIn/Indeed sweeps active.";
+        : "Direct ATS endpoints (Greenhouse, Lever, Ashby, Workday, SmartRecruiters, Amazon) & LinkedIn/Indeed sweeps active.";
 
       const q = document.getElementById("fSearch").value.toLowerCase();
       const sortMode = document.getElementById("fSort").value;
       const postedMode = document.getElementById("fPosted").value;
-      const atsFilter = document.getElementById("fATS").value;
-      const track = document.getElementById("fTrack").value;
-      const city = document.getElementById("fCity").value;
       const tier = document.getElementById("fTier").value;
       const comp = document.getElementById("fCompany").value;
       const statusMode = document.getElementById("fStatus").value;
+      const minSalEl = document.getElementById("fMinSalary");
+      const minSal = minSalEl ? parseInt(minSalEl.value || "0", 10) : 0;
+      const roleFocusEl = document.getElementById("fRoleFocus");
+      const roleFocus = roleFocusEl ? roleFocusEl.value : "CORE_PM_OPS";
 
       let rows = state.jobs.filter(j => {
         if (statusMode === "ACTIVE" && (j.status === "HIDDEN" || j.status === "APPLIED")) return false;
         if (statusMode === "SAVED" && j.status !== "SAVED") return false;
         if (statusMode === "APPLIED" && j.status !== "APPLIED") return false;
-        if (track !== "ALL" && j.role_track !== track) return false;
-        if (city !== "ALL" && j.profile_id !== city) return false;
+        if (filterAutoEligibleOnly && !isLowFrictionJob(j)) return false;
+        if (!isTruePmOpsRole(j, roleFocus)) return false;
+
+        if (minSal > 0) {
+          const jSal = j.salary_max || j.salary_min || 0;
+          if (jSal < minSal) return false;
+        }
+
+        // Multi-select track filter
+        if (multiFilters.track.size === 0 || !multiFilters.track.has(j.role_track)) return false;
+
+        // Multi-select hub filter
+        if (multiFilters.hub.size === 0 || !multiFilters.hub.has(j.profile_id)) return false;
+
+        // Multi-select ATS filter
+        if (multiFilters.ats.size === 0) return false;
+        const jATS = getDetectedAtsLabel(j).toLowerCase();
+        const atsMatched = [...multiFilters.ats].some(a => jATS.includes(a.toLowerCase()));
+        if (!atsMatched) return false;
+
         if (tier !== "ALL" && !(j.tier || "").includes(tier)) return false;
         if (comp !== "ALL" && j.company !== comp) return false;
-
-        if (atsFilter !== "ALL") {
-          if (!j.ats || !j.ats.toLowerCase().includes(atsFilter.toLowerCase())) return false;
-        }
 
         const nowMs = Date.now();
         const postMs = j.posted_at ? new Date(j.posted_at).getTime() : 0;
@@ -628,7 +1694,29 @@
 
       // Sorting
       rows.sort((a, b) => {
-        if (sortMode === "posted_recent") {
+        if (sortMode === "auto_apply_fit") {
+          const aAuto = getAutoApplyTier(a);
+          const bAuto = getAutoApplyTier(b);
+          if (bAuto !== aAuto) return bAuto - aAuto;
+          const fitDiff = (b.fit_score || 0) - (a.fit_score || 0);
+          if (fitDiff !== 0) return fitDiff;
+          return (b.posted_at || b.first_seen || "").localeCompare(a.posted_at || a.first_seen || "");
+        } else if (sortMode === "auto_apply_recent") {
+          const aAuto = getAutoApplyTier(a);
+          const bAuto = getAutoApplyTier(b);
+          if (bAuto !== aAuto) return bAuto - aAuto;
+          return (b.posted_at || b.first_seen || "").localeCompare(a.posted_at || a.first_seen || "");
+        } else if (sortMode === "vault_workday_recent") {
+          const aV = (isWorkdayJob(a) && hasVaultLogin(a)) ? 3 : (hasVaultLogin(a) ? 2 : (isLowFrictionJob(a) ? 1 : 0));
+          const bV = (isWorkdayJob(b) && hasVaultLogin(b)) ? 3 : (hasVaultLogin(b) ? 2 : (isLowFrictionJob(b) ? 1 : 0));
+          if (bV !== aV) return bV - aV;
+          return (b.posted_at || b.first_seen || "").localeCompare(a.posted_at || a.first_seen || "");
+        } else if (sortMode === "workday_recent") {
+          const aWd = isWorkdayJob(a) ? 2 : (isLowFrictionJob(a) ? 1 : 0);
+          const bWd = isWorkdayJob(b) ? 2 : (isLowFrictionJob(b) ? 1 : 0);
+          if (bWd !== aWd) return bWd - aWd;
+          return (b.posted_at || b.first_seen || "").localeCompare(a.posted_at || a.first_seen || "");
+        } else if (sortMode === "posted_recent") {
           const aTime = a.posted_at || a.first_seen || "";
           const bTime = b.posted_at || b.first_seen || "";
           return bTime.localeCompare(aTime);
@@ -642,6 +1730,8 @@
           return (b.salary_max || b.salary_min || 0) - (a.salary_max || a.salary_min || 0);
         } else if (sortMode === "company_az") {
           return (a.company || "").localeCompare(b.company || "");
+        } else if (sortMode === "location_az") {
+          return (a.location || "").localeCompare(b.location || "");
         }
         return 0;
       });
@@ -670,8 +1760,9 @@
           </div>
         `;
 
+        const isAct = j.dedup_key === activeJobKey;
         return `
-          <tr>
+          <tr id="jobRow_${j.dedup_key}" class="${isAct ? 'active-job-row' : ''}" onclick="if(!event.target.closest('button,a'))setActiveJob('${j.dedup_key}')">
             <td>${postedHtml}</td>
             <td><span class="badge track-nontech">${j.fit_score}%</span></td>
             <td><span class="badge">${(j.profile_name || "").split(",")[0].split("/")[0].trim()}</span></td>
@@ -682,26 +1773,43 @@
             <td><span class="badge ${tierClass}">${j.tier}</span></td>
             <td><span class="badge ${tClass}">${j.role_track}</span></td>
             <td>
-              <a class="job-link" href="${j.url}" target="_blank" rel="noopener noreferrer">${j.title} ↗</a>
+              <a class="job-link" href="${j.url}" target="_blank" rel="noopener noreferrer" onclick="setActiveJob('${j.dedup_key}')">${j.title} ↗</a>${isAct ? `<span class="active-row-pin">📍 Active</span>` : ""}
               <div class="subtext">Matched: ${j.matched_skills || "Core Profile"} • ${j.seniority}</div>
             </td>
             <td style="font-weight: 600; color: var(--comp-color);">${j.salary_display}</td>
             <td>${j.location}</td>
-            <td><span class="badge">${j.ats}</span></td>
             <td>
-              <div class="btn-row">
-                <button id="caterBtn_${j.dedup_key}" class="city-btn" style="padding: 4px 8px; font-size: 11px; ${j.resume_catered ? 'border-color: var(--emerald); color: var(--emerald);' : 'border-color: #a855f7; color: #a855f7;'}" onclick="triggerCaterResume('${j.dedup_key}')" title="Automate Gemini Resume and Google Docs PDF compilation">
-                  ${j.resume_catered ? '✅ Catered (Re-run)' : '✨ Cater Resume'}
+              <span class="badge">${getDetectedAtsLabel(j)}</span>
+              ${hasVaultLogin(j) ? `<div style="margin-top:4px;"><span class="badge" style="border-color: var(--amber); color: var(--amber); font-size: 10px;">🔑 Vault Login</span></div>` : ""}
+            </td>
+            <td>
+              <div class="action-cluster">
+                ${isLowFrictionJob(j) ? `
+                  <button id="autoApplyBtn_${j.dedup_key}" class="btn-auto-apply" onclick="setActiveJob('${j.dedup_key}'); triggerAutoApply('${j.dedup_key}')" title="End-to-End Auto-Apply: Generates Resume in Gemini Gem (if needed) -> Compiles PDF -> Fills & Submits ATS Form">
+                    ${j.status === "APPLIED" ? "✓ Applied" : "⚡ Auto-Apply"}
+                  </button>
+                ` : ""}
+                <button id="caterBtn_${j.dedup_key}" class="btn-cater ${j.resume_catered ? 'catered' : ''}" onclick="setActiveJob('${j.dedup_key}'); triggerCaterResume('${j.dedup_key}', false)" title="Generate & Download Tailored Resume PDF via Gemini Gem + Google Docs Webhook">
+                  ${j.resume_catered ? "✅ PDF" : "✨ Cater"}
                 </button>
-                <button class="city-btn" style="padding: 4px 8px; font-size: 11px;" onclick="openTailorModal('${j.dedup_key}')" title="Tailor Resume & STAR Bullets for Gemini">Prompt</button>
-                <button onclick="setJobStatus('${j.dedup_key}', 'SAVED')" title="Save Job">${j.status === "SAVED" ? "★" : "☆"}</button>
-                <button onclick="setJobStatus('${j.dedup_key}', 'APPLIED')" title="Mark Applied">${j.status === "APPLIED" ? "✓" : "Apply"}</button>
-                <button onclick="setJobStatus('${j.dedup_key}', 'HIDDEN')" title="Hide Job">✕</button>
+                <div class="icon-pill-group">
+                  <button class="icon-pill-btn ${j.status === 'SAVED' ? 'active-star' : ''}" onclick="setJobStatus('${j.dedup_key}', 'SAVED')" title="Favorite / Save for Auto-Apply Queue">${j.status === "SAVED" ? "★" : "☆"}</button>
+                  <button class="icon-pill-btn" onclick="setActiveJob('${j.dedup_key}'); openTailorModal('${j.dedup_key}')" title="Inspect Prompt">📋</button>
+                  <button class="icon-pill-btn ${j.status === 'APPLIED' ? 'active-applied' : ''}" onclick="setJobStatus('${j.dedup_key}', 'APPLIED')" title="Toggle Applied Status">✓</button>
+                  <button class="icon-pill-btn danger" onclick="setJobStatus('${j.dedup_key}', 'HIDDEN')" title="Hide Job">✕</button>
+                </div>
               </div>
             </td>
           </tr>
         `;
       }).join("");
+      updateBatchQueueCounter();
+      updateJumpToActivePill();
+      window.scrollTo(0, targetScrollY);
+      requestAnimationFrame(() => {
+        document.body.style.minHeight = "";
+        window._suppressScrollSave = false;
+      });
     }
 
     function exportCSV() {
@@ -710,7 +1818,7 @@
       const csv = "data:text/csv;charset=utf-8," + [headers, ...rows].map(r => r.map(c => `"${String(c || "").replace(/"/g, '""')}"`).join(",")).join("\n");
       const a = document.createElement("a");
       a.href = encodeURI(csv);
-      a.download = `career_radar_v4_${new Date().toISOString().slice(0, 10)}.csv`;
+      a.download = `career_scanner_${new Date().toISOString().slice(0, 10)}.csv`;
       a.click();
     }
 
@@ -770,7 +1878,13 @@
       statusEl.textContent = "⏳ Clearing jobs...";
       try {
         const res = await fetch(`/api/jobs/clear?keep_saved=${keepSaved}`, { method: "POST" });
-        const data = await res.json();
+        const rawText = await res.text();
+        let data;
+        try {
+          data = JSON.parse(rawText);
+        } catch (_e) {
+          throw new Error(`Server returned HTTP ${res.status}: ${rawText.slice(0, 120)}`);
+        }
         closeClearModal();
         await loadState();
         alert(`✅ Cleared ${data.deleted} jobs. (${data.remaining} remaining in database)`);
@@ -791,7 +1905,7 @@
     function shortenJobTitle(company, title) {
       if (!title) return "Program Manager";
       let clean = title.replace(/\s*[\(\[].*?[\)\]]/g, ""); // strip parentheses like (L6), (Remote)
-      clean = clean.split(/[,|/\-–—]/)[0].trim(); // take primary title before commas, pipes, slashes, or dashes
+      clean = clean.split(/[,|/]|\s+[\-–—]\s+/)[0].trim(); // take primary title before commas, pipes, slashes, or spaced dashes
       clean = clean.replace(/\s+(III|II|IV|I)\b/gi, "");
       clean = clean.replace(/\s+/g, " ").trim();
       let compClean = (company || "").replace(/\s+(Industries|LLC|Inc\.?|Corp\.?|Corporation)/gi, "").trim();
@@ -884,36 +1998,258 @@
       return text;
     }
 
-    async function triggerCaterResume(dedupKey) {
+    async function sendSecurityCode() {
+      const inp = document.getElementById("secCodeInput");
+      if (!inp || !inp.value.trim()) return;
+      const code = inp.value.trim();
+      await fetch("/api/security-code", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code })
+      });
+      inp.value = "";
+      inp.placeholder = "✓ Code Sent!";
+      setTimeout(() => { inp.placeholder = "🔑 8-char Email Code"; }, 3000);
+    }
+
+    async function setPortalEmailMode(mode) {
+      const useJunk = mode === "junk";
+      await fetch("/api/portal-email-mode", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode, use_junk_for_portals: useJunk })
+      });
+    }
+
+    async function organizeAtsInbox() {
+      const btn = document.getElementById("sortInboxBtn");
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = "⏳ Sorting Inbox...";
+      }
+      try {
+        const res = await fetch("/api/organize-ats-inbox", { method: "POST" });
+        const d = await res.json();
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = d.ok ? `📁 Sorted (${d.moved} moved)` : "⚠️ Sort Error";
+          setTimeout(() => { btn.textContent = "📁 Sort ATS Inbox"; }, 4000);
+        }
+      } catch (e) {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = "📁 Sort ATS Inbox";
+        }
+      }
+    }
+
+    async function executePlaywrightAutoApply(dedupKey, overrideMode) {
+      const job = state.jobs.find(j => j.dedup_key === dedupKey);
+      if (!job) return null;
+
+      const modeSelect = document.getElementById("autoApplySubmitMode");
+      const submitMode = overrideMode || (modeSelect ? modeSelect.value : "submit");
+      const engineSelect = document.getElementById("autoApplyEngineSelect");
+      const engineMode = engineSelect ? engineSelect.value : "patchright";
+      const limitSelect = document.getElementById("companyLimitModeSelect");
+      const companyLimitMode = limitSelect ? limitSelect.value : "balanced_4";
+      const autoBtn = document.getElementById(`autoApplyBtn_${dedupKey}`);
+
+      // Pure Chrome Extension Mode (Zero-Playwright: opens job URL in real Chrome tab with #cr_auto=submit)
+      if (engineMode === "extension") {
+        const targetUrl = job.url + (job.url.includes("#") ? "&" : "#") + `cr_auto=${submitMode}`;
+        window.open(targetUrl, "_blank");
+        if (autoBtn) {
+          autoBtn.disabled = false;
+          autoBtn.style.borderColor = "var(--emerald)";
+          autoBtn.style.color = "var(--emerald)";
+          autoBtn.textContent = "🛡️ Opened in Extension Tab ↗";
+        }
+        return { status: "ok", mode: "extension" };
+      }
+
+      if (autoBtn) {
+        autoBtn.disabled = true;
+        autoBtn.style.borderColor = "#f59e0b";
+        autoBtn.style.color = "#f59e0b";
+        autoBtn.textContent = submitMode === "submit" ? "🤖 Auto-Submitting..." : "🤖 Dry-Run Filling...";
+      }
+
+      try {
+        const res = await fetch("/api/auto-apply", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            dedup_key: dedupKey,
+            submit_mode: submitMode,
+            company_limit_mode: companyLimitMode,
+            headless: false
+          })
+        });
+        const data = await res.json();
+        const rep = data.report || {};
+        const filledCount = (rep.fields_filled || []).length;
+
+        if (rep.status === "submitted") {
+          job.status = "APPLIED";
+          if (autoBtn) {
+            autoBtn.disabled = false;
+            autoBtn.style.borderColor = "var(--emerald)";
+            autoBtn.style.color = "var(--emerald)";
+            autoBtn.textContent = `🚀 Applied! (${filledCount}f)`;
+          }
+        } else if (rep.status === "needs_email_code") {
+          if (autoBtn) {
+            autoBtn.disabled = false;
+            autoBtn.style.borderColor = "#f59e0b";
+            autoBtn.style.color = "#f59e0b";
+            autoBtn.textContent = `📧 Needs Email Code (${filledCount}f)`;
+          }
+        } else if (rep.status === "skipped_cover_letter_required") {
+          if (autoBtn) {
+            autoBtn.disabled = false;
+            autoBtn.style.borderColor = "#a855f7";
+            autoBtn.style.color = "#c084fc";
+            autoBtn.textContent = `⏭️ Skipped: Cover Letter Req`;
+          }
+        } else if (rep.status === "staged_ready" || rep.status === "staged_captcha_gate") {
+          if (autoBtn) {
+            autoBtn.disabled = false;
+            autoBtn.style.borderColor = "#60a5fa";
+            autoBtn.style.color = "#60a5fa";
+            autoBtn.textContent = `🛡️ Staged Only (${filledCount}f)`;
+          }
+        } else {
+          if (autoBtn) {
+            autoBtn.disabled = false;
+            autoBtn.style.borderColor = "#ef4444";
+            autoBtn.style.color = "#ef4444";
+            autoBtn.textContent = `⚠️ ${rep.status || "Check Log"} (${filledCount}f)`;
+          }
+        }
+        updateBatchQueueCounter();
+        return data;
+      } catch (err) {
+        if (autoBtn) {
+          autoBtn.disabled = false;
+          autoBtn.style.borderColor = "#ef4444";
+          autoBtn.style.color = "#ef4444";
+          autoBtn.textContent = "❌ Apply Err";
+        }
+        return null;
+      }
+    }
+
+    async function triggerAutoApply(dedupKey) {
+      const job = state.jobs.find(j => j.dedup_key === dedupKey);
+      if (!job) return;
+
+      const modeSelect = document.getElementById("autoApplySubmitMode");
+      const submitMode = modeSelect ? modeSelect.value : "submit";
+
+      // If resume has already been catered for this job, immediately launch the Playwright form filler!
+      if (job.resume_catered) {
+        await executePlaywrightAutoApply(dedupKey, submitMode);
+        return;
+      }
+
+      // Otherwise, launch the full chain: Gemini Gem (2m 30s) -> Apps Script PDF -> Playwright Auto-Applier!
+      await triggerCaterResume(dedupKey, true, submitMode);
+    }
+
+    async function runBatchAutoApplyQueue() {
+      if (window._batchQueueRunning) return;
+      const candidates = getBatchQueueCandidateJobs();
+      if (candidates.length === 0) {
+        alert("No matching Low-Friction ATS jobs in the selected queue.\n\nTip: Click ★ on any Greenhouse, Lever, Ashby, or SmartRecruiters roles to favorite them, or switch the Queue dropdown to 'High-Fit & $150k+ Window'.");
+        return;
+      }
+
+      const modeSelect = document.getElementById("autoApplySubmitMode");
+      const submitMode = modeSelect ? modeSelect.value : "submit";
+      const btn = document.getElementById("runBatchQueueBtn");
+      window._batchQueueRunning = true;
+
+      for (let i = 0; i < candidates.length; i++) {
+        const j = candidates[i];
+        if (btn) {
+          btn.disabled = true;
+          btn.textContent = `⏳ Queue [${i + 1}/${candidates.length}]: ${j.company.slice(0, 14)}...`;
+        }
+
+        if (j.resume_catered) {
+          await executePlaywrightAutoApply(j.dedup_key, submitMode);
+        } else {
+          // Wait for Gemini Gem -> PDF -> Playwright Auto-Apply chain to complete for this job
+          await new Promise((resolve) => {
+            window._batchQueueResolvers = window._batchQueueResolvers || {};
+            window._batchQueueResolvers[j.dedup_key] = resolve;
+            triggerCaterResume(j.dedup_key, true, submitMode);
+          });
+        }
+
+        // Apply inter-application pacing jitter before next item in queue
+        if (i < candidates.length - 1) {
+          const spEl = document.getElementById("queueSpacingModeSelect");
+          const spMode = spEl ? spEl.value : "fast";
+          const waitSec = spMode === "natural"
+            ? Math.floor(180 + Math.random() * 300) // 3 to 8 minutes randomized jitter
+            : Math.floor(4 + Math.random() * 3);    // 4 to 7 seconds interactive spacing
+          for (let rem = waitSec; rem > 0; rem--) {
+            if (btn) btn.textContent = `⏱️ PacingCooldown (${rem}s) -> Next [${i + 2}/${candidates.length}]`;
+            await new Promise(r => setTimeout(r, 1000));
+          }
+        }
+      }
+
+      window._batchQueueRunning = false;
+      if (btn) {
+        btn.disabled = false;
+      }
+      updateBatchQueueCounter();
+    }
+
+    function advanceCaterFifoQueue() {
+      // Used only by the Favorites Batch Queue
+    }
+
+    async function triggerCaterResume(dedupKey, autoApplyAfter = false, submitMode = "submit") {
       const job = state.jobs.find(j => j.dedup_key === dedupKey);
       if (!job) return;
 
       const isExtensionActive = window.document.documentElement.getAttribute("data-career-radar-extension") === "active";
       if (!isExtensionActive) {
         alert("⚠️ 'Job Copilot for Gemini' Extension is not active on this page.\n\n1. Open chrome://extensions\n2. Click the 'Reload' (🔄) button on 'Job Copilot for Gemini'\n3. Refresh this dashboard page and try again!");
+        if (window._batchQueueResolvers && window._batchQueueResolvers[dedupKey]) {
+          window._batchQueueResolvers[dedupKey]();
+          delete window._batchQueueResolvers[dedupKey];
+        }
         return;
       }
 
-      let desc = job.description || "";
-      if (desc.length < 150) {
-        alert(`Note: Database description is only ${desc.length} chars. The extension will use this text or you can open the job link to grab full details.`);
-      }
+      const targetBtn = autoApplyAfter
+        ? (document.getElementById(`autoApplyBtn_${dedupKey}`) || document.getElementById(`caterBtn_${dedupKey}`))
+        : document.getElementById(`caterBtn_${dedupKey}`);
 
+      let desc = job.description || "";
       const prunedDesc = pruneJobDescription(desc);
 
-      const btn = document.getElementById(`caterBtn_${dedupKey}`);
-      if (btn) {
-        btn.disabled = true;
-        btn.style.borderColor = "#f59e0b";
-        btn.style.color = "#f59e0b";
+      if (targetBtn) {
+        targetBtn.disabled = true;
+        targetBtn.style.borderColor = "#f59e0b";
+        targetBtn.style.color = "#f59e0b";
       }
 
       if (caterTimers[dedupKey]) clearInterval(caterTimers[dedupKey].interval);
       caterTimers[dedupKey] = {
         seconds: 0,
+        autoApplyAfter: Boolean(autoApplyAfter),
+        submitMode: submitMode || "submit",
         interval: setInterval(() => {
           caterTimers[dedupKey].seconds++;
-          const curBtn = document.getElementById(`caterBtn_${dedupKey}`);
+          const curBtn = caterTimers[dedupKey].autoApplyAfter
+            ? (document.getElementById(`autoApplyBtn_${dedupKey}`) || document.getElementById(`caterBtn_${dedupKey}`))
+            : document.getElementById(`caterBtn_${dedupKey}`);
           if (curBtn && caterTimers[dedupKey].label) {
             curBtn.textContent = `⏳ ${formatElapsed(caterTimers[dedupKey].seconds)} | ${caterTimers[dedupKey].label}`;
           }
@@ -921,13 +2257,11 @@
         label: "Opening Gem..."
       };
 
-      const curBtn = document.getElementById(`caterBtn_${dedupKey}`);
-      if (curBtn) {
-        curBtn.textContent = `⏳ 00:00s | Opening Gem...`;
+      if (targetBtn) {
+        targetBtn.textContent = `⏳ 00:00s | Opening Gem...`;
       }
 
       const conciseTitle = shortenJobTitle(job.company, job.title);
-
       const geminiUrl = (state.config && state.config.gemini_gem_url) || "";
 
       window.postMessage({
@@ -939,7 +2273,9 @@
           company: job.company,
           jobUrl: job.url,
           geminiUrl: geminiUrl,
-          description: prunedDesc
+          description: prunedDesc,
+          autoApply: Boolean(autoApplyAfter),
+          submitMode: submitMode || "submit"
         }
       }, "*");
     }
@@ -954,7 +2290,9 @@
         const { jobId, status, label } = payload || {};
         if (jobId && caterTimers[jobId]) {
           caterTimers[jobId].label = label || "Processing...";
-          const btn = document.getElementById(`caterBtn_${jobId}`);
+          const btn = caterTimers[jobId].autoApplyAfter
+            ? (document.getElementById(`autoApplyBtn_${jobId}`) || document.getElementById(`caterBtn_${jobId}`))
+            : document.getElementById(`caterBtn_${jobId}`);
           if (btn) {
             btn.textContent = `⏳ ${formatElapsed(caterTimers[jobId].seconds)} | ${caterTimers[jobId].label}`;
           }
@@ -963,28 +2301,40 @@
 
       if (type === "CAREER_RADAR_ERROR") {
         const { jobId, error } = payload || {};
+        const wasAutoApply = caterTimers[jobId] && caterTimers[jobId].autoApplyAfter;
         if (jobId && caterTimers[jobId]) {
           clearInterval(caterTimers[jobId].interval);
           delete caterTimers[jobId];
         }
-        const btn = document.getElementById(`caterBtn_${jobId}`);
+        const btn = wasAutoApply
+          ? (document.getElementById(`autoApplyBtn_${jobId}`) || document.getElementById(`caterBtn_${jobId}`))
+          : document.getElementById(`caterBtn_${jobId}`);
         if (btn) {
           btn.disabled = false;
           btn.style.borderColor = "#ef4444";
           btn.style.color = "#ef4444";
           btn.textContent = "❌ Error (Retry)";
         }
-        alert(`Gemini Automation Error:\n${error}`);
+        if (window._batchQueueResolvers && window._batchQueueResolvers[jobId]) {
+          window._batchQueueResolvers[jobId]();
+          delete window._batchQueueResolvers[jobId];
+        }
+        advanceCaterFifoQueue();
+        console.error(`Gemini Automation Error (${jobId}):`, error);
       }
 
       if (type === "CAREER_RADAR_MARKDOWN_READY") {
-        const { jobId, jobTitle, markdown } = payload || {};
+        const { jobId, jobTitle, markdown, workdayPayload, autoApply, submitMode } = payload || {};
         const job = state.jobs.find(j => j.dedup_key === jobId);
         const resolvedTitle = jobTitle || (job ? job.title : "Role");
+        const shouldAutoApply = Boolean(autoApply || (caterTimers[jobId] && caterTimers[jobId].autoApplyAfter));
+        const resolvedSubmitMode = submitMode || (caterTimers[jobId] && caterTimers[jobId].submitMode) || "submit";
 
         if (caterTimers[jobId]) {
-          caterTimers[jobId].label = "Compiling PDF via Google Doc...";
-          const btn = document.getElementById(`caterBtn_${jobId}`);
+          caterTimers[jobId].label = "Compiling PDF...";
+          const btn = shouldAutoApply
+            ? (document.getElementById(`autoApplyBtn_${jobId}`) || document.getElementById(`caterBtn_${jobId}`))
+            : document.getElementById(`caterBtn_${jobId}`);
           if (btn) {
             btn.textContent = `📄 ${formatElapsed(caterTimers[jobId].seconds)} | Building PDF...`;
           }
@@ -998,7 +2348,8 @@
               job_id: jobId,
               job_title: resolvedTitle,
               company: job ? job.company : "",
-              markdown: markdown
+              markdown: markdown,
+              workday_payload: workdayPayload || ""
             })
           });
 
@@ -1033,12 +2384,16 @@
           }
 
           if (job) job.resume_catered = 1;
-          const btn = document.getElementById(`caterBtn_${jobId}`);
-          if (btn) {
-            btn.disabled = false;
-            btn.style.borderColor = "var(--emerald)";
-            btn.style.color = "var(--emerald)";
-            btn.textContent = `✅ PDF Downloaded (${formatElapsed(finalSec)})`;
+          const caterBtn = document.getElementById(`caterBtn_${jobId}`);
+          if (caterBtn) {
+            caterBtn.disabled = false;
+            caterBtn.classList.add("catered");
+            caterBtn.textContent = `✅ PDF (${formatElapsed(finalSec)})`;
+          }
+
+          // If triggered via ⚡ Auto-Apply or Batch Queue, immediately launch Playwright form filler!
+          if (shouldAutoApply) {
+            await executePlaywrightAutoApply(jobId, resolvedSubmitMode);
           }
 
         } catch (compileErr) {
@@ -1046,14 +2401,22 @@
             clearInterval(caterTimers[jobId].interval);
             delete caterTimers[jobId];
           }
-          const btn = document.getElementById(`caterBtn_${jobId}`);
+          const btn = shouldAutoApply
+            ? (document.getElementById(`autoApplyBtn_${jobId}`) || document.getElementById(`caterBtn_${jobId}`))
+            : document.getElementById(`caterBtn_${jobId}`);
           if (btn) {
             btn.disabled = false;
             btn.style.borderColor = "#ef4444";
             btn.style.color = "#ef4444";
             btn.textContent = "❌ PDF Error";
           }
-          alert(`PDF Compilation Failed:\n${compileErr.message}`);
+          console.error(`PDF Compilation Failed (${jobId}):`, compileErr);
+        } finally {
+          if (window._batchQueueResolvers && window._batchQueueResolvers[jobId]) {
+            window._batchQueueResolvers[jobId]();
+            delete window._batchQueueResolvers[jobId];
+          }
+          advanceCaterFifoQueue();
         }
       }
     });
@@ -1117,6 +2480,11 @@
         <button onclick="closeClearModal()">Cancel</button>
       </div>
     </div>
+  </div>
+
+  <!-- Floating Jump-Back Pill for Last Active Job -->
+  <div id="jumpToActiveJobPill" class="jump-active-pill hidden" onclick="scrollToActiveJob()" title="Click to scroll right back to the exact job row you were just working on">
+    <span id="jumpToActiveJobLabel">📍 Jump to Active Job</span>
   </div>
 </body>
 </html>

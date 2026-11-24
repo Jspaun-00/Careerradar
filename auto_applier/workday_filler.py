@@ -1,0 +1,2029 @@
+import json
+import os
+import random
+import re
+import urllib.parse
+from datetime import datetime, timedelta
+from typing import Any, Dict, List, Optional, Tuple
+try:
+    from patchright.sync_api import Page
+except ImportError:
+    from playwright.sync_api import Page
+
+from email_code_fetcher import _load_env_vars
+from question_engine import QuestionEngine
+from self_healer import SelfHealer
+
+WORKDAY_VAULT_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "workday_accounts.json")
+
+
+class WorkdayFiller:
+    """
+    Standardized Multi-Step Workday (myworkdayjobs.com / myworkdaysite.com) Autofill Engine.
+    - Never touches Workday's `data-automation-id="beecatcher"` honeypot input.
+    - Uses `div[data-automation-id="click_filter"]` overlays on Sign-In / Create Account.
+    - Automatically signs in with WORKDAY_PASSWORD (or creates an account on that company's
+      Workday tenant if the email does not exist yet).
+    - Walks all 6 standardized Workday wizard steps:
+        1. My Information
+        2. My Experience (4 canonical roles + tailored Phase 7 bullets + Education + Resume PDF)
+        3. Application Questions
+        4. Voluntary Disclosures
+        5. Self Identify (Disability signature + Today's Date)
+        6. Review & Submit (`button[data-automation-id="pageFooterNextButton"]` / Submit)
+    """
+
+    def __init__(self, qe: QuestionEngine, healer: SelfHealer):
+        self.qe = qe
+        self.healer = healer
+        env = _load_env_vars()
+        self.workday_password = env.get("WORKDAY_PASSWORD", "***REMOVED_WORKDAY_PASSWORD***").strip()
+        self.workday_fallback_password = env.get("WORKDAY_FALLBACK_PASSWORD", "***REMOVED_WORKDAY_FALLBACK_PASSWORD***").strip()
+
+    @staticmethod
+    def _simulate_human_reading(page: Page) -> None:
+        """Curved multi-step mouse trajectories and natural scroll cadence for anti-detection."""
+        try:
+            for _ in range(2):
+                tx = random.randint(240, 860)
+                ty = random.randint(180, 640)
+                page.mouse.move(tx, ty, steps=random.randint(14, 24))
+                page.wait_for_timeout(random.randint(140, 280))
+            page.mouse.wheel(0, random.randint(180, 320))
+            page.wait_for_timeout(random.randint(280, 480))
+            page.mouse.wheel(0, -random.randint(140, 240))
+            page.wait_for_timeout(random.randint(180, 320))
+        except Exception:
+            pass
+
+    @staticmethod
+    def _human_click(page: Page, loc: Any, force: bool = False) -> None:
+        """Moves the mouse along a smooth curve to the element bounding box before clicking."""
+        try:
+            loc.scroll_into_view_if_needed(timeout=2000)
+            box = loc.bounding_box(timeout=1200)
+            if box:
+                mx = box["x"] + box["width"] * random.uniform(0.3, 0.7)
+                my = box["y"] + box["height"] * random.uniform(0.3, 0.7)
+                page.mouse.move(mx, my, steps=random.randint(10, 18))
+                page.wait_for_timeout(random.randint(60, 130))
+        except Exception:
+            pass
+        try:
+            loc.click(force=force, timeout=3000)
+        except Exception:
+            loc.click(force=True, timeout=3000)
+
+    @staticmethod
+    def _human_type(page: Page, loc: Any, text: str) -> None:
+        """
+        Moves the mouse along a smooth curve (12-20 steps) to the target input, clicks, clears,
+        and types at ~90 WPM human cadence (45-95ms per keystroke) for normal inputs.
+        For multi-bullet role descriptions (>120 chars), simulates a human copy-pasting from their
+        resume (click -> 450-850ms Cmd+V pause -> paste -> 500-900ms reading review pause).
+        """
+        val = str(text or "")
+        try:
+            loc.scroll_into_view_if_needed(timeout=2000)
+            box = loc.bounding_box(timeout=1200)
+            if box:
+                mx = box["x"] + box["width"] * random.uniform(0.25, 0.65)
+                my = box["y"] + box["height"] * random.uniform(0.3, 0.7)
+                page.mouse.move(mx, my, steps=random.randint(12, 20))
+                page.wait_for_timeout(random.randint(70, 150))
+        except Exception:
+            pass
+        try:
+            loc.click(timeout=3000)
+        except Exception:
+            loc.click(force=True, timeout=3000)
+        page.wait_for_timeout(random.randint(90, 180))
+        try:
+            loc.fill("", timeout=2000)
+        except Exception:
+            pass
+        if not val:
+            return
+        if len(val) <= 120 and "\n" not in val:
+            try:
+                loc.press_sequentially(val, delay=random.randint(45, 95))
+            except Exception:
+                loc.fill(val, timeout=3000)
+            try:
+                loc.dispatch_event("input")
+                loc.dispatch_event("change")
+            except Exception:
+                pass
+            page.wait_for_timeout(random.randint(260, 520))
+        else:
+            # Synthetic DOM text insertion after human pause — never touches macOS system clipboard!
+            page.wait_for_timeout(random.randint(450, 850))
+            try:
+                page.keyboard.insert_text(val)
+            except Exception:
+                loc.fill(val, timeout=3000)
+            try:
+                loc.dispatch_event("input")
+                loc.dispatch_event("change")
+            except Exception:
+                pass
+            page.wait_for_timeout(random.randint(500, 900))
+
+    @staticmethod
+    def _human_upload_file(page: Page, file_input_loc: Any, file_path: str) -> None:
+        """
+        Simulates a natural macOS Finder file-picker interaction before attaching a file:
+        1. Moves mouse along a curve to the Workday dropzone / Select Files button.
+        2. Dispatches window blur + visibilitychange (simulating native OS file dialog opening).
+        3. Pauses 850-1450ms (human selecting file in Finder).
+        4. Attaches file via set_input_files and restores window focus.
+        """
+        try:
+            upload_zone = page.locator(
+                "button[data-automation-id='select-files'], "
+                "[data-automation-id='file-upload-drop-zone'], "
+                "input[data-automation-id='file-upload-input-ref'], "
+                "input[type='file']"
+            ).first
+            if upload_zone.count() > 0:
+                upload_zone.scroll_into_view_if_needed(timeout=2000)
+                box = upload_zone.bounding_box(timeout=1000)
+                if box:
+                    page.mouse.move(
+                        box["x"] + box["width"] * random.uniform(0.3, 0.7),
+                        box["y"] + box["height"] * random.uniform(0.3, 0.7),
+                        steps=random.randint(12, 20)
+                    )
+                    page.wait_for_timeout(random.randint(140, 260))
+            page.evaluate("() => { window.dispatchEvent(new Event('blur')); document.dispatchEvent(new Event('visibilitychange')); }")
+            page.wait_for_timeout(random.randint(850, 1450))
+        except Exception:
+            pass
+        file_input_loc.set_input_files(file_path)
+        try:
+            page.evaluate("() => { window.dispatchEvent(new Event('focus')); }")
+        except Exception:
+            pass
+        page.wait_for_timeout(random.randint(750, 1250))
+
+    def fill_workday(
+        self,
+        page: Page,
+        url: str,
+        company: str,
+        job_title: str,
+        resume_path: str,
+        report: Dict[str, Any],
+        dry_run: bool = False
+    ) -> None:
+        page.set_default_timeout(6000)
+        page.goto(url, wait_until="domcontentloaded", timeout=25000)
+        page.wait_for_timeout(3500)
+        self._simulate_human_reading(page)
+
+        # Check if job posting is closed/expired
+        if page.locator("[data-automation-id='errorContainer'], [data-automation-id='errorMessage']").count() > 0:
+            err_txt = (page.locator("[data-automation-id='errorMessage']").first.inner_text() or "").strip()
+            if "doesn't exist" in err_txt.lower() or "no longer available" in err_txt.lower():
+                report["status"] = "closed_or_expired"
+                report["errors"].append(f"Workday job closed: {err_txt}")
+                return
+
+        # 1. Click "Apply" / "Continue" -> "Apply Manually" (if not already inside the apply wizard)
+        if page.locator("[data-automation-id='progressBarActiveStep']").count() == 0:
+            adv_btn = page.locator(
+                "a[data-automation-id='continueButton'], button[data-automation-id='continueButton'], "
+                "a[data-automation-id='adventureButton'], button[data-automation-id='adventureButton'], "
+                "a[data-automation-id='applyButton'], button[data-automation-id='applyButton']"
+            ).first
+            if adv_btn.count() > 0 and adv_btn.is_visible():
+                self._human_click(page, adv_btn)
+                page.wait_for_timeout(2000)
+                # Wait explicitly for application method modal and click "Apply Manually"
+                for _ in range(6):
+                    man_btn = page.locator(
+                        "a[data-automation-id='applyManually'], "
+                        "button[data-automation-id='applyManually'], "
+                        "[data-automation-id='applyManually'], "
+                        "a:has-text('Apply Manually'), "
+                        "button:has-text('Apply Manually')"
+                    ).first
+                    if man_btn.count() > 0 and man_btn.is_visible():
+                        self._human_click(page, man_btn)
+                        page.wait_for_timeout(4500)
+                        break
+                    page.wait_for_timeout(800)
+
+        # 2. Authenticate (Sign In first; if account doesn't exist yet on this tenant, Create Account!)
+        for _ in range(12):
+            if self._is_authenticated(page):
+                break
+            scope = self._get_active_auth_scope(page)
+            auth_fields = scope.locator(
+                "input[data-automation-id='password'], input[type='password'], "
+                "button[data-automation-id='signInSubmitButton'], button[data-automation-id='createAccountSubmitButton'], "
+                "input[data-automation-id='email'], input[type='email']"
+            )
+            if auth_fields.count() > 0 and any(auth_fields.nth(i).is_visible() for i in range(min(auth_fields.count(), 4))):
+                self._authenticate_workday(page, report)
+                break
+            page.wait_for_timeout(1000)
+
+        report["final_url"] = page.url
+
+        # Load optional Phase 7 Workday tailored role descriptions matching this resume
+        phase7_roles = self._load_phase7_roles(resume_path)
+
+        # 3. Walk through Workday's multi-step wizard (up to 12 steps)
+        last_step_text = ""
+        same_step_repetition = 0
+
+        for step_iter in range(12):
+            page.wait_for_timeout(1500)
+            if self._is_workday_submitted(page):
+                report["status"] = "submitted"
+                return
+
+            if not self._is_authenticated(page):
+                self._authenticate_workday(page, report)
+                page.wait_for_timeout(1500)
+                if not self._is_authenticated(page):
+                    report["errors"].append("Authentication not completed on Workday tenant")
+                    report["status"] = "auth_failed"
+                    return
+
+            active_step_loc = page.locator("[data-automation-id='progressBarActiveStep']").first
+            step_text = (active_step_loc.inner_text() if active_step_loc.count() > 0 else "").strip()
+            step_low = step_text.lower()
+
+            if "create account" in step_low or "sign in" in step_low or "login" in step_low:
+                self._authenticate_workday(page, report)
+                page.wait_for_timeout(1500)
+                if not self._is_authenticated(page):
+                    report["errors"].append(f"Workday authentication stuck on step: {step_text}")
+                    report["status"] = "auth_failed"
+                    return
+                continue
+
+            # If a previously saved draft opens directly on Review on iteration 0 and is missing our 4 roles, 00000 ZIP, correct Resume PDF, or tailored PDF role bullets,
+            # step back to Step 1 (My Information) so the draft gets updated completely!
+            if step_iter == 0 and "review" in step_low:
+                body_review = (page.locator("body").inner_text() or "")
+                expected_res_name = os.path.basename(resume_path) if resume_path else ""
+                amz_pdf_snippet = ""
+                if phase7_roles.get("Amazon"):
+                    amz_pdf_snippet = re.sub(r"^[•\-\*\s]+", "", phase7_roles["Amazon"].splitlines()[0]).strip()[:40]
+                if (
+                    "Employer B" not in body_review
+                    or "00000" not in body_review
+                    or "11900 Example" not in body_review
+                    or (expected_res_name and expected_res_name not in body_review)
+                    or (amz_pdf_snippet and amz_pdf_snippet not in body_review)
+                ):
+                    for _ in range(5):
+                        back_btn = page.locator("button[data-automation-id='pageFooterBackButton'], button[data-automation-id='bottom-navigation-back-button'], button:has-text('Back')").first
+                        if back_btn.count() > 0 and back_btn.is_visible():
+                            self._human_click(page, back_btn)
+                            page.wait_for_timeout(2800)
+                            cur_st = (page.locator("[data-automation-id='progressBarActiveStep']").first.inner_text() if page.locator("[data-automation-id='progressBarActiveStep']").count() > 0 else "").strip().lower()
+                            if "my information" in cur_st:
+                                break
+                        else:
+                            break
+                    active_step_loc = page.locator("[data-automation-id='progressBarActiveStep']").first
+                    step_text = (active_step_loc.inner_text() if active_step_loc.count() > 0 else "").strip()
+                    step_low = step_text.lower()
+
+            if step_text and step_text == last_step_text:
+                same_step_repetition += 1
+            else:
+                same_step_repetition = 0
+                last_step_text = step_text
+
+            # If we clicked Save & Continue and remained on the same step, inspect the errors immediately!
+            # Never mindlessly click Save & Continue in a loop if no field was healed.
+            if same_step_repetition >= 2:
+                err_locs = page.locator("[data-automation-id='errorMessage'], [data-automation-id='errorHeading']")
+                for i in range(min(err_locs.count(), 8)):
+                    txt = (err_locs.nth(i).inner_text() or "").strip()
+                    if txt and "successfully uploaded" not in txt.lower() and f"Step validation blocked: {txt}" not in report["errors"]:
+                        report["errors"].append(f"Step validation blocked: {txt}")
+                try:
+                    from ollama_helper import diagnose_blocking_error_with_vision
+                    diagnose_blocking_error_with_vision(page, company, job_title, "workday", report)
+                except Exception:
+                    pass
+                report["status"] = "validation_blocked"
+                return
+
+            before_fill_cnt = len(report["fields_filled"])
+
+            if "my information" in step_low:
+                self._fill_step_my_info(page, company, job_title, report)
+            elif "my experience" in step_low:
+                self._fill_step_my_experience(page, company, job_title, resume_path, phase7_roles, report)
+            elif "review" in step_low:
+                # Final Review Step!
+                if dry_run:
+                    report["status"] = "staged_ready"
+                    return
+                next_btn = page.locator("button[data-automation-id='pageFooterNextButton'], button[data-automation-id='bottom-navigation-next-button']").first
+                if next_btn.count() > 0 and next_btn.is_visible():
+                    next_btn.scroll_into_view_if_needed()
+                    next_btn.click()
+                    page.wait_for_timeout(5000)
+                    if self._is_workday_submitted(page):
+                        report["status"] = "submitted"
+                        return
+                break
+            else:
+                # Generic step handler for Application Questions, Voluntary Disclosures, Self Identify
+                self._fill_generic_questionnaire_step(page, company, job_title, report)
+
+            # If this is a retry on the same step (same_step_repetition == 1) and deterministic selectors changed nothing,
+            # invoke Layer 3 Vision Self-Healer ONCE on the errored/unfilled fields before halting.
+            if same_step_repetition >= 1 and len(report["fields_filled"]) == before_fill_cnt:
+                healed_by_vision = 0
+                if same_step_repetition == 1:
+                    try:
+                        from ollama_helper import heal_unfilled_or_error_fields_with_vision
+                        healed_by_vision = heal_unfilled_or_error_fields_with_vision(
+                            page, company, job_title, "workday", self.qe, self.healer, report
+                        )
+                    except Exception:
+                        healed_by_vision = 0
+
+                if healed_by_vision == 0:
+                    err_locs = page.locator("[data-automation-id='errorMessage'], [data-automation-id='errorHeading']")
+                    for i in range(min(err_locs.count(), 8)):
+                        txt = (err_locs.nth(i).inner_text() or "").strip()
+                        if txt and "successfully uploaded" not in txt.lower() and f"Step validation blocked: {txt}" not in report["errors"]:
+                            report["errors"].append(f"Step validation blocked: {txt}")
+                    try:
+                        from ollama_helper import diagnose_blocking_error_with_vision
+                        diagnose_blocking_error_with_vision(page, company, job_title, "workday", report)
+                    except Exception:
+                        pass
+                    report["status"] = "validation_blocked"
+                    return
+
+            # Click "Save and Continue" to advance to the next wizard step
+            next_btn = page.locator("button[data-automation-id='pageFooterNextButton'], button[data-automation-id='bottom-navigation-next-button']").first
+            if next_btn.count() > 0 and next_btn.is_visible():
+                btn_txt = (next_btn.inner_text() or "").strip().lower()
+                if btn_txt == "submit" and dry_run:
+                    report["status"] = "staged_ready"
+                    return
+                try:
+                    page.keyboard.press("Escape")
+                    page.evaluate("() => { if (document.activeElement && typeof document.activeElement.blur === 'function') document.activeElement.blur(); }")
+                    page.wait_for_timeout(250)
+                except Exception:
+                    pass
+                self._human_click(page, next_btn)
+                page.wait_for_timeout(4500)
+                # If an open multiselect popover swallowed the first click (same step & zero errorMessage elements), click once more
+                cur_step_after = (page.locator("[data-automation-id='progressBarActiveStep']").first.inner_text() if page.locator("[data-automation-id='progressBarActiveStep']").count() > 0 else "").strip()
+                if cur_step_after == step_text and page.locator("[data-automation-id='errorMessage']").count() == 0 and next_btn.count() > 0 and next_btn.is_visible():
+                    self._human_click(page, next_btn)
+                    page.wait_for_timeout(4500)
+                if self._is_workday_submitted(page):
+                    report["status"] = "submitted"
+                    return
+            else:
+                break
+
+        if report["status"] == "pending":
+            if self._is_authenticated(page):
+                report["status"] = "staged_ready"
+            else:
+                report["status"] = "auth_failed"
+                report["errors"].append("Failed to authenticate on Workday tenant")
+
+    def _get_vault_credentials_for_url(self, url: str) -> List[Tuple[str, str]]:
+        """Looks up tenant-specific saved Workday logins in workday_accounts.json."""
+        results: List[Tuple[str, str]] = []
+        if not os.path.exists(WORKDAY_VAULT_PATH):
+            return results
+        try:
+            with open(WORKDAY_VAULT_PATH, "r", encoding="utf-8") as f:
+                vault = json.load(f)
+            parsed = urllib.parse.urlsplit(url)
+            host = parsed.netloc.lower()
+            tenant = host.split(".")[0] if host else ""
+            entry = vault.get("tenants_by_host", {}).get(host) or vault.get("tenants_by_slug", {}).get(tenant)
+            if entry:
+                for cred in entry.get("credentials", []):
+                    u = (cred.get("username") or "").strip()
+                    p = (cred.get("password") or "").strip()
+                    if u and p and (u, p) not in results:
+                        results.append((u, p))
+            for cred in vault.get("default_workday_credentials", []):
+                u = (cred.get("username") or "").strip()
+                p = (cred.get("password") or "").strip()
+                if u and p and (u, p) not in results:
+                    results.append((u, p))
+        except Exception:
+            pass
+        return results
+
+    def _save_working_credential_to_vault(self, url: str, username: str, password: str) -> None:
+        """Persists newly verified or created Workday tenant credentials back to workday_accounts.json."""
+        try:
+            vault: Dict[str, Any] = {"default_workday_credentials": [], "tenants_by_host": {}, "tenants_by_slug": {}, "historical_applications": []}
+            if os.path.exists(WORKDAY_VAULT_PATH):
+                with open(WORKDAY_VAULT_PATH, "r", encoding="utf-8") as f:
+                    vault = json.load(f)
+            parsed = urllib.parse.urlsplit(url)
+            host = parsed.netloc.lower()
+            if not host:
+                return
+            tenant = host.split(".")[0]
+            parts = [p for p in parsed.path.split("/") if p]
+            if parts and re.match(r"^[a-z]{2}(-[A-Z]{2})?$", parts[0]):
+                parts = parts[1:]
+            site = parts[0] if parts else ""
+            entry = vault.setdefault("tenants_by_host", {}).setdefault(host, {
+                "company": tenant.capitalize(),
+                "host": host,
+                "tenant": tenant,
+                "site": site,
+                "credentials": [],
+                "login_urls": [],
+                "applied_job_urls": []
+            })
+            cred = {"username": username, "password": password}
+            existing_creds = entry.setdefault("credentials", [])
+            if cred in existing_creds:
+                existing_creds.remove(cred)
+            existing_creds.insert(0, cred)
+            vault.setdefault("tenants_by_slug", {})[tenant] = entry
+            with open(WORKDAY_VAULT_PATH, "w", encoding="utf-8") as f:
+                json.dump(vault, f, indent=2)
+        except Exception:
+            pass
+
+    def _get_active_auth_scope(self, page: Page):
+        """
+        Returns the active modal/dialog element if an auth popup is open,
+        otherwise returns the page object itself.
+        This guarantees that input fills and button clicks target the visible dialog
+        rather than obscured background elements.
+        """
+        modal_selectors = [
+            "[role='dialog']:visible",
+            "[aria-modal='true']:visible",
+            "[data-automation-id='wd-popup-content']:visible",
+            "[data-automation-id*='popup']:visible",
+            "div.wd-popup:visible",
+            "div[class*='Modal']:visible",
+            "div[class*='Popup']:visible",
+        ]
+        for sel in modal_selectors:
+            try:
+                modals = page.locator(sel)
+                cnt = modals.count()
+                for i in range(cnt):
+                    m = modals.nth(i)
+                    if m.is_visible() and m.locator(
+                        "input[type='password'], input[data-automation-id='password'], input[data-automation-id='email'], button[data-automation-id='signInSubmitButton'], button[data-automation-id='createAccountSubmitButton']"
+                    ).count() > 0:
+                        return m
+            except Exception:
+                continue
+        return page
+
+    def _click_auth_submit_button(self, scope, page: Page, is_sign_in: bool = True) -> bool:
+        """
+        Clicks the Workday Sign In or Create Account submit button,
+        specifically targeting div[data-automation-id='click_filter'] or the button itself.
+        """
+        auto_id = "signInSubmitButton" if is_sign_in else "createAccountSubmitButton"
+        btn_text = "Sign In" if is_sign_in else "Create Account"
+        selectors = [
+            f"[data-automation-id='{auto_id}'] div[data-automation-id='click_filter']",
+            "div[data-automation-id='click_filter']",
+            f"button[data-automation-id='{auto_id}']",
+            f"[data-automation-id='{auto_id}']",
+            f"button:has-text('{btn_text}')",
+        ]
+        for sel in selectors:
+            try:
+                loc = scope.locator(sel).first
+                if loc.count() > 0 and loc.is_visible():
+                    loc.scroll_into_view_if_needed()
+                    loc.click(force=True)
+                    return True
+            except Exception:
+                pass
+        # Fallback to page level
+        try:
+            loc = page.locator(f"[data-automation-id='{auto_id}']").first
+            if loc.count() > 0 and loc.is_visible():
+                loc.click(force=True)
+                return True
+        except Exception:
+            pass
+        return False
+
+    def _check_and_handle_email_verification(self, page: Page, report: Dict[str, Any]) -> bool:
+        """
+        Detects if Workday is presenting an email verification or OTP gate,
+        and polls Gmail IMAP to complete verification.
+        """
+        try:
+            body_txt = (page.locator("body").inner_text() or "").lower()
+            needs_verify = any(phrase in body_txt for phrase in [
+                "check your email",
+                "verify your email",
+                "verification email sent",
+                "sent a verification link",
+                "enter the code",
+                "security code",
+            ])
+            if not needs_verify:
+                return False
+
+            report["fields_filled"].append({
+                "field": "workday_verification_gate",
+                "label": "Workday Email Verification Gate Encountered",
+                "value": "Polling Gmail IMAP",
+                "type": "auth"
+            })
+
+            try:
+                from email_code_fetcher import fetch_workday_verification_link_or_code
+                res = fetch_workday_verification_link_or_code(max_wait_seconds=45)
+                if res:
+                    if res.get("type") == "url":
+                        vurl = res["value"]
+                        report["fields_filled"].append({
+                            "field": "workday_activation_url",
+                            "label": "Workday Verification Link Activated",
+                            "value": vurl,
+                            "type": "auth"
+                        })
+                        v_page = page.context.new_page()
+                        v_page.goto(vurl, wait_until="domcontentloaded", timeout=25000)
+                        v_page.wait_for_timeout(3000)
+                        v_page.close()
+                        page.reload(wait_until="domcontentloaded")
+                        page.wait_for_timeout(3000)
+                        return True
+                    elif res.get("type") == "code":
+                        code = res["value"]
+                        code_inp = page.locator("input[data-automation-id='verificationCode'], input[name*='code' i], input[id*='code' i]").first
+                        if code_inp.count() > 0 and code_inp.is_visible():
+                            code_inp.fill(code)
+                            page.wait_for_timeout(300)
+                            page.locator("button[data-automation-id='submitButton'], button:has-text('Submit'), button:has-text('Verify')").first.click(force=True)
+                            page.wait_for_timeout(4000)
+                            return True
+            except Exception as e:
+                report["errors"].append(f"Workday verification email fetch error: {e}")
+        except Exception:
+            pass
+        return False
+
+    def _is_authenticated(self, page: Page) -> bool:
+        """Determines if the session has passed authentication into the Workday application wizard."""
+        try:
+            scope = self._get_active_auth_scope(page)
+
+            # 1. If any password inputs are present and visible in the active scope or page, NOT authenticated
+            pw_loc = scope.locator("input[data-automation-id='password'], input[type='password'], input[data-automation-id='verifyPassword']")
+            for i in range(min(pw_loc.count(), 3)):
+                if pw_loc.nth(i).is_visible():
+                    return False
+
+            # 2. If Sign In or Create Account submit buttons are visible, NOT authenticated
+            auth_btns = scope.locator("button[data-automation-id='signInSubmitButton'], button[data-automation-id='createAccountSubmitButton'], [data-automation-id='signInSubmitButton'], [data-automation-id='createAccountSubmitButton']")
+            for i in range(min(auth_btns.count(), 2)):
+                if auth_btns.nth(i).is_visible():
+                    return False
+
+            # 3. Check active wizard step
+            active_step = page.locator("[data-automation-id='progressBarActiveStep'], [data-automation-id='wizardStep']").first
+            if active_step.count() > 0:
+                st = (active_step.inner_text() or "").strip().lower()
+                if "create account" in st or "sign in" in st or "login" in st:
+                    return False
+                if any(step in st for step in ["information", "experience", "question", "voluntary", "disclosure", "identify", "review"]):
+                    return True
+
+            # 4. If wizard navigation button exists (Save and Continue / Next), authenticated
+            if page.locator("button[data-automation-id='pageFooterNextButton'], button[data-automation-id='bottom-navigation-next-button']").count() > 0:
+                return True
+        except Exception:
+            pass
+        return False
+
+    def _authenticate_workday(self, page: Page, report: Dict[str, Any]) -> None:
+        if self._is_authenticated(page):
+            return
+
+        contact = self.qe.profile["contact"]
+        pmode = (contact.get("portal_email_mode") or "").lower()
+        use_junk = bool(contact.get("use_junk_for_portals", False)) or (pmode == "junk")
+        careers_email = contact.get("careers_email", "user@example.com")
+        junk_email = contact.get("portal_email", "junk@example.com")
+        main_email = contact.get("resume_email") or contact.get("email", "user@example.com")
+        if pmode == "careers":
+            preferred_email = careers_email
+        elif use_junk:
+            preferred_email = junk_email
+        else:
+            preferred_email = main_email
+
+        def safe_fill_input(loc, value: str) -> bool:
+            try:
+                if loc.count() > 0:
+                    el = loc.first
+                    self._human_type(page, el, value)
+                    curr = (el.input_value() or "").strip()
+                    if curr != value:
+                        el.click(force=True)
+                        el.press("Meta+A")
+                        el.press("Backspace")
+                        el.press_sequentially(value, delay=random.randint(45, 85))
+                        el.dispatch_event("input")
+                        el.dispatch_event("change")
+                    return True
+            except Exception:
+                try:
+                    if loc.count() > 0:
+                        loc.first.click(force=True)
+                        page.keyboard.press("Meta+A")
+                        page.keyboard.press("Backspace")
+                        page.keyboard.type(value, delay=random.randint(45, 85))
+                        return True
+                except Exception:
+                    pass
+            return False
+
+        def is_create_account_active(curr_scope) -> bool:
+            try:
+                vpw = curr_scope.locator("input[data-automation-id='verifyPassword'], input[id*='verify' i], input[name*='verify' i], input[id*='confirm' i], input[name*='confirm' i]")
+                for i in range(vpw.count()):
+                    if vpw.nth(i).is_visible():
+                        return True
+                ca_submit = curr_scope.locator("button[data-automation-id='createAccountSubmitButton'], [data-automation-id='createAccountSubmitButton']")
+                for i in range(ca_submit.count()):
+                    if ca_submit.nth(i).is_visible():
+                        return True
+                pw_inputs = curr_scope.locator("input[type='password'], input[data-automation-id='password']")
+                vis_pw = sum(1 for i in range(pw_inputs.count()) if pw_inputs.nth(i).is_visible())
+                if vis_pw >= 2:
+                    return True
+            except Exception:
+                pass
+            return False
+
+        def is_sign_in_active(curr_scope) -> bool:
+            try:
+                si_submit = curr_scope.locator("button[data-automation-id='signInSubmitButton'], [data-automation-id='signInSubmitButton']")
+                for i in range(si_submit.count()):
+                    if si_submit.nth(i).is_visible():
+                        return True
+            except Exception:
+                pass
+            return False
+
+        def switch_to_sign_in() -> bool:
+            try:
+                si_link = page.locator(
+                    "button[data-automation-id='auth_signin_link'], "
+                    "button[data-automation-id='signInLink'], "
+                    "a[data-automation-id='auth_signin_link'], "
+                    "a[data-automation-id='signInLink'], "
+                    "[data-automation-id='auth_signin_link'], "
+                    "[data-automation-id='signInLink'], "
+                    "[data-automation-id='createAccount_signInLink'], "
+                    "a:has-text('Sign In'), "
+                    "button:has-text('Sign In'):not([data-automation-id='signInSubmitButton']), "
+                    "a[href*='login']"
+                ).first
+                if si_link.count() > 0:
+                    si_link.scroll_into_view_if_needed()
+                    si_link.click(force=True)
+                    page.wait_for_timeout(2000)
+                    return True
+            except Exception:
+                pass
+            return False
+
+        def switch_to_create_account() -> bool:
+            try:
+                ca_link = page.locator(
+                    "button[data-automation-id='createAccountLink'], "
+                    "a[data-automation-id='createAccountLink'], "
+                    "[data-automation-id='createAccountLink'], "
+                    "[data-automation-id='signIn_createAccountLink'], "
+                    "button:has-text('Create Account'):not([data-automation-id='createAccountSubmitButton']), "
+                    "a:has-text('Create Account')"
+                ).first
+                if ca_link.count() > 0:
+                    ca_link.scroll_into_view_if_needed()
+                    ca_link.click(force=True)
+                    page.wait_for_timeout(2000)
+                    return True
+            except Exception:
+                pass
+            return False
+
+        auth_email_sel = "input[data-automation-id='email'], input#email, input[type='email'], input[name*='email' i]:not([data-automation-id='beecatcher'])"
+        pw_first_sel = "input[data-automation-id='password'], input[type='password'], input[id*='password' i], input[name*='password' i]"
+        pw_verify_sel = "input[data-automation-id='verifyPassword'], input[id*='verify' i], input[name*='verify' i], input[id*='confirm' i], input[name*='confirm' i]"
+        ca_cb_sel = "input[data-automation-id='createAccountCheckbox'], input[type='checkbox']"
+
+        candidate_logins: List[Tuple[str, str]] = self._get_vault_credentials_for_url(page.url)
+
+        fallback_cascade = [
+            ("main.candidate@gmail.com", self.workday_password),
+            (preferred_email, self.workday_password),
+            (junk_email, self.workday_password),
+            (main_email, self.workday_password),
+            (main_email, self.workday_fallback_password),
+            ("main.candidate@gmail.com", self.workday_fallback_password),
+        ]
+        for pair in fallback_cascade:
+            if pair not in candidate_logins:
+                candidate_logins.append(pair)
+
+        # 1. Scope active authentication UI (dialog modal if present, else page)
+        scope = self._get_active_auth_scope(page)
+
+        # 2. If on Create Account view and candidate logins exist in vault, switch to Sign In first
+        if is_create_account_active(scope):
+            switch_to_sign_in()
+            page.wait_for_timeout(1500)
+            scope = self._get_active_auth_scope(page)
+
+        # 3. Attempt Sign In
+        if is_sign_in_active(scope) or not is_create_account_active(scope):
+            for try_email, try_pw in candidate_logins:
+                if self._is_authenticated(page):
+                    break
+                scope = self._get_active_auth_scope(page)
+                if is_create_account_active(scope):
+                    break
+
+                em_loc = scope.locator(auth_email_sel)
+                pw_loc = scope.locator(pw_first_sel)
+                if em_loc.count() == 0 or pw_loc.count() == 0:
+                    break
+
+                safe_fill_input(em_loc, try_email)
+                safe_fill_input(pw_loc, try_pw)
+                page.wait_for_timeout(350)
+
+                self._click_auth_submit_button(scope, page, is_sign_in=True)
+                page.wait_for_timeout(4000)
+
+                if self._is_authenticated(page):
+                    self._save_working_credential_to_vault(page.url, try_email, try_pw)
+                    report["fields_filled"].append({
+                        "field": "workday_auth",
+                        "label": "Workday Portal Authentication (Sign In)",
+                        "value": f"{try_email} ({try_pw})",
+                        "type": "auth"
+                    })
+                    return
+
+                # Check if email verification gate was presented
+                if self._check_and_handle_email_verification(page, report):
+                    if self._is_authenticated(page):
+                        self._save_working_credential_to_vault(page.url, try_email, try_pw)
+                        return
+
+        # 4. Create Account flow (if Sign In didn't succeed or account doesn't exist)
+        if not self._is_authenticated(page):
+            scope = self._get_active_auth_scope(page)
+            if not is_create_account_active(scope):
+                switch_to_create_account()
+                page.wait_for_timeout(1500)
+                scope = self._get_active_auth_scope(page)
+
+            create_emails = [preferred_email]
+            if "main.candidate@gmail.com" not in create_emails:
+                create_emails.append("main.candidate@gmail.com")
+            if main_email not in create_emails:
+                create_emails.append(main_email)
+
+            for try_create_email in create_emails:
+                if self._is_authenticated(page):
+                    break
+
+                for try_create_pw in [self.workday_password, self.workday_fallback_password]:
+                    if self._is_authenticated(page):
+                        break
+
+                    scope = self._get_active_auth_scope(page)
+
+                    # 4a. Email
+                    em_loc = scope.locator(auth_email_sel)
+                    safe_fill_input(em_loc, try_create_email)
+
+                    # 4b. Password (first password input)
+                    all_pws = scope.locator("input[data-automation-id='password'], input[type='password'], input[id*='password' i]")
+                    pw_loc = scope.locator("input[data-automation-id='password']").first
+                    if pw_loc.count() == 0 or not pw_loc.is_visible():
+                        pw_loc = all_pws.first if all_pws.count() > 0 else pw_loc
+                    safe_fill_input(pw_loc, try_create_pw)
+
+                    # 4c. Verify Password (second password input)
+                    vpw_loc = scope.locator(pw_verify_sel).first
+                    if vpw_loc.count() == 0 or not vpw_loc.is_visible():
+                        vpw_loc = all_pws.nth(1) if all_pws.count() >= 2 else vpw_loc
+                    safe_fill_input(vpw_loc, try_create_pw)
+
+                    # 4d. Checkbox
+                    cb = scope.locator(ca_cb_sel).first
+                    if cb.count() > 0:
+                        try:
+                            if not cb.is_checked():
+                                cb.check(force=True)
+                        except Exception:
+                            pass
+                        try:
+                            if not cb.is_checked():
+                                scope.locator("[data-automation-id='createAccountCheckbox'] ~ label, label:has(input[data-automation-id='createAccountCheckbox']), [data-automation-id='createAccountCheckbox']").first.click(force=True)
+                        except Exception:
+                            pass
+
+                    page.wait_for_timeout(400)
+
+                    # 4e. Submit Create Account
+                    self._click_auth_submit_button(scope, page, is_sign_in=False)
+                    page.wait_for_timeout(5000)
+
+                    if self._is_authenticated(page):
+                        self._save_working_credential_to_vault(page.url, try_create_email, try_create_pw)
+                        report["fields_filled"].append({
+                            "field": "workday_auth",
+                            "label": "Workday Portal Authentication (Account Created)",
+                            "value": f"{try_create_email} ({try_create_pw})",
+                            "type": "auth"
+                        })
+                        return
+
+                    # Check for email verification gate on create account
+                    if self._check_and_handle_email_verification(page, report):
+                        if self._is_authenticated(page):
+                            self._save_working_credential_to_vault(page.url, try_create_email, try_create_pw)
+                            return
+
+                    # 4f. Check if account already exists error appeared
+                    err_txt = ""
+                    err_loc = page.locator("[data-automation-id='errorMessage'], [id*='error'], [role='alert'], .css-error")
+                    if err_loc.count() > 0:
+                        for i in range(min(err_loc.count(), 3)):
+                            err_txt += " " + (err_loc.nth(i).inner_text() or "").strip().lower()
+
+                    if "already exists" in err_txt or "sign in" in err_txt or "log in" in err_txt:
+                        if switch_to_sign_in():
+                            page.wait_for_timeout(1500)
+                            scope = self._get_active_auth_scope(page)
+                            for pw_try in [self.workday_password, self.workday_fallback_password]:
+                                if self._is_authenticated(page):
+                                    break
+                                safe_fill_input(scope.locator(auth_email_sel), try_create_email)
+                                safe_fill_input(scope.locator(pw_first_sel), pw_try)
+                                page.wait_for_timeout(350)
+                                self._click_auth_submit_button(scope, page, is_sign_in=True)
+                                page.wait_for_timeout(4000)
+                                if self._is_authenticated(page):
+                                    self._save_working_credential_to_vault(page.url, try_create_email, pw_try)
+                                    report["fields_filled"].append({
+                                        "field": "workday_auth",
+                                        "label": "Workday Portal Authentication (Signed In after Account Exists)",
+                                        "value": f"{try_create_email} ({pw_try})",
+                                        "type": "auth"
+                                    })
+                                    return
+
+        if not self._is_authenticated(page):
+            try:
+                from ollama_helper import diagnose_blocking_error_with_vision
+                diagnose_blocking_error_with_vision(page, "Workday", "Workday Auth", "workday", report)
+            except Exception:
+                pass
+            report["errors"].append("Workday authentication could not be completed.")
+            report["status"] = "auth_failed"
+        else:
+            report["fields_filled"].append({
+                "field": "workday_auth",
+                "label": "Workday Portal Authentication",
+                "value": f"{preferred_email} ({self.workday_password})",
+                "type": "auth"
+            })
+
+    def _fill_step_my_info(self, page: Page, company: str, job_title: str, report: Dict[str, Any]) -> None:
+        ident = self.qe.profile["identity"]
+        contact = self.qe.profile["contact"]
+        self._simulate_human_reading(page)
+
+        # 0. Candidate Contact Email (fill if empty or invalid; if already populated with a signed-in account email, keep it valid)
+        email_val = contact.get("resume_email") or contact.get("email", "user@example.com")
+        for esel in [
+            "input#email--email",
+            "input#contactInformation--email",
+            "input[data-automation-id='email']",
+            "input#email",
+            "[data-automation-id='formField-email'] input",
+            "input[type='email']",
+            "input[name*='email' i]",
+            "input[id*='email' i]",
+        ]:
+            try:
+                eloc = page.locator(esel).first
+                if eloc.count() > 0 and eloc.is_visible():
+                    curr_em = (eloc.input_value() or "").strip()
+                    if not curr_em or "@" not in curr_em:
+                        self._human_type(page, eloc, email_val)
+                        report["fields_filled"].append({
+                            "field": "email",
+                            "label": "Email Address",
+                            "value": email_val,
+                            "type": "input"
+                        })
+                    break
+            except Exception:
+                pass
+
+        # 1. Source multiselect prompt / dropdown ("How Did You Hear About Us?*")
+        try:
+            selected_source = page.locator("[data-automation-id='formField-source'] [data-automation-id='selectedItem'], [data-automation-id='source'] [data-automation-id='selectedItem']")
+            if selected_source.count() == 0:
+                # 1a. Input-based prompt
+                src_inp = page.locator("input#source--source, [data-automation-id='formField-source'] input").first
+                if src_inp.count() > 0 and src_inp.is_visible():
+                    self._human_type(page, src_inp, "LinkedIn")
+                    src_inp.press("Enter")
+                    # Poll up to 2000ms for activeListContainer options to render
+                    for _ in range(8):
+                        page.wait_for_timeout(250)
+                        if page.locator("[data-automation-id='activeListContainer'] [data-automation-id='promptOption'], [data-automation-id='promptLeafNode'], li[role='option']").count() > 0:
+                            break
+                    active_opt = page.locator(
+                        "[data-automation-id='activeListContainer'] [data-automation-id='promptOption']:has-text('LinkedIn'), "
+                        "[data-automation-id='activeListContainer'] [data-automation-id='promptOption'], "
+                        "[data-automation-id='promptLeafNode'], li[role='option']"
+                    ).first
+                    if active_opt.count() > 0 and active_opt.is_visible():
+                        active_opt.click()
+                        page.wait_for_timeout(450)
+                    # Fallback if 'LinkedIn' is nested inside a category (e.g. 'Job Board') or didn't match
+                    if selected_source.count() == 0:
+                        src_inp.fill("")
+                        src_inp.click()
+                        page.wait_for_timeout(500)
+                        cat_opt = page.locator(
+                            "[data-automation-id='activeListContainer'] [data-automation-id='promptOption']:has-text('LinkedIn'), "
+                            "[data-automation-id='activeListContainer'] [data-automation-id='promptOption']:has-text('Job Board'), "
+                            "[data-automation-id='activeListContainer'] [data-automation-id='promptOption']"
+                        ).first
+                        if cat_opt.count() > 0 and cat_opt.is_visible():
+                            cat_opt.click()
+                            page.wait_for_timeout(500)
+                            if selected_source.count() == 0:
+                                sub_opt = page.locator(
+                                    "[data-automation-id='activeListContainer'] [data-automation-id='promptOption']:has-text('LinkedIn'), "
+                                    "[data-automation-id='activeListContainer'] [data-automation-id='promptOption'], "
+                                    "[data-automation-id='promptLeafNode']"
+                                ).first
+                                if sub_opt.count() > 0 and sub_opt.is_visible():
+                                    sub_opt.click()
+                                    page.wait_for_timeout(400)
+                    page.keyboard.press("Escape")
+                    report["fields_filled"].append({"field": "source", "label": "How Did You Hear About Us?", "value": "LinkedIn", "type": "prompt"})
+                else:
+                    # 1b. Button dropdown
+                    src_btn = page.locator("button#source--source, button[data-automation-id='source'], [data-automation-id='formField-source'] button, button[id*='source']").first
+                    if src_btn.count() > 0 and src_btn.is_visible():
+                        txt = (src_btn.inner_text() or "").strip()
+                        if "select" in txt.lower() or not txt:
+                            self._human_click(page, src_btn)
+                            page.wait_for_timeout(500)
+                            opt = page.locator("li[role='option']:has-text('LinkedIn'), [data-automation-id='promptOption']:has-text('LinkedIn')").first
+                            if opt.count() == 0:
+                                opt = page.locator("li[role='option']:has-text('Job Board'), [data-automation-id='promptOption']:has-text('Job Board')").first
+                            if opt.count() == 0:
+                                opt = page.locator("li[role='option']:not([aria-disabled='true']), [data-automation-id='promptOption'], [data-automation-id='promptLeafNode']").first
+                            if opt.count() > 0:
+                                opt.click()
+                                page.wait_for_timeout(400)
+                                report["fields_filled"].append({"field": "source", "label": "How Did You Hear About Us?", "value": "LinkedIn/Job Board", "type": "select"})
+                            else:
+                                page.keyboard.press("ArrowDown")
+                                page.keyboard.press("Enter")
+                            page.wait_for_timeout(400)
+        except Exception:
+            pass
+
+        # 2. Previous worker = Yes ONLY for Amazon/Boeing/employer-b/Employer C; No for all other companies
+        try:
+            comp_low = (company or "").strip().lower()
+            is_prior = any(emp in comp_low for emp in ("amazon", "aws", "boeing", "employer-b", "Employer C"))
+            target_idx = 0 if is_prior else 1
+            r_btn = page.locator("input[name='candidateIsPreviousWorker']").nth(target_idx)
+            if r_btn.count() > 0:
+                if not r_btn.is_checked():
+                    r_btn.click(force=True)
+                    report["fields_filled"].append({
+                        "field": "candidateIsPreviousWorker",
+                        "label": "Previous Worker",
+                        "value": "Yes" if is_prior else "No",
+                        "type": "radio"
+                    })
+        except Exception:
+            pass
+
+        # 3. Country dropdown (fill BEFORE Address/State so changing Country never resets Address!)
+        try:
+            cntry_btn = page.locator("button#address--country, button[data-automation-id='country'], button[data-automation-id='addressSection_country']").first
+            if cntry_btn.count() > 0 and "select" in (cntry_btn.inner_text() or "").lower():
+                self._human_click(page, cntry_btn)
+                page.wait_for_timeout(400)
+                us_opt = page.locator("li[role='option']:has-text('United States')").first
+                if us_opt.count() > 0 and us_opt.is_visible():
+                    us_opt.click()
+                else:
+                    page.keyboard.type("United States")
+                    page.keyboard.press("Enter")
+                page.wait_for_timeout(400)
+        except Exception:
+            pass
+
+        # 4. Name & Address
+        addr_line = (contact.get("address_line") or "123 Example St").strip()
+        fields_to_fill = [
+            ("input#name--legalName--firstName, input[data-automation-id='legalNameSection_firstName'], input[id*='firstName']", "First Name", ident["first_name"]),
+            ("input#name--legalName--lastName, input[data-automation-id='legalNameSection_lastName'], input[id*='lastName']", "Last Name", ident["last_name"]),
+            ("input#address--addressLine1, input[data-automation-id='addressSection_addressLine1'], [data-automation-id='formField-addressLine1'] input, input[id*='addressLine1'], input[name='addressLine1']", "Address Line 1", addr_line),
+            ("input#address--city, input[data-automation-id='addressSection_city'], [data-automation-id='formField-city'] input, input[id*='--city']", "City", contact["city"]),
+            ("input#address--postalCode, input[data-automation-id='addressSection_postalCode'], [data-automation-id='formField-postalCode'] input, input[id*='postalCode']", "Postal Code", contact["postal_code"]),
+        ]
+
+        for sel, lbl, val in fields_to_fill:
+            try:
+                loc = page.locator(sel).first
+                if loc.count() > 0 and loc.is_visible():
+                    curr = (loc.input_value() or "").strip()
+                    if curr != val:
+                        self._human_type(page, loc, val)
+                        report["fields_filled"].append({"field": sel.split(",")[0], "label": lbl, "value": val, "type": "input"})
+            except Exception:
+                pass
+
+        # 5. State dropdown
+        try:
+            st_btn = page.locator("button#address--countryRegion, button[data-automation-id='countryRegion'], button[data-automation-id='addressSection_countryRegion'], [data-automation-id='formField-countryRegion'] button").first
+            if st_btn.count() > 0 and "select" in (st_btn.inner_text() or "").lower():
+                self._human_click(page, st_btn)
+                page.wait_for_timeout(450)
+                tx_opt = page.locator(f"li[role='option']:not([aria-disabled='true']):has-text('{contact['state_full']}')").first
+                if tx_opt.count() > 0 and tx_opt.is_visible():
+                    tx_opt.click()
+                else:
+                    page.keyboard.type(contact["state_full"], delay=random.randint(45, 85))
+                    page.keyboard.press("Enter")
+                page.wait_for_timeout(400)
+                report["fields_filled"].append({"field": "countryRegion", "label": "State", "value": contact["state_full"], "type": "select"})
+        except Exception:
+            pass
+
+        # 6. Phone Device Type dropdown
+        try:
+            pt_btn = page.locator("button#phoneNumber--phoneType, button[data-automation-id='phoneType'], [data-automation-id='formField-phoneType'] button").first
+            if pt_btn.count() > 0 and "select" in (pt_btn.inner_text() or "").lower():
+                self._human_click(page, pt_btn)
+                page.wait_for_timeout(400)
+                mob = page.locator("li[role='option']:not([aria-disabled='true']):has-text('Mobile'), li[role='option']:not([aria-disabled='true'])").first
+                if mob.count() > 0:
+                    mob.click()
+                else:
+                    page.keyboard.press("ArrowDown")
+                    page.keyboard.press("Enter")
+                page.wait_for_timeout(400)
+        except Exception:
+            pass
+
+        # 6b. Country Phone Code (if empty)
+        try:
+            cpc_pills = page.locator("[data-automation-id='formField-countryPhoneCode'] [data-automation-id='selectedItem'], [data-automation-id='countryPhoneCode'] [data-automation-id='selectedItem']")
+            if cpc_pills.count() == 0:
+                cpc_inp = page.locator("input#phoneNumber--countryPhoneCode, [data-automation-id='formField-countryPhoneCode'] input").first
+                if cpc_inp.count() > 0 and cpc_inp.is_visible():
+                    self._human_type(page, cpc_inp, "United States")
+                    cpc_inp.press("Enter")
+                    page.wait_for_timeout(800)
+                    cpc_opt = page.locator("[data-automation-id='activeListContainer'] [data-automation-id='promptOption']:has-text('United States'), [data-automation-id='activeListContainer'] [data-automation-id='promptOption']").first
+                    if cpc_opt.count() > 0 and cpc_opt.is_visible():
+                        cpc_opt.click()
+                        page.wait_for_timeout(350)
+                    page.keyboard.press("Escape")
+        except Exception:
+            pass
+
+        # 7. Phone Number
+        try:
+            ph_loc = page.locator("input#phoneNumber--phoneNumber, input[data-automation-id='phone-number'], [data-automation-id='formField-phoneNumber'] input").first
+            if ph_loc.count() > 0 and ph_loc.is_visible():
+                curr_ph = re.sub(r"\D", "", (ph_loc.input_value() or ""))
+                if curr_ph != contact["phone_digits"]:
+                    self._human_type(page, ph_loc, contact["phone_digits"])
+                    report["fields_filled"].append({"field": "phoneNumber", "label": "Phone Number", "value": contact["phone_digits"], "type": "input"})
+        except Exception:
+            pass
+
+        # 8. Email Verification Pass: ensure any visible email field on Step 1 is filled
+        try:
+            for inp in page.locator("input[type='email'], input[name*='email' i], input[id*='email' i]").all():
+                if inp.is_visible():
+                    c_val = (inp.input_value() or "").strip()
+                    if not c_val or "@" not in c_val:
+                        self._human_type(page, inp, email_val)
+                        report["fields_filled"].append({"field": "email_verification_pass", "label": "Email Address", "value": email_val, "type": "input"})
+        except Exception:
+            pass
+
+        # 9. URL / Website Pass: ensure any visible URL field on Step 1 is filled
+        try:
+            li_url = self.qe.profile.get("links", {}).get("linkedin", "https://www.linkedin.com/in/Candidate Name")
+            for inp in page.locator("input[data-automation-id='url'], input[id*='--url'], input[id*='url'], input[id*='webAddress'], input[name*='url'], input[name*='website'], input[name='linkedInAccount'], input[id*='linkedIn']").all():
+                if inp.is_visible():
+                    c_val = (inp.input_value() or "").strip()
+                    if not c_val:
+                        self._human_type(page, inp, li_url)
+                        report["fields_filled"].append({"field": "step1_url", "label": "LinkedIn / Website URL", "value": li_url, "type": "input"})
+        except Exception:
+            pass
+
+    def _fill_step_my_experience(
+        self,
+        page: Page,
+        company: str,
+        job_title: str,
+        resume_path: str,
+        phase7_roles: Dict[str, str],
+        report: Dict[str, Any]
+    ) -> None:
+        roles = self.qe.profile.get("chronological_history", [])[:4]
+        self._simulate_human_reading(page)
+        jt_selector = "input[name='jobTitle'], input[data-automation-id='jobTitle'], input[id*='workExperience-'][id$='--jobTitle']"
+
+        # 0. On legacy Workday Vault accounts (2022-2024), remove any extra (>4) pre-populated Work Experience blocks
+        try:
+            for _ in range(6):
+                jt_cnt = page.locator(jt_selector).count()
+                if jt_cnt <= len(roles):
+                    break
+                del_btns = page.locator(
+                    "[data-automation-id='workExperienceSection'] button[data-automation-id='panel-set-delete-button'], "
+                    "[aria-labelledby*='Work-Experience' i] button[data-automation-id='panel-set-delete-button']"
+                )
+                if del_btns.count() > len(roles):
+                    del_btns.last.scroll_into_view_if_needed()
+                    del_btns.last.click()
+                    page.wait_for_timeout(600)
+                else:
+                    break
+        except Exception:
+            pass
+
+        for idx, role in enumerate(roles):
+            cur_jt_cnt = page.locator(jt_selector).count()
+            if cur_jt_cnt <= idx:
+                # Locate the exact Add / Add Another button inside the Work Experience section (never Education or Websites!)
+                found_we_add = page.evaluate("""() => {
+                    document.querySelectorAll('[data-agy-we-add]').forEach(el => el.removeAttribute('data-agy-we-add'));
+                    let sec = document.querySelector('[data-automation-id="workExperienceSection"], [aria-labelledby*="Work-Experience" i], [aria-label*="Work Experience" i]');
+                    if (!sec) {
+                        const existingJt = document.querySelector('input[name="jobTitle"], input[data-automation-id="jobTitle"], input[id*="workExperience-"][id$="--jobTitle"]');
+                        if (existingJt) {
+                            let cur = existingJt.parentElement;
+                            while (cur && cur !== document.body) {
+                                if (cur.querySelector('button[data-automation-id="add-button"]') && !cur.querySelector('[data-automation-id="educationSection"], [data-automation-id="websiteSection"]')) {
+                                    sec = cur;
+                                    break;
+                                }
+                                cur = cur.parentElement;
+                            }
+                        }
+                    }
+                    if (!sec) {
+                        const headings = Array.from(document.querySelectorAll('h2, h3, h4, [id*="Work-Experience" i]'));
+                        const weHeading = headings.find(h => (h.innerText || '').trim().toLowerCase() === 'work experience');
+                        if (weHeading) {
+                            let cur = weHeading.parentElement;
+                            while (cur && cur !== document.body) {
+                                if (cur.querySelector('button[data-automation-id="add-button"]') && !cur.querySelector('[data-automation-id="educationSection"], [data-automation-id="websiteSection"]')) {
+                                    sec = cur;
+                                    break;
+                                }
+                                cur = cur.parentElement;
+                            }
+                        }
+                    }
+                    if (sec) {
+                        const btn = sec.querySelector('button[data-automation-id="add-button"]') ||
+                                    Array.from(sec.querySelectorAll('button')).find(b => /add/i.test(b.innerText || ''));
+                        if (btn) {
+                            btn.setAttribute('data-agy-we-add', '1');
+                            return true;
+                        }
+                    }
+                    return false;
+                }""")
+                add_btn = page.locator("[data-agy-we-add='1']").first if found_we_add else page.locator(
+                    "[data-automation-id='workExperienceSection'] button[data-automation-id='add-button'], "
+                    "[aria-labelledby*='Work-Experience' i] button[data-automation-id='add-button'], "
+                    "[data-automation-id='workExperienceSection'] button:has-text('Add'), "
+                    "[aria-labelledby*='Work-Experience' i] button:has-text('Add')"
+                ).first
+                if add_btn.count() > 0 and add_btn.is_visible():
+                    self._human_click(page, add_btn)
+                    for _ in range(8):
+                        page.wait_for_timeout(250)
+                        if page.locator(jt_selector).count() > cur_jt_cnt:
+                            break
+
+            jt_loc = page.locator(jt_selector).nth(idx)
+            if jt_loc.count() == 0:
+                continue
+            prefix = (jt_loc.get_attribute("id") or "").split("--")[0]
+            if not prefix:
+                continue
+
+            co_name = role.get("company", "")
+            target_title = role.get("title", "")
+            if (jt_loc.input_value() or "").strip() != target_title:
+                self._human_type(page, jt_loc, target_title)
+            co_loc = page.locator(f"input#{prefix}--companyName, input#{prefix}--company").first
+            if co_loc.count() > 0:
+                if (co_loc.input_value() or "").strip() != co_name:
+                    self._human_type(page, co_loc, co_name)
+            loc_inp = page.locator(f"input#{prefix}--location").first
+            if loc_inp.count() > 0 and loc_inp.is_visible():
+                target_loc = role.get("location", "Austin, TX")
+                if (loc_inp.input_value() or "").strip() != target_loc:
+                    self._human_type(page, loc_inp, target_loc)
+
+            is_curr = bool(role.get("is_current"))
+            cw_cb = page.locator(f"input#{prefix}--currentlyWorkHere").first
+            if cw_cb.count() > 0:
+                if is_curr and not cw_cb.is_checked():
+                    cw_cb.click(force=True)
+                    page.wait_for_timeout(400)
+                elif (not is_curr) and cw_cb.is_checked():
+                    # Uncheck legacy "I currently work here" on older roles so End Date input appears!
+                    cw_cb.click(force=True)
+                    page.wait_for_timeout(400)
+
+            sm = role.get("start_month", "04")
+            sy = role.get("start_year", "2023")
+            sm_disp = page.locator(f"div#{prefix}--startDate-dateSectionMonth-display").first
+            if sm_disp.count() > 0:
+                self._human_click(page, sm_disp)
+                page.keyboard.type(sm + sy, delay=random.randint(50, 90))
+                page.wait_for_timeout(250)
+
+            if not is_curr:
+                em = role.get("end_month", "04")
+                ey = role.get("end_year", "2025")
+                em_disp = page.locator(f"div#{prefix}--endDate-dateSectionMonth-display").first
+                if em_disp.count() > 0:
+                    self._human_click(page, em_disp)
+                    page.keyboard.type(em + ey, delay=random.randint(50, 90))
+                    page.wait_for_timeout(250)
+
+            # Match tailored PDF / Phase 7 description if present, else canonical default_description boilerplate
+            desc_text = role.get("default_description", "")
+            for p7_co, p7_bullets in phase7_roles.items():
+                if co_name.lower() in p7_co.lower() or p7_co.lower() in co_name.lower():
+                    if p7_bullets:
+                        desc_text = p7_bullets
+                        break
+
+            desc_area = page.locator(f"textarea#{prefix}--roleDescription").first
+            if desc_area.count() > 0 and desc_text:
+                if (desc_area.input_value() or "").strip() != desc_text.strip():
+                    self._human_type(page, desc_area, desc_text)
+
+            report["fields_filled"].append({
+                "field": f"{prefix}_{co_name}",
+                "label": f"Work Experience: {co_name}",
+                "value": f"{role.get('title')} ({sm}/{sy})",
+                "type": "workday_experience"
+            })
+
+        # Replace any stale 2022-2024 resume PDF attached on legacy Workday Vault accounts, then upload fresh tailored PDF
+        target_fname = os.path.basename(resume_path) if resume_path else ""
+        try:
+            del_files = page.locator("button[data-automation-id='delete-file']")
+            if del_files.count() > 0:
+                body_txt = page.locator("[data-automation-id='resumeSection'], body").first.inner_text() or ""
+                if not target_fname or target_fname not in body_txt or del_files.count() > 1:
+                    for _ in range(del_files.count()):
+                        btn_df = page.locator("button[data-automation-id='delete-file']").first
+                        if btn_df.count() > 0 and btn_df.is_visible():
+                            self._human_click(page, btn_df)
+                            page.wait_for_timeout(600)
+        except Exception:
+            pass
+
+        if page.locator("button[data-automation-id='delete-file']").count() == 0:
+            file_inp = page.locator("input[data-automation-id='file-upload-input-ref'], input[type='file']").first
+            if file_inp.count() > 0 and resume_path and os.path.exists(resume_path):
+                self._human_upload_file(page, file_inp, resume_path)
+                page.wait_for_timeout(1500)
+                report["fields_filled"].append({
+                    "field": "workday_resume",
+                    "label": "Resume Upload",
+                    "value": os.path.basename(resume_path),
+                    "type": "file"
+                })
+
+        # Fill Education, JD-Tailored Skills (6-8), and LinkedIn on Step 2
+        self._fill_workday_education_and_links(page, company, job_title, report)
+
+    def _extract_jd_tailored_skills(self, company: str, job_title: str) -> List[str]:
+        """
+        Extracts 6 to 8 high-signal Workday skills directly matching the job's Basic & Preferred
+        Qualifications in career_radar_v4.db (and job title), aligned with Candidate's profile.
+        """
+        import sqlite3
+        db_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "career_radar_v4.db")
+        jd_text = ""
+        if os.path.exists(db_path):
+            try:
+                with sqlite3.connect(db_path) as conn:
+                    row = conn.execute(
+                        "SELECT description, matched_skills FROM jobs WHERE LOWER(company) LIKE ? AND LOWER(title) LIKE ? LIMIT 1",
+                        (f"%{company.lower()[:12]}%", f"%{job_title.lower()[:15]}%")
+                    ).fetchone()
+                    if row:
+                        jd_text = f"{row[0] or ''}\n{row[1] or ''}"
+            except Exception:
+                pass
+
+        blob = f"{job_title}\n{jd_text}".lower()
+        # Focus extra weight on Qualifications / Requirements section if present
+        quals_match = re.search(r"(?:qualifications|requirements|what you.ll bring|what we look for)(.*)", blob, re.S)
+        quals_blob = quals_match.group(1) if quals_match else blob
+
+        # Ordered dictionary of (regex_pattern, Workday_Standard_Skill_Query) grounded 100% in Candidate's canonical profile
+        skill_candidates = [
+            (r"\bprogram management\b", "Program Management"),
+            (r"\bprocess improvement\b", "Process Improvement"),
+            (r"\bcontinuous improvement\b", "Continuous Improvement"),
+            (r"\blean six sigma\b|\bsix sigma\b|\blean\b", "Lean Six Sigma"),
+            (r"\boperational excellence\b", "Operational Excellence"),
+            (r"\bcross-functional\b|\bcross functional\b", "Cross-Functional Team Leadership"),
+            (r"\bstakeholder\b", "Stakeholder Management"),
+            (r"\bbusiness operations\b|\bbizops\b", "Business Operations"),
+            (r"\bgo-to-market\b|\bgtm\b", "Go-to-Market Strategy"),
+            (r"\brevenue operations\b|\brevops\b", "Revenue Operations"),
+            (r"\bstrategic planning\b|\bstrategy\b", "Strategic Planning"),
+            (r"\bchange management\b", "Change Management"),
+            (r"\bproject management\b|\bpmo\b|\bpmp\b", "Project Management"),
+            (r"\bagile\b", "Agile Methodologies"),
+            (r"\bscrum\b", "Scrum"),
+            (r"\bkpi\b|\bmetrics\b|\bokr\b", "Key Performance Indicators"),
+            (r"\btableau\b|\bpower bi\b|\bdashboard", "Tableau"),
+            (r"\bdata analysis\b|\banalytics\b|\bdata-driven\b", "Data Analysis"),
+            (r"\bjira\b|\bconfluence\b", "Jira"),
+            (r"\broot cause\b|\bkaizen\b", "Root Cause Analysis"),
+            (r"\bvalue stream\b", "Value Stream Mapping"),
+            (r"\brisk management\b|\brisk mitigation\b", "Risk Management"),
+            (r"\bresource\b|\bcapacity planning\b", "Resource Management"),
+            (r"\bbudget\b|\bp&l\b|\bfinancial\b", "Budget Management"),
+            (r"\bautomation\b|\bworkflow\b", "Process Automation"),
+            (r"\bgovernance\b|\bcompliance\b|\biso\b", "Program Governance"),
+            (r"\bexecutive\b|\bc-suite\b", "Executive Presentation"),
+            (r"\bvendor\b|\bpartner\b|\balliance\b", "Vendor Management"),
+            (r"\bproduct operations\b", "Product Operations"),
+            (r"\broadmap\b", "Product Roadmapping"),
+        ]
+
+        scored: List[Tuple[int, str]] = []
+        for idx, (pat, skill_name) in enumerate(skill_candidates):
+            score = 0
+            if re.search(pat, quals_blob):
+                score += 20
+            if re.search(pat, blob):
+                score += 10
+            if score > 0:
+                scored.append((score * 100 - idx, skill_name))
+
+        scored.sort(reverse=True)
+        selected = [s for _, s in scored[:7]]
+
+        # Ensure at least 6 core skills if JD was short
+        defaults = [
+            "Program Management",
+            "Process Improvement",
+            "Cross-Functional Team Leadership",
+            "Stakeholder Management",
+            "Business Operations",
+            "Strategic Planning",
+            "Agile Methodologies",
+        ]
+        for d in defaults:
+            if len(selected) >= 7:
+                break
+            if d not in selected:
+                selected.append(d)
+
+        return selected[:7]
+
+    def _fill_workday_education_and_links(self, page: Page, company: str, job_title: str, report: Dict[str, Any]) -> None:
+        """Populates Workday Education (SU MBA 4.0 GPA, 2020-2022), 6-8 JD-Tailored Skills, and LinkedIn URL on Step 2."""
+        try:
+            # Always ensure at least 1 Education block is open so SU MBA (4.0 GPA) is populated
+            edu_sec = page.locator("[data-automation-id='educationSection'], [aria-labelledby*='Education' i]").first
+            if edu_sec.count() > 0:
+                sch_loc = page.locator("input[name='schoolName'], input[id*='education-'][id$='--schoolName'], input[id*='education-'][id$='--school']").first
+                if sch_loc.count() == 0:
+                    add_edu = edu_sec.locator("button[data-automation-id='add-button'], button:has-text('Add')").first
+                    if add_edu.count() > 0 and add_edu.is_visible():
+                        self._human_click(page, add_edu)
+                        page.wait_for_timeout(900)
+
+            # 1. School or University (either standard text input or multiselect prompt)
+            sch_inp = page.locator("input[name='schoolName'], input[id*='education-'][id$='--schoolName']").first
+            if sch_inp.count() > 0 and sch_inp.is_visible():
+                if (sch_inp.input_value() or "").strip() != "State University":
+                    self._human_type(page, sch_inp, "State University")
+                report["fields_filled"].append({"field": "education_school", "label": "School or University", "value": "State University", "type": "input"})
+            else:
+                sch_prompt = page.locator("input[id*='education-'][id$='--school']").first
+                if sch_prompt.count() > 0 and page.locator("[data-automation-id='formField-school'] [data-automation-id='selectedItem'], [data-automation-id='formField-schoolItem'] [data-automation-id='selectedItem']").count() == 0:
+                    self._human_type(page, sch_prompt, "State University")
+                    sch_prompt.press("Enter")
+                    for _ in range(6):
+                        page.wait_for_timeout(250)
+                        if page.locator("[data-automation-id='activeListContainer'] [data-automation-id='promptOption'], [data-automation-id='promptLeafNode']").count() > 0:
+                            break
+                    opt = page.locator("[data-automation-id='activeListContainer'] [data-automation-id='promptOption']:has-text('Main Campus'), [data-automation-id='activeListContainer'] [data-automation-id='promptOption'], [data-automation-id='promptLeafNode']").first
+                    if opt.count() > 0 and opt.is_visible():
+                        opt.click()
+                        page.wait_for_timeout(400)
+                    else:
+                        sch_prompt.fill("")
+                    page.keyboard.press("Escape")
+                    report["fields_filled"].append({"field": "education_school", "label": "School or University", "value": "State University", "type": "prompt"})
+
+            # 2. Degree dropdown (Master of Business Administration / Master's)
+            deg_btn = page.locator("button[id*='education-'][id$='--degree']").first
+            if deg_btn.count() > 0 and deg_btn.is_visible():
+                cur_deg = (deg_btn.inner_text() or "").strip()
+                if "Select One" in cur_deg or cur_deg in ("GED", "High School"):
+                    self._human_click(page, deg_btn)
+                    page.wait_for_timeout(500)
+                    mba_opt = page.locator(
+                        "li[role='option']:not([aria-disabled='true']):has-text('MBA'), "
+                        "li[role='option']:not([aria-disabled='true']):has-text('Business Administration'), "
+                        "li[role='option']:not([aria-disabled='true']):has-text('Master')"
+                    ).first
+                    if mba_opt.count() == 0:
+                        mba_opt = page.locator("li[role='option']:not([aria-disabled='true']):has-text('Bachelor'), li[role='option']:not([aria-disabled='true'])").first
+                    if mba_opt.count() > 0:
+                        opt_txt = (mba_opt.inner_text() or "Master's").strip()
+                        mba_opt.click()
+                        page.wait_for_timeout(400)
+                        report["fields_filled"].append({"field": "education_degree", "label": "Degree", "value": opt_txt, "type": "select"})
+
+            # 3. Field of Study multiselect prompt
+            fos_inp = page.locator("input[id*='education-'][id$='--fieldOfStudy']").first
+            fos_pills = page.locator("[data-automation-id='formField-fieldOfStudy'] [data-automation-id='selectedItem']")
+            if fos_inp.count() > 0 and fos_pills.count() == 0:
+                for fos_query in ("Business Administration", "Business"):
+                    self._human_type(page, fos_inp, fos_query)
+                    fos_inp.press("Enter")
+                    for _ in range(7):
+                        page.wait_for_timeout(250)
+                        if page.locator("[data-automation-id='activeListContainer'] [data-automation-id='promptOption'], [data-automation-id='promptLeafNode']").count() > 0:
+                            break
+                    f_opt = page.locator(
+                        "[data-automation-id='activeListContainer'] [data-automation-id='promptOption']:has-text('Business'), "
+                        "[data-automation-id='activeListContainer'] [data-automation-id='promptOption'], "
+                        "[data-automation-id='promptLeafNode']"
+                    ).first
+                    if f_opt.count() > 0 and f_opt.is_visible():
+                        f_opt.click()
+                        page.wait_for_timeout(450)
+                    else:
+                        fos_inp.fill("")
+                    page.keyboard.press("Escape")
+                    if fos_pills.count() > 0:
+                        report["fields_filled"].append({"field": "education_fos", "label": "Field of Study", "value": "Business Administration", "type": "prompt"})
+                        break
+
+            # 4. Overall Result (GPA)
+            gpa_inp = page.locator("input[name='gradeAverage'], input[id*='education-'][id$='--gradeAverage']").first
+            if gpa_inp.count() > 0 and gpa_inp.is_visible():
+                if (gpa_inp.input_value() or "").strip() != "4.0":
+                    self._human_type(page, gpa_inp, "4.0")
+
+            # 5. Education From / To Years (2020 -> 2022)
+            from_yr = page.locator("div[id*='education-'][id*='firstYearAttended-dateSectionYear-display'], div[id*='education-'][id*='startDate-dateSectionYear-display']").first
+            if from_yr.count() > 0 and from_yr.is_visible():
+                self._human_click(page, from_yr)
+                page.keyboard.type("2020", delay=random.randint(50, 90))
+                page.wait_for_timeout(200)
+            to_yr = page.locator("div[id*='education-'][id*='lastYearAttended-dateSectionYear-display'], div[id*='education-'][id*='endDate-dateSectionYear-display']").first
+            if to_yr.count() > 0 and to_yr.is_visible():
+                self._human_click(page, to_yr)
+                page.keyboard.type("2022", delay=random.randint(50, 90))
+                page.wait_for_timeout(200)
+
+            # 6. Skills and Strengths (Optional) — Populate 6 to 8 JD-Tailored Skills
+            skills_inp = page.locator("[data-automation-id='skillsSection'] input, [data-automation-id='formField-skillsPrompt'] input, input[id*='skills']").first
+            if skills_inp.count() > 0 and skills_inp.is_visible():
+                target_skills = self._extract_jd_tailored_skills(company, job_title)
+                added_skills: List[str] = []
+                existing_pills = page.locator("[data-automation-id='skillsSection'] [data-automation-id='selectedItem'], [data-automation-id='formField-skillsPrompt'] [data-automation-id='selectedItem']")
+                if existing_pills.count() == 0:
+                    for sk in target_skills[:7]:
+                        try:
+                            self._human_type(page, skills_inp, sk)
+                            skills_inp.press("Enter")
+                            page.wait_for_timeout(1100)
+                            sk_opt = page.locator(
+                                "[data-automation-id='activeListContainer'] [data-automation-id='promptOption'], "
+                                "[data-automation-id='promptLeafNode']"
+                            ).first
+                            if sk_opt.count() > 0 and sk_opt.is_visible():
+                                sk_txt = (sk_opt.inner_text() or sk).strip()
+                                sk_opt.click()
+                                added_skills.append(sk_txt)
+                                page.wait_for_timeout(350)
+                            else:
+                                # Explicitly clear unselected text so it never concatenates or blocks Save & Continue
+                                skills_inp.fill("")
+                                page.keyboard.press("Meta+A")
+                                page.keyboard.press("Backspace")
+                            page.keyboard.press("Escape")
+                            page.wait_for_timeout(200)
+                        except Exception:
+                            try:
+                                skills_inp.fill("")
+                            except Exception:
+                                pass
+                if added_skills:
+                    report["fields_filled"].append({
+                        "field": "workday_skills",
+                        "label": "JD-Tailored Skills (6-8)",
+                        "value": ", ".join(added_skills),
+                        "type": "skills"
+                    })
+
+            # 7. URLs / Websites / LinkedIn / Portfolio
+            links = self.qe.profile.get("links", {})
+            li_url = links.get("linkedin", "https://www.linkedin.com/in/Candidate Name")
+            gh_url = links.get("github", "https://github.com/Jspaun-00")
+            portfolio_url = links.get("portfolio", "https://github.com/Jspaun-00")
+            url_pool = [li_url, gh_url, portfolio_url]
+
+            # 7a. Fill LinkedIn specific input if present
+            li_inp = page.locator("input[name='linkedInAccount'], input[id*='linkedIn'], input[data-automation-id='linkedInAccount']").first
+            if li_inp.count() > 0 and li_inp.is_visible():
+                if not (li_inp.input_value() or "").strip():
+                    self._human_type(page, li_inp, li_url)
+                    report["fields_filled"].append({"field": "linkedin", "label": "LinkedIn URL", "value": li_url, "type": "input"})
+
+            # 7b. Delete any superfluous/unwanted empty website blocks that Workday may have spawned (> 2)
+            try:
+                del_web_btns = page.locator("[data-automation-id='websiteSection'] button[data-automation-id='panel-set-delete-button'], [data-automation-id*='website'] button[data-automation-id='panel-set-delete-button']")
+                while del_web_btns.count() > 2:
+                    btn = del_web_btns.last
+                    if btn.is_visible():
+                        btn.click()
+                        page.wait_for_timeout(350)
+                    else:
+                        break
+            except Exception:
+                pass
+
+            # 7c. If Website section has 0 URL inputs and no LinkedIn input, click Add once to populate LinkedIn URL
+            gen_url_sel = (
+                "input[data-automation-id='url'], "
+                "input[id*='--url'], "
+                "input[id*='url'], "
+                "input[id*='webAddress'], "
+                "input[name*='url'], "
+                "input[name*='website'], "
+                "input[data-automation-id*='website'], "
+                "input[data-automation-id*='webAddress']"
+            )
+            if li_inp.count() == 0 and page.locator(gen_url_sel).count() == 0:
+                web_add = page.locator("[data-automation-id='websiteSection'] button[data-automation-id='add-button'], [aria-labelledby*='Websites' i] button[data-automation-id='add-button']").first
+                if web_add.count() > 0 and web_add.is_visible():
+                    self._human_click(page, web_add)
+                    page.wait_for_timeout(700)
+
+            # 7d. Populate ALL visible URL / Website / WebAddress inputs on the page so Workday never throws 'URL is required'
+            gen_url_inps = page.locator(gen_url_sel)
+            for u_idx in range(gen_url_inps.count()):
+                u_inp = gen_url_inps.nth(u_idx)
+                if u_inp.is_visible():
+                    curr_val = (u_inp.input_value() or "").strip()
+                    if not curr_val:
+                        chosen_u = url_pool[u_idx] if u_idx < len(url_pool) else gh_url
+                        self._human_type(page, u_inp, chosen_u)
+                        report["fields_filled"].append({
+                            "field": f"workday_url_{u_idx}",
+                            "label": "Website / Portfolio URL",
+                            "value": chosen_u,
+                            "type": "input"
+                        })
+        except Exception:
+            pass
+
+    def _fill_generic_questionnaire_step(self, page: Page, company: str, job_title: str, report: Dict[str, Any]) -> None:
+        """
+        Handles Step 3 (Application Questions), Step 4 (Voluntary Disclosures), and Step 5 (Self Identify).
+        """
+        import calendar
+        today = datetime.now()
+        yr, mo = today.year, today.month
+        last_day = calendar.monthrange(yr, mo)[1]
+        if last_day - today.day < 7:
+            mo = 1 if mo == 12 else mo + 1
+            yr = yr + 1 if mo == 1 else yr
+            last_day = calendar.monthrange(yr, mo)[1]
+        future_start = datetime(yr, mo, last_day)
+
+        for _pass in range(2):
+            containers = page.evaluate("""() => {
+                return Array.from(document.querySelectorAll('[data-automation-id^="formField-"]')).map((f, idx) => {
+                    f.setAttribute('data-agy-wd-idx', String(idx));
+                    const aid = f.getAttribute('data-automation-id') || '';
+                    const text = (f.innerText || '').replace(/\\s+/g, ' ').trim();
+                    const hasSelectBtn = Boolean(
+                        f.querySelector('button[aria-haspopup], button[data-automation-id*="select" i], button[id*="questionnaire" i], button[id*="personalInfo" i], button[id*="selfIdentify" i], button[id*="voluntary" i], button[id*="veteran" i], button[id*="military" i]')
+                        || Array.from(f.querySelectorAll('button')).some(b => /select one/i.test(b.innerText || ''))
+                    );
+                    const hasDateMonth = Boolean(f.querySelector('[data-automation-id="dateSectionMonth-display"]'));
+                    const hasDateDay = Boolean(f.querySelector('[data-automation-id="dateSectionDay-input"]'));
+                    const hasCheckbox = Boolean(f.querySelector('input[type="checkbox"]'));
+                    const hasRadio = Boolean(f.querySelector('input[type="radio"], [role="radio"]'));
+                    const hasText = Boolean(f.querySelector('input[type="text"]:not([data-automation-id*="dateSection"]):not([data-automation-id="beecatcher"]), textarea'));
+                    return { idx, aid, text, hasSelectBtn, hasDateMonth, hasDateDay, hasCheckbox, hasRadio, hasText };
+                });
+            }""")
+
+            made_change_in_pass = False
+
+            for c in containers:
+                c_sel = f"[data-automation-id='{c['aid']}']" if c.get("aid") else f"[data-agy-wd-idx='{c['idx']}']"
+                raw_lbl = c["text"].split("Select One")[0].split("Error:")[0].strip()
+
+                # 1. Date Widget (e.g. Available Start Date OR Self-Identify Signature Date)
+                if c["hasDateMonth"] and _pass == 0:
+                    try:
+                        m_disp = page.locator(f"{c_sel} [data-automation-id='dateSectionMonth-display']").first
+                        if m_disp.count() > 0 and "mm" in (m_disp.inner_text() or "").lower():
+                            m_disp.scroll_into_view_if_needed()
+                            m_disp.click()
+                            if "graduation" in raw_lbl.lower():
+                                dt = datetime(2022, 5, 15)
+                            elif "begin" in raw_lbl.lower() or "start" in raw_lbl.lower() or "available" in raw_lbl.lower():
+                                dt = future_start
+                            else:
+                                dt = today
+                            date_digits = dt.strftime("%m%d%Y") if c["hasDateDay"] else dt.strftime("%m%Y")
+                            page.keyboard.type(date_digits, delay=45)
+                            page.wait_for_timeout(300)
+                            made_change_in_pass = True
+                            report["fields_filled"].append({"field": c["aid"], "label": raw_lbl[:80], "value": date_digits, "type": "workday_date"})
+                    except Exception:
+                        pass
+                    continue
+
+                # 2. Workday Listbox Button ("Select One" or correcting a mismatched Yes/No draft)
+                if c["hasSelectBtn"]:
+                    try:
+                        btn = page.locator(f"{c_sel} button:has-text('Select One'), {c_sel} button[aria-haspopup], {c_sel} button").first
+                        if btn.count() > 0 and btn.is_visible():
+                            cur_btn_txt = (btn.inner_text() or "").strip()
+                            needs_open = "select one" in cur_btn_txt.lower()
+                            if not needs_open and _pass == 0 and cur_btn_txt.lower() in ("yes", "no"):
+                                clean_q = re.sub(r"\b(Yes|No)\s*$", "", raw_lbl).strip()
+                                expected_yn = self.qe.answer_question(clean_q, "select", ["Yes", "No"], company, job_title, required=True)
+                                if expected_yn and expected_yn.strip().lower() != cur_btn_txt.lower():
+                                    needs_open = True
+                                    raw_lbl = clean_q
+
+                            if needs_open:
+                                btn.scroll_into_view_if_needed()
+                                btn.click()
+                                page.wait_for_timeout(450)
+                                opts = page.evaluate("""() => {
+                                    return Array.from(document.querySelectorAll('li[role="option"]:not([aria-disabled="true"])')).map(o => (o.innerText || '').trim()).filter(Boolean);
+                                }""")
+                                valid_opts = [o for o in opts if o.strip().lower() not in ("select one", "select an option", "--", "choose one")]
+                                ans = self.qe.answer_question(raw_lbl, "select", valid_opts or opts, company, job_title, required=True)
+                                clicked_opt = False
+                                if ans and opts:
+                                    best_idx = self.healer._pick_best_option_index(opts, ans)
+                                    if best_idx is None:
+                                        for i_o, o_txt in enumerate(opts):
+                                            if o_txt.strip().lower() not in ("select one", "select an option"):
+                                                best_idx = i_o
+                                                break
+                                    if best_idx is not None:
+                                        opt_loc = page.locator("li[role='option']:not([aria-disabled='true'])").nth(best_idx)
+                                        if opt_loc.count() > 0:
+                                            chosen = opts[best_idx]
+                                            opt_loc.click()
+                                            clicked_opt = True
+                                            made_change_in_pass = True
+                                            page.wait_for_timeout(350)
+                                            report["fields_filled"].append({"field": c["aid"], "label": raw_lbl[:80], "value": chosen, "type": "workday_select"})
+                                if not clicked_opt:
+                                    page.keyboard.press("Escape")
+                                    page.wait_for_timeout(200)
+                    except Exception:
+                        try:
+                            page.keyboard.press("Escape")
+                        except Exception:
+                            pass
+                    continue
+
+                # 2b. Workday Radio Button Group (e.g. Legal Age 18+, Work Authorization, Sponsorship, Previous Employee)
+                if c["hasRadio"] and _pass == 0:
+                    try:
+                        radio_data = page.evaluate(f"""() => {{
+                            const container = document.querySelector("{c_sel}");
+                            if (!container) return [];
+                            const radios = Array.from(container.querySelectorAll('input[type="radio"], [role="radio"]'));
+                            return radios.map((r, i) => {{
+                                let lblText = '';
+                                if (r.id) {{
+                                    const l = container.querySelector(`label[for="${{r.id}}"]`);
+                                    if (l) lblText = l.innerText || '';
+                                }}
+                                if (!lblText) {{
+                                    const parentLbl = r.closest('label');
+                                    if (parentLbl) lblText = parentLbl.innerText || '';
+                                }}
+                                if (!lblText && r.parentElement) {{
+                                    lblText = r.parentElement.innerText || '';
+                                }}
+                                return {{
+                                    idx: i,
+                                    value: r.value || '',
+                                    text: (lblText || r.value || '').trim(),
+                                    checked: r.checked
+                                }};
+                            }}).filter(item => item.text.length > 0);
+                        }}""")
+
+                        if radio_data:
+                            opts = [item["text"] for item in radio_data]
+                            ans = self.qe.answer_question(raw_lbl, "radio", opts, company, job_title, required=True)
+                            if ans:
+                                best_idx = self.healer._pick_best_option_index(opts, ans)
+                                if best_idx is None:
+                                    for idx, opt in enumerate(opts):
+                                        if opt.strip().lower() == ans.strip().lower() or ans.strip().lower() in opt.strip().lower():
+                                            best_idx = idx
+                                            break
+                                if best_idx is not None and best_idx < len(radio_data) and not radio_data[best_idx].get("checked"):
+                                    target_lbl = page.locator(f"{c_sel} label").nth(best_idx)
+                                    target_radio = page.locator(f"{c_sel} input[type='radio'], {c_sel} [role='radio']").nth(best_idx)
+                                    if target_lbl.count() > 0 and target_lbl.is_visible():
+                                        target_lbl.scroll_into_view_if_needed()
+                                        target_lbl.click()
+                                    elif target_radio.count() > 0:
+                                        target_radio.scroll_into_view_if_needed()
+                                        target_radio.click(force=True)
+                                    made_change_in_pass = True
+                                    page.wait_for_timeout(250)
+                                    report["fields_filled"].append({
+                                        "field": c["aid"],
+                                        "label": raw_lbl[:80],
+                                        "value": opts[best_idx],
+                                        "type": "workday_radio"
+                                    })
+                    except Exception:
+                        pass
+                    continue
+
+                # 3. Checkbox (e.g. Terms & Conditions, Disability status checkboxes, or Multi-checkbox questions like Relocation)
+                if c["hasCheckbox"]:
+                    try:
+                        cbs = page.locator(f"{c_sel} input[type='checkbox']")
+                        if cbs.count() == 1 and _pass == 0:
+                            cb = cbs.first
+                            if not cb.is_checked():
+                                cb.check(force=True)
+                                made_change_in_pass = True
+                                page.wait_for_timeout(250)
+                                report["fields_filled"].append({"field": c["aid"], "label": raw_lbl[:80], "value": "Checked", "type": "checkbox"})
+                        elif cbs.count() > 1:
+                            any_checked = page.evaluate(f"""() => {{
+                                const container = document.querySelector("{c_sel}");
+                                if (!container) return false;
+                                return Array.from(container.querySelectorAll('input[type="checkbox"]')).some(cb => cb.checked);
+                            }}""")
+                            if not any_checked:
+                                # 3a. Disability multi-checkbox (profile-driven)
+                                yes_cb = page.locator(f"{c_sel} label:has-text('Yes, I have a disability'), {c_sel} label:has-text('I have a disability')").first
+                                if profile_has_disability and yes_cb.count() > 0:
+                                    yes_cb.scroll_into_view_if_needed()
+                                    yes_cb.click()
+                                    made_change_in_pass = True
+                                    page.wait_for_timeout(250)
+                                    report["fields_filled"].append({"field": c["aid"], "label": "Disability Status", "value": profile_disability_status, "type": "checkbox_group"})
+                                else:
+                                    # 3b. General multi-checkbox group (e.g. "Are you interested in relocating? If so, where?*")
+                                    cb_data = page.evaluate(f"""() => {{
+                                        const container = document.querySelector("{c_sel}");
+                                        if (!container) return [];
+                                        const inputs = Array.from(container.querySelectorAll('input[type="checkbox"]'));
+                                        return inputs.map((inp, i) => {{
+                                            let lbl = '';
+                                            if (inp.id) {{
+                                                const l = container.querySelector(`label[for="${{inp.id}}"]`);
+                                                if (l) lbl = l.innerText || '';
+                                            }}
+                                            if (!lbl) {{
+                                                const p = inp.closest('label');
+                                                if (p) lbl = p.innerText || '';
+                                            }}
+                                            if (!lbl && inp.parentElement) {{
+                                                lbl = inp.parentElement.innerText || '';
+                                            }}
+                                            return {{ idx: i, text: (lbl || '').trim() }};
+                                        }}).filter(x => x.text.length > 0);
+                                    }}""")
+                                    if cb_data:
+                                        cb_opts = [x["text"] for x in cb_data]
+                                        clean_q = raw_lbl
+                                        for o_t in cb_opts:
+                                            clean_q = clean_q.replace(o_t, "").strip()
+                                        ans = self.qe.answer_question(clean_q or raw_lbl, "checkbox", cb_opts, company, job_title, required=True)
+                                        if ans:
+                                            best_idx = self.healer._pick_best_option_index(cb_opts, ans)
+                                            if best_idx is None:
+                                                best_idx = 0
+                                            chosen_cb_txt = cb_opts[best_idx]
+                                            target_lbl = page.locator(f"{c_sel} label:has-text('{chosen_cb_txt}')").first
+                                            target_cb = cbs.nth(cb_data[best_idx]["idx"])
+                                            if target_lbl.count() > 0 and target_lbl.is_visible():
+                                                target_lbl.scroll_into_view_if_needed()
+                                                target_lbl.click()
+                                                page.wait_for_timeout(200)
+                                            if target_cb.count() > 0 and not target_cb.is_checked():
+                                                target_cb.scroll_into_view_if_needed()
+                                                target_cb.check(force=True)
+                                            made_change_in_pass = True
+                                            page.wait_for_timeout(250)
+                                            report["fields_filled"].append({
+                                                "field": c["aid"],
+                                                "label": (clean_q or raw_lbl)[:80],
+                                                "value": chosen_cb_txt,
+                                                "type": "checkbox_group"
+                                            })
+                    except Exception:
+                        pass
+                    continue
+
+                # 4. Text / Textarea (e.g. Self-Identify Full Name signature or open essay question)
+                if c["hasText"]:
+                    try:
+                        if "employee id" in raw_lbl.lower():
+                            continue
+                        inp = page.locator(f"{c_sel} input[type='text']:not([data-automation-id='beecatcher']), {c_sel} textarea").first
+                        if inp.count() > 0 and inp.is_visible():
+                            curr_v = (inp.input_value() or "").strip()
+                            if not curr_v:
+                                tag_name = (inp.evaluate("el => el.tagName.toLowerCase()") or "input").strip()
+                                is_ta = tag_name == "textarea"
+                                is_req_field = ("*" in c["text"]) or ("required" in c["text"].lower()) or raw_lbl.lower().startswith("name") or is_ta
+                                ans = (
+                                    self.qe.profile["identity"]["full_name"]
+                                    if raw_lbl.lower().startswith("name")
+                                    else self.qe.answer_question(raw_lbl, "textarea" if is_ta else "text", [], company, job_title, required=is_req_field)
+                                )
+                                if ans:
+                                    self._human_type(page, inp, ans)
+                                    made_change_in_pass = True
+                                    report["fields_filled"].append({"field": c["aid"], "label": raw_lbl[:80], "value": ans[:80], "type": "input"})
+                    except Exception:
+                        pass
+
+            if not made_change_in_pass:
+                break
+
+    @staticmethod
+    def _load_phase7_roles(resume_path: str) -> Dict[str, str]:
+        """
+        Extracts the exact tailored role descriptions created by the AI persona for:
+        - Amazon
+        - Employer B
+        - Employer C
+        - Boeing
+        Checks in order:
+        1. `<resume>_workday_phase7.txt` (if explicitly saved)
+        2. `<resume>.md` (the Phase 6 markdown saved during PDF compilation)
+        3. The compiled PDF itself (`resume_path` via `pypdf.PdfReader`)
+        """
+        if not resume_path or not os.path.exists(resume_path):
+            return {}
+
+        # 1. Prefer clean .md companion file first when present, then fall back to pypdf PDF text extraction
+        raw_source = ""
+        md_path = resume_path[:-4] + ".md"
+        if os.path.exists(md_path):
+            try:
+                with open(md_path, "r", encoding="utf-8") as mf:
+                    raw_source = mf.read()
+            except Exception:
+                raw_source = ""
+
+        if not raw_source:
+            try:
+                import pypdf
+                reader = pypdf.PdfReader(resume_path)
+                raw_source = "\n".join((p.extract_text() or "") for p in reader.pages)
+            except Exception:
+                raw_source = ""
+
+        if raw_source:
+            try:
+                clean_txt = (
+                    raw_source.replace("\ufb01", "fi")
+                    .replace("\ufb02", "fl")
+                    .replace("\uf0b7", "•")
+                    .replace("\u2013", "-")
+                    .replace("\u2014", "-")
+                    .replace("**", "")
+                    .replace("###", "")
+                )
+                # Unwrap mid-sentence PDF line wraps cleanly into single spaces
+                flat = re.sub(r"\s+", " ", clean_txt)
+                headers = [
+                    ("Amazon", r"AMAZON\s*\|\s*[^|]+\|\s*(?:[A-Z]+\s*\d{4}\s*-\s*(?:PRESENT|[A-Z]+\s*\d{4})(?:\s*\(CONTRACT\))?)"),
+                    ("Employer B", r"Employer B\s*\|\s*[^|]+\|\s*(?:[A-Z]+\s*\d{4}\s*-\s*(?:PRESENT|[A-Z]+\s*\d{4}))"),
+                    ("Employer C", r"Employer C\s*(?:&|AND)\s*SCIENCES\s*\|\s*[^|]+\|\s*(?:[A-Z]+\s*\d{4}\s*-\s*(?:PRESENT|[A-Z]+\s*\d{4}))"),
+                    ("Boeing", r"(?:THE\s+)?BOEING(?:\s+COMPANY)?\s*\|\s*[^|]+\|\s*(?:[A-Z]+\s*\d{4}\s*-\s*(?:PRESENT|[A-Z]+\s*\d{4}))"),
+                ]
+                end_marker = r"(?:Project D|project-e|PROJECTS\b|EDUCATION\b|CORE\s+COMPETENCIES|TECHNICAL\s+SKILLS|SKILLS\s*&)"
+                spans = []
+                for name, pat in headers:
+                    m = re.search(pat, flat, flags=re.I)
+                    if m:
+                        spans.append((name, m.start(), m.end()))
+
+                extracted: Dict[str, str] = {}
+                for i, (name, _s_idx, e_idx) in enumerate(spans):
+                    if i + 1 < len(spans):
+                        next_start = spans[i + 1][1]
+                        chunk = flat[e_idx:next_start].strip()
+                    else:
+                        m_end = re.search(end_marker, flat[e_idx:], flags=re.I)
+                        chunk = flat[e_idx:e_idx + m_end.start()].strip() if m_end else flat[e_idx:].strip()
+
+                    bullets = [b.strip() for b in re.split(r"(?:^|\s+)(?:[-•\*])\s+(?=[A-Z])", chunk) if b.strip()]
+                    if bullets:
+                        extracted[name] = "\n".join(f"• {b}" for b in bullets)
+                    elif chunk:
+                        extracted[name] = chunk
+                if extracted:
+                    return extracted
+            except Exception:
+                pass
+
+        # 2. Fallback to explicit Phase 7 text file if PDF text extraction was unavailable
+        wd_path = resume_path[:-4] + "_workday_phase7.txt"
+        if os.path.exists(wd_path):
+            try:
+                with open(wd_path, "r", encoding="utf-8") as f:
+                    raw_txt = f.read()
+                parsed = QuestionEngine.parse_career_xpert_v4_2_output(f"```text\n{raw_txt}\n```")
+                return parsed.get("parsed_workday_roles", {})
+            except Exception:
+                pass
+
+        return {}
+
+    @staticmethod
+    def _is_workday_submitted(page: Page) -> bool:
+        try:
+            body_txt = (page.locator("body").inner_text() or "").lower()
+            if page.locator("[data-automation-id='thankYouMessage'], [data-automation-id='applicationSubmitted']").count() > 0:
+                return True
+            return any(k in body_txt for k in (
+                "congratulations",
+                "thank you for your application",
+                "application has been submitted",
+                "you've applied",
+                "application submitted"
+            ))
+        except Exception:
+            return False

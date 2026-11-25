@@ -416,6 +416,12 @@ async def api_auto_apply(payload: dict = Body(...)):
 
     if report.get("status") == "submitted":
         update_job_status(dedup_key, "APPLIED")
+        resolved_job_status = "APPLIED"
+    elif report.get("status") == "closed_or_expired":
+        update_job_status(dedup_key, "HIDDEN")
+        resolved_job_status = "HIDDEN"
+    else:
+        resolved_job_status = job.get("status")
 
     shot_path = report.get("screenshot_path", "")
     shot_url = ""
@@ -424,7 +430,7 @@ async def api_auto_apply(payload: dict = Body(...)):
 
     return {
         "status": "ok",
-        "job_status": "APPLIED" if report.get("status") == "submitted" else job.get("status"),
+        "job_status": resolved_job_status,
         "pacing_hold_reason": pacing_hold_reason,
         "report": report,
         "screenshot_url": shot_url,

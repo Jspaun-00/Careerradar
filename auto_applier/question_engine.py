@@ -1154,6 +1154,10 @@ class QuestionEngine:
         s = re.sub(r"(\d)\s*[–—]\s*(\d)", r"\1 to \2", s)
         s = re.sub(r"\s*[—–]\s*", ", ", s)
         s = re.sub(r"\s+--\s+", ", ", s)
+        # Strip Workday/ATS forbidden characters (< > [ ] " { } \) from prose
+        s = s.replace("“", "").replace("”", "").replace('"', "")
+        s = s.replace("[", "(").replace("]", ")").replace("{", "(").replace("}", ")")
+        s = s.replace("<", "").replace(">", "").replace("\\", " ")
         # Replace common slash shorthands in prose sentences
         s = re.sub(r"(?i)\band/or\b", "and", s)
         s = re.sub(r"(?i)\bn/a\b", "Not applicable", s)

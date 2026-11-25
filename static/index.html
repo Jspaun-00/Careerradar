@@ -2098,6 +2098,16 @@
             autoBtn.style.color = "var(--emerald)";
             autoBtn.textContent = `🚀 Applied! (${filledCount}f)`;
           }
+          render(window.scrollY);
+        } else if (rep.status === "closed_or_expired" || data.job_status === "HIDDEN") {
+          job.status = "HIDDEN";
+          if (autoBtn) {
+            autoBtn.disabled = false;
+            autoBtn.style.borderColor = "#6b7280";
+            autoBtn.style.color = "#9ca3af";
+            autoBtn.textContent = `🗑️ 404/Closed (Tossed)`;
+          }
+          render(window.scrollY);
         } else if (rep.status === "needs_email_code") {
           if (autoBtn) {
             autoBtn.disabled = false;

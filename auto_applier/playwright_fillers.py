@@ -314,7 +314,7 @@ class AutoApplierEngine:
                     shot_path = os.path.join(SCREENSHOTS_DIR, shot_name)
 
                     # If errors were detected or status is validation blocked, diagnose with local vision
-                    if report.get("errors") or report.get("status") in ("validation_blocked", "error"):
+                    if (report.get("errors") or report.get("status") in ("validation_blocked", "error")) and report.get("status") != "closed_or_expired":
                         try:
                             from ollama_helper import diagnose_blocking_error_with_vision
                             diagnose_blocking_error_with_vision(page, company, job_title, ats, report, screenshot_path=shot_path)
@@ -334,8 +334,8 @@ class AutoApplierEngine:
                         report["status"] = "staged_ready"
 
                     # Safety guarantee: if running in a visible Chrome window in live submit mode and not yet confirmed submitted,
-                    # NEVER close the window automatically—keep it open so the user can see/complete it! (Except when skipping a required cover letter)
-                    if not self.headless and not self.dry_run and report.get("status") not in ("submitted", "skipped_cover_letter_required") and not page.is_closed():
+                    # NEVER close the window automatically—keep it open so the user can see/complete it! (Except when skipping a required cover letter or closed/404 job)
+                    if not self.headless and not self.dry_run and report.get("status") not in ("submitted", "skipped_cover_letter_required", "closed_or_expired") and not page.is_closed():
                         self._wait_for_human_or_confirmation(page, report, max_wait_sec=600)
 
             except Exception as e:
@@ -450,6 +450,71 @@ class AutoApplierEngine:
             pass
         page.wait_for_timeout(random.randint(650, 950))
 
+    @staticmethod
+    def _is_dead_or_closed_page(page: Page, http_status: int = 200) -> bool:
+        """
+        Detects 404 Not Found, 502/503/504 Bad Gateway, or closed/expired job postings.
+        """
+        if http_status in (404, 410, 500, 502, 503, 504):
+            return True
+        try:
+            has_form = page.locator(
+                "input#first_name, input[name='first_name'], input[name='name'], "
+                "input#_systemfield_name, .ashby-application-form-field-entry, "
+                "input#first-name-input, input[type='file'], [data-automation-id='applyManually']"
+            ).count() > 0
+            if has_form:
+                return False
+            title_low = (page.title() or "").lower()
+            body_low = (page.locator("body").inner_text() or "").lower()[:2800]
+            dead_phrases = (
+                "404 not found",
+                "page not found",
+                "bad gateway",
+                "502 bad gateway",
+                "503 service temporarily unavailable",
+                "504 gateway time-out",
+                "nothing can be found",
+                "the page you are looking for doesn't exist",
+                "the page you were looking for doesn't exist",
+                "job you are looking for is no longer open",
+                "this job is no longer available",
+                "this position has been filled",
+                "no longer accepting applications",
+                "posting is closed",
+                "job not found",
+                "sorry, we couldn't find that page",
+                "requested url was not found",
+            )
+            if any(p in title_low or p in body_low for p in dead_phrases):
+                return True
+        except Exception:
+            pass
+        return False
+
+    def _goto_with_dead_page_retry(self, page: Page, url: str, wait_ms: int = 2500) -> bool:
+        """
+        Navigates to `url`, checks if the page is 404 / Bad Gateway / closed, retries ONCE after 2.5s if so,
+        and returns True if the page is still dead/closed after the retry.
+        """
+        for attempt in range(2):
+            http_status = 200
+            try:
+                resp = page.goto(url, wait_until="domcontentloaded", timeout=25000)
+                if resp:
+                    http_status = resp.status
+            except Exception:
+                if attempt == 0:
+                    page.wait_for_timeout(2500)
+                    continue
+                return True
+            page.wait_for_timeout(wait_ms)
+            if not self._is_dead_or_closed_page(page, http_status):
+                return False
+            if attempt == 0:
+                page.wait_for_timeout(2500)
+        return True
+
     def _fill_greenhouse(
         self,
         page: Page,
@@ -462,8 +527,7 @@ class AutoApplierEngine:
         resume_path: str,
         report: Dict[str, Any]
     ) -> None:
-        page.goto(url, wait_until="domcontentloaded", timeout=25000)
-        page.wait_for_timeout(2200)
+        is_dead = self._goto_with_dead_page_retry(page, url, wait_ms=2200)
         self._simulate_human_reading(page)
 
         # If corporate portal redirected away from greenhouse.io and lost #first_name, check embedded iframe or universal embed URL
@@ -473,15 +537,18 @@ class AutoApplierEngine:
             if gh_iframe.count() > 0:
                 iframe_src = gh_iframe.get_attribute("src") or ""
                 if iframe_src.startswith("http"):
-                    page.goto(iframe_src, wait_until="domcontentloaded", timeout=25000)
-                    page.wait_for_timeout(2500)
+                    is_dead = self._goto_with_dead_page_retry(page, iframe_src, wait_ms=2500)
                     has_first_name = page.locator("input#first_name, input[name='first_name']").count() > 0
         if not has_first_name and gh_slug and gh_id:
             embed_url = f"https://job-boards.greenhouse.io/embed/job_app?for={gh_slug}&token={gh_id}"
-            page.goto(embed_url, wait_until="domcontentloaded", timeout=25000)
-            page.wait_for_timeout(2500)
+            is_dead = self._goto_with_dead_page_retry(page, embed_url, wait_ms=2500)
+            has_first_name = page.locator("input#first_name, input[name='first_name']").count() > 0
 
         report["final_url"] = page.url
+        if is_dead and not has_first_name:
+            report["status"] = "closed_or_expired"
+            report["errors"].append("Greenhouse job posting returned 404/Bad Gateway or is closed (retried once).")
+            return
 
         # 1. Upload Resume PDF first (with realistic OS file-picker blur/focus & mouse travel)
         resume_input = page.locator("input#resume[type='file'], input[type='file']").first
@@ -683,8 +750,11 @@ class AutoApplierEngine:
             clean_path = clean_path + "/apply"
         apply_url = urllib.parse.urlunsplit((parts.scheme, parts.netloc, clean_path, parts.query, ""))
 
-        page.goto(apply_url, wait_until="domcontentloaded", timeout=25000)
-        page.wait_for_timeout(2500)
+        if self._goto_with_dead_page_retry(page, apply_url, wait_ms=2500):
+            report["final_url"] = page.url
+            report["status"] = "closed_or_expired"
+            report["errors"].append("Lever job posting returned 404/Bad Gateway or is closed (retried once).")
+            return
         self._simulate_human_reading(page)
 
         # Fallback if page is still on the Lever job overview screen
@@ -695,6 +765,10 @@ class AutoApplierEngine:
                 page.wait_for_timeout(2500)
 
         report["final_url"] = page.url
+        if page.locator("input[name='name'], input#resume-upload-input, input[type='file']").count() == 0:
+            report["status"] = "closed_or_expired"
+            report["errors"].append("Lever job posting is closed or no longer accepting applications.")
+            return
 
         # 1. Upload Resume PDF first (Lever parses resume automatically on upload; wait for 'Analyzing resume...' to finish so it never overwrites our fields!)
         res_input = page.locator("input#resume-upload-input, input[name='resume'][type='file']").first
@@ -902,8 +976,11 @@ class AutoApplierEngine:
             clean_path = clean_path + "/application"
         app_url = urllib.parse.urlunsplit((parts.scheme, parts.netloc, clean_path, parts.query, ""))
 
-        page.goto(app_url, wait_until="domcontentloaded", timeout=25000)
-        page.wait_for_timeout(3000)
+        if self._goto_with_dead_page_retry(page, app_url, wait_ms=3000):
+            report["final_url"] = page.url
+            report["status"] = "closed_or_expired"
+            report["errors"].append("Ashby job posting returned 404/Bad Gateway or is closed (retried once).")
+            return
 
         # Fallback if page is still on Ashby Overview tab
         if page.locator("input#_systemfield_name, .ashby-application-form-field-entry").count() == 0:
@@ -1126,8 +1203,11 @@ class AutoApplierEngine:
         resume_path: str,
         report: Dict[str, Any]
     ) -> None:
-        page.goto(url, wait_until="domcontentloaded", timeout=25000)
-        page.wait_for_timeout(3000)
+        if self._goto_with_dead_page_retry(page, url, wait_ms=3000):
+            report["final_url"] = page.url
+            report["status"] = "closed_or_expired"
+            report["errors"].append("SmartRecruiters job posting returned 404/Bad Gateway or is closed (retried once).")
+            return
         self._simulate_human_reading(page)
 
         # Navigate from job posting page to OneClick application form if needed
@@ -1209,8 +1289,11 @@ class AutoApplierEngine:
         Rippling (ats.rippling.com), Jobvite (app.jobvite.com), BambooHR, Paylocity,
         iCIMS, UKG/UltiPro, Dayforce, ADP, and custom corporate career portals.
         """
-        page.goto(url, wait_until="domcontentloaded", timeout=25000)
-        page.wait_for_timeout(3000)
+        if self._goto_with_dead_page_retry(page, url, wait_ms=3000):
+            report["final_url"] = page.url
+            report["status"] = "closed_or_expired"
+            report["errors"].append(f"{ats} job posting returned 404/Bad Gateway or is closed (retried once).")
+            return
         self._simulate_human_reading(page)
 
         # Click any prominent "Apply" / "Apply Now" / "Apply for this job" button to reveal the application form
@@ -1592,6 +1675,8 @@ class AutoApplierEngine:
     @staticmethod
     def _check_is_submitted(page: Page) -> bool:
         try:
+            if page.locator("[data-automation-id='thankYouMessage'], [data-automation-id='applicationSubmitted']").count() > 0:
+                return True
             body_txt = (page.locator("body").inner_text() or "").lower()
             u = (page.url or "").lower()
             if "confirmation" in u or "thank" in u:
@@ -1606,7 +1691,10 @@ class AutoApplierEngine:
                 "we have received your application",
                 "we've received your application",
                 "thanks for applying",
-                "your application has been received"
+                "your application has been received",
+                "congratulations",
+                "you've applied",
+                "application submitted",
             ))
         except Exception:
             return False

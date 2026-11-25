@@ -303,9 +303,20 @@ def heal_unfilled_or_error_fields_with_vision(
                 const ctrlText = ctrl ? (ctrl.innerText || '').trim() : '';
                 const wrap = el.closest('[data-automation-id^="formField-"], [data-testid="field"], .field, .application-question, .text-input-wrapper, .select, .checkbox, [class*="question"], .ashby-application-form-field-entry, fieldset, [class*="form-group"]') || el.parentElement?.parentElement;
                 const wrapText = wrap ? (wrap.innerText || '').replace(/\\s+/g, ' ').trim() : '';
+                const errNode = wrap ? wrap.querySelector('[data-automation-id="errorMessage"], [data-automation-id="errorHeading"], [class*="error"], [id*="error"], [role="alert"]') : null;
+                const errText = errNode ? (errNode.innerText || '').replace(/\\s+/g, ' ').trim() : '';
                 const hasError = Boolean(
                     el.getAttribute('aria-invalid') === 'true' ||
-                    (wrap && wrap.querySelector('[data-automation-id="errorMessage"], [data-automation-id="errorHeading"], [class*="error"], [id*="error"], [role="alert"]'))
+                    (errText && errText.length > 1 && !errText.toLowerCase().includes('successfully uploaded'))
+                );
+                // Workday multiselect prompt check: if a pill [data-automation-id="selectedItem"] is already selected and !hasError, it is NOT empty!
+                const hasWdSelectedPill = Boolean(wrap && wrap.querySelector('[data-automation-id="selectedItem"]'));
+                if (hasWdSelectedPill && !hasError) return;
+                const isWdPrompt = Boolean(
+                    wrap && (
+                        wrap.querySelector('[data-automation-id="multiSelectContainer"], [data-automation-id="promptIcon"], [data-automation-id="promptSearchButton"]') ||
+                        (el.id && /--(school|fieldOfStudy|source|countryPhoneCode|skills)/i.test(el.id))
+                    )
                 );
                 if (val && val.toLowerCase() !== 'select' && val.toLowerCase() !== 'select...' && !hasError) return;
                 if (isCombo && ctrlText && !hasError) {
@@ -336,13 +347,14 @@ def heal_unfilled_or_error_fields_with_vision(
                 candidates.push({
                     idx: candidates.length,
                     healKey,
-                    tag: el.tagName.toLowerCase(),
+                    tag: isWdPrompt ? 'workday_prompt_input' : el.tagName.toLowerCase(),
                     type: el.getAttribute('type') || 'text',
                     role: el.getAttribute('role') || '',
                     id: el.id || '',
                     name: el.getAttribute('name') || '',
                     currentValue: val,
                     hasError,
+                    errorText: errText.slice(0, 200),
                     contextText: wrapText.slice(0, 260),
                     options: opts
                 });
@@ -373,6 +385,7 @@ def heal_unfilled_or_error_fields_with_vision(
             "idx": bf["idx"],
             "type": "combobox" if bf["role"] == "combobox" else bf["tag"],
             "context_text": scrub_prompt_injection(bf["contextText"]),
+            "error_message": scrub_prompt_injection(bf.get("errorText", "")),
             "options": bf["options"],
         }
         for bf in broken_fields
@@ -382,39 +395,44 @@ def heal_unfilled_or_error_fields_with_vision(
         f"{CANDIDATE_FACTS_COMPACT}\n\n"
         f"You are inspecting a job application form for {company} ({job_title}) that has unfilled required fields or validation errors.\n"
         f"Allowlisted Unfilled Fields:\n{json.dumps(field_summary, indent=2)}\n\n"
-        f"For each field idx in Allowlisted Unfilled Fields, read the visual screenshot and context_text to determine:\n"
+        f"For each field idx in Allowlisted Unfilled Fields, read the visual screenshot, context_text, and error_message to determine:\n"
         f"1. 'inferred_question': the exact question label being asked.\n"
-        f"2. 'suggested_value': the accurate answer for Candidate Name (if 'combobox' or 'select', keep it short like 'Yes', 'No', 'LinkedIn', 'Austin, TX', 'Texas', '<EEO option from profile>').\n"
+        f"2. 'suggested_value': the accurate answer for Candidate Name (if 'combobox' or 'select', keep it short like 'Yes', 'No', 'LinkedIn', 'Austin, TX', 'Texas', '<EEO option from profile>'; if error_message says number is too large or invalid format, provide a clean numeric value like '0').\n"
         f"Return JSON only: {{\"repairs\": [{{\"idx\": 0, \"inferred_question\": \"...\", \"suggested_value\": \"...\"}}]}}"
     )
 
-    msg: Dict[str, Any] = {"role": "user", "content": vision_prompt}
-    if b64_img:
-        msg["images"] = [b64_img]
-
-    payload = {
-        "model": VISION_MODEL if b64_img else TEXT_MODEL,
-        "messages": [msg],
-        "format": "json",
-        "stream": False,
-        "options": {"temperature": 0.1, "num_predict": 350},
-    }
-
     repairs_list: List[Dict[str, Any]] = []
-    try:
-        req = urllib.request.Request(
-            f"{OLLAMA_BASE_URL}/api/chat",
-            data=json.dumps(payload).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=14.0) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            raw_content = data.get("message", {}).get("content", "{}")
-            parsed = json.loads(raw_content)
-            repairs_list = parsed.get("repairs") or []
-    except Exception:
-        repairs_list = []
+    models_to_try = [(VISION_MODEL, True, 20.0), (TEXT_MODEL, False, 8.0)] if b64_img else [(TEXT_MODEL, False, 8.0)]
+    for mdl_name, use_img, t_out in models_to_try:
+        msg: Dict[str, Any] = {"role": "user", "content": vision_prompt}
+        if use_img and b64_img:
+            msg["images"] = [b64_img]
+        payload = {
+            "model": mdl_name,
+            "messages": [msg],
+            "format": "json",
+            "stream": False,
+            "options": {"temperature": 0.1, "num_predict": 350},
+        }
+        try:
+            req = urllib.request.Request(
+                f"{OLLAMA_BASE_URL}/api/chat",
+                data=json.dumps(payload).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=t_out) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                raw_content = data.get("message", {}).get("content", "{}")
+                parsed = json.loads(raw_content)
+                if isinstance(parsed, dict):
+                    repairs_list = parsed.get("repairs") or parsed.get("fields") or parsed.get("questions") or []
+                elif isinstance(parsed, list):
+                    repairs_list = parsed
+                if repairs_list:
+                    break
+        except Exception:
+            continue
 
     repairs_by_idx: Dict[int, Dict[str, Any]] = {}
     for r_item in repairs_list:
@@ -442,12 +460,21 @@ def heal_unfilled_or_error_fields_with_vision(
             field_name=bf["name"] or bf["id"],
         )
         if bf["tag"] == "textarea":
-            # Never let a 3B/7B local model write free-form <textarea> essays; strictly use STAR bank -> gemini-2.5-flash
-            final_val = det_ans or qe.generate_custom_essay_with_backoff(
-                prompt_label=inferred_q,
-                company=company,
-                job_title=job_title,
-            )
+            err_low = (bf.get("errorText") or "").lower()
+            curr_val = (bf.get("currentValue") or "").strip()
+            if curr_val and ("illegal character" in err_low or "invalid character" in err_low or any(ch in curr_val for ch in '<>[]"{}\\')):
+                final_val = (
+                    curr_val.replace("“", "").replace("”", "").replace('"', "")
+                    .replace("[", "(").replace("]", ")").replace("{", "(").replace("}", ")")
+                    .replace("<", "").replace(">", "").replace("\\", " ")
+                )
+            else:
+                # Never let a 3B/7B local model write free-form <textarea> essays; strictly use STAR bank -> gemini-2.5-flash
+                final_val = det_ans or qe.generate_custom_essay_with_backoff(
+                    prompt_label=inferred_q,
+                    company=company,
+                    job_title=job_title,
+                )
         else:
             # Strict compliance guardrail: Ollama NEVER overrides Yes/No, EEO, 18+, Work Auth, or Sponsorship answers.
             # However, if an <input> has an active validation error AND qe.answer_question() returns the exact same string
@@ -612,14 +639,59 @@ def heal_unfilled_or_error_fields_with_vision(
                     "value": matched_opt,
                     "type": "select",
                 })
+            elif bf["tag"] == "workday_prompt_input":
+                loc = page.locator(sel).first
+                if loc.count() > 0 and loc.is_visible():
+                    q_term = final_val
+                    if "State University" in q_term.lower() or "school" in inferred_q.lower():
+                        q_term = "State University"
+                    elif "business" in q_term.lower() or "field of study" in inferred_q.lower():
+                        q_term = "Business Administration"
+                    elif "hear about" in inferred_q.lower() or "source" in inferred_q.lower():
+                        q_term = "LinkedIn"
+                    loc.scroll_into_view_if_needed(timeout=2000)
+                    loc.click(timeout=2000)
+                    loc.fill("")
+                    loc.press_sequentially(q_term[:45], delay=random.randint(40, 75))
+                    loc.press("Enter")
+                    page.wait_for_timeout(900)
+                    p_opt = page.locator(
+                        "[data-automation-id='activeListContainer'] [data-automation-id='promptOption'], "
+                        "[data-automation-id='promptLeafNode'], li[role='option']"
+                    ).first
+                    if p_opt.count() > 0 and p_opt.is_visible():
+                        chosen_p = (p_opt.inner_text() or q_term).strip()
+                        p_opt.click()
+                        page.wait_for_timeout(400)
+                        healed_count += 1
+                        report["fields_filled"].append({
+                            "field": bf["id"] or bf["name"] or bf["healKey"],
+                            "label": f"[Ollama Vision Healed] {inferred_q[:70]}",
+                            "value": chosen_p[:100],
+                            "type": "workday_prompt",
+                        })
+                    else:
+                        loc.fill("")
+                    page.keyboard.press("Escape")
             else:
                 clean_txt = QuestionEngine._clean_natural_english(final_val)
+                clean_txt = (
+                    clean_txt.replace("“", "").replace("”", "").replace('"', "")
+                    .replace("[", "(").replace("]", ")").replace("{", "(").replace("}", ")")
+                    .replace("<", "").replace(">", "").replace("\\", " ")
+                )
                 loc = page.locator(sel).first
                 if loc.count() > 0:
                     loc.scroll_into_view_if_needed(timeout=2000)
                     loc.click(timeout=2000)
                     loc.fill("")
-                    loc.press_sequentially(clean_txt, delay=random.randint(35, 70))
+                    if len(clean_txt) <= 120 and "\n" not in clean_txt:
+                        loc.press_sequentially(clean_txt, delay=random.randint(35, 70))
+                    else:
+                        try:
+                            page.keyboard.insert_text(clean_txt)
+                        except Exception:
+                            loc.fill(clean_txt)
                     healed_count += 1
                     report["fields_filled"].append({
                         "field": bf["id"] or bf["name"] or bf["healKey"],
@@ -750,9 +822,10 @@ def diagnose_blocking_error_with_vision(
             reqInputs.forEach(inp => {
                 if (inp.offsetParent === null) return;
                 if (inp.type === 'hidden' || inp.type === 'submit' || inp.type === 'button') return;
+                let wrap = inp.closest('[data-automation-id*="formField"], [data-testid="field"], .field, .application-question, .form-group, fieldset') || inp.parentElement;
+                if (wrap && wrap.querySelector('[data-automation-id="selectedItem"]')) return;
                 const val = (inp.value || '').trim();
                 if (!val) {
-                    let wrap = inp.closest('[data-automation-id*="formField"], [data-testid="field"], .field, .application-question, .form-group, fieldset') || inp.parentElement;
                     let labelText = '';
                     if (wrap) {
                         const lbl = wrap.querySelector('label, legend, [data-automation-id="formLabel"]');
@@ -777,14 +850,18 @@ def diagnose_blocking_error_with_vision(
     except Exception:
         dom_findings = []
 
-    # 4. Read error screenshot and consult Ollama Vision
+    # 4. Capture a fast viewport PNG for Ollama Vision (avoid sending 5000px full-page strips that time out Vision encoding)
     b64_img = ""
-    if screenshot_path and os.path.exists(screenshot_path):
-        try:
-            with open(screenshot_path, "rb") as f:
-                b64_img = base64.b64encode(f.read()).decode("utf-8")
-        except Exception:
-            pass
+    try:
+        vp_bytes = page.screenshot(type="png", full_page=False)
+        b64_img = base64.b64encode(vp_bytes).decode("utf-8")
+    except Exception:
+        if screenshot_path and os.path.exists(screenshot_path):
+            try:
+                with open(screenshot_path, "rb") as f:
+                    b64_img = base64.b64encode(f.read()).decode("utf-8")
+            except Exception:
+                pass
 
     diagnosed_questions: List[Dict[str, Any]] = []
     error_summary = ""
@@ -805,47 +882,56 @@ def diagnose_blocking_error_with_vision(
             f'{{"summary": "1-2 sentence explanation of the failure", "blocking_questions": [{{"question": "...", "error_message": "...", "suggested_answer": "..."}}]}}'
         )
 
-        msg: Dict[str, Any] = {"role": "user", "content": prompt}
-        if b64_img:
-            msg["images"] = [b64_img]
+        models_to_try = [(VISION_MODEL, True, 20.0), (TEXT_MODEL, False, 8.0)] if b64_img else [(TEXT_MODEL, False, 8.0)]
+        for mdl_name, use_img, t_out in models_to_try:
+            msg: Dict[str, Any] = {"role": "user", "content": prompt}
+            if use_img and b64_img:
+                msg["images"] = [b64_img]
+            payload = {
+                "model": mdl_name,
+                "messages": [msg],
+                "format": "json",
+                "stream": False,
+                "options": {"temperature": 0.1, "num_predict": 400},
+            }
+            try:
+                req = urllib.request.Request(
+                    f"{OLLAMA_BASE_URL}/api/chat",
+                    data=json.dumps(payload).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=t_out) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                    raw_content = data.get("message", {}).get("content", "{}")
+                    parsed = json.loads(raw_content)
+                    if isinstance(parsed, dict):
+                        error_summary = parsed.get("summary") or parsed.get("error") or error_summary
+                        diagnosed_questions = parsed.get("blocking_questions") or parsed.get("questions") or parsed.get("repairs") or []
+                    if diagnosed_questions:
+                        break
+            except Exception:
+                continue
 
-        payload = {
-            "model": VISION_MODEL if b64_img else TEXT_MODEL,
-            "messages": [msg],
-            "format": "json",
-            "stream": False,
-            "options": {"temperature": 0.1, "num_predict": 400},
-        }
-
-        try:
-            req = urllib.request.Request(
-                f"{OLLAMA_BASE_URL}/api/chat",
-                data=json.dumps(payload).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
-            with urllib.request.urlopen(req, timeout=16.0) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-                raw_content = data.get("message", {}).get("content", "{}")
-                parsed = json.loads(raw_content)
-                error_summary = parsed.get("summary") or ""
-                diagnosed_questions = parsed.get("blocking_questions") or []
-        except Exception:
-            pass
-
-    # 5. Deterministic fallback if Ollama was unavailable
+    # 5. Deterministic fallback using QuestionEngine if Ollama was unavailable
     if not diagnosed_questions and dom_findings:
+        qe_fallback = QuestionEngine()
         for df in dom_findings:
             q_lbl = df.get("question_label") or "Form Field"
             err_msg = df.get("error_text") or "Validation error"
-            low_q = q_lbl.lower()
-            sugg = "Yes" if any(w in low_q for w in ("18", "authoriz", "eligible", "citizen", "background")) else (
-                "No" if any(w in low_q for w in ("sponsor", "visa", "felony", "non-compete", "relative")) else "Needs candidate input"
+            det_sugg = qe_fallback.answer_question(
+                label=q_lbl,
+                field_type=df.get("tag") or "text",
+                options=[],
+                company=company,
+                job_title=job_title,
+                required=True,
+                field_name=df.get("field_name") or "",
             )
             diagnosed_questions.append({
                 "question": q_lbl,
                 "error_message": err_msg,
-                "suggested_answer": sugg,
+                "suggested_answer": det_sugg or "Needs candidate input",
             })
         if not error_summary:
             error_summary = f"Application blocked by {len(diagnosed_questions)} validation error(s) on page."

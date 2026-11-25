@@ -289,7 +289,10 @@ def list_jobs() -> list:
 
 def update_job_status(dedup_key: str, status: str):
     with sqlite3.connect(DB_PATH) as conn:
+        row = conn.execute("SELECT url FROM jobs WHERE dedup_key = ?", (dedup_key,)).fetchone()
         conn.execute("UPDATE jobs SET status = ? WHERE dedup_key = ?", (status, dedup_key))
+        if row and row[0] and status in ("APPLIED", "HIDDEN"):
+            conn.execute("UPDATE jobs SET status = ? WHERE url = ?", (status, row[0]))
 
 def update_resume_catered(dedup_key: str):
     now_iso = datetime.now(timezone.utc).isoformat()

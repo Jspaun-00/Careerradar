@@ -209,36 +209,51 @@ async def api_compile_resume_pdf(payload: dict = Body(...)):
     out_filename = f"Resume_Candidate Name_{clean_title}.pdf"
 
     try:
-        async with httpx.AsyncClient(follow_redirects=True, timeout=90.0) as client:
-            resp = await client.post(
-                webhook_url,
-                json={"markdown": markdown_text, "jobTitle": clean_title},
-                headers={"Content-Type": "application/json"}
-            )
-
-        if resp.status_code != 200:
-            return JSONResponse(
-                status_code=502,
-                content={
-                    "status": "error",
-                    "message": f"Google Apps Script returned status {resp.status_code}: {resp.text[:300]}"
-                }
-            )
-
-        try:
-            data = resp.json()
-        except Exception:
-            return JSONResponse(
-                status_code=502,
-                content={"status": "error", "message": f"Invalid JSON response from Apps Script: {resp.text[:300]}"}
-            )
-
-        if data.get("status") != "success" or not data.get("pdfBase64"):
-            err_msg = data.get("message") or data.get("error") or "Unknown error returned by Apps Script."
-            return JSONResponse(
-                status_code=502,
-                content={"status": "error", "message": f"Apps Script error: {err_msg}"}
-            )
+        import asyncio
+        last_err_msg = ""
+        data = None
+        for attempt in range(1, 4):
+            try:
+                async with httpx.AsyncClient(follow_redirects=True, timeout=90.0) as client:
+                    resp = await client.post(
+                        webhook_url,
+                        json={"markdown": markdown_text, "jobTitle": clean_title},
+                        headers={"Content-Type": "application/json"}
+                    )
+                if resp.status_code != 200:
+                    last_err_msg = f"Google Apps Script returned status {resp.status_code}: {resp.text[:300]}"
+                    if attempt < 3:
+                        await asyncio.sleep(2 * attempt)
+                        continue
+                    return JSONResponse(status_code=502, content={"status": "error", "message": last_err_msg})
+                try:
+                    data = resp.json()
+                except Exception:
+                    last_err_msg = f"Invalid JSON response from Apps Script: {resp.text[:300]}"
+                    if attempt < 3:
+                        await asyncio.sleep(2 * attempt)
+                        continue
+                    return JSONResponse(status_code=502, content={"status": "error", "message": last_err_msg})
+                if data.get("status") != "success" or not data.get("pdfBase64"):
+                    err_msg = data.get("message") or data.get("error") or "Unknown error returned by Apps Script."
+                    last_err_msg = f"Apps Script error: {err_msg}"
+                    if attempt < 3:
+                        await asyncio.sleep(2 * attempt)
+                        continue
+                    return JSONResponse(status_code=502, content={"status": "error", "message": last_err_msg})
+                break
+            except httpx.TimeoutException:
+                last_err_msg = "Request to Google Apps Script timed out after 90 seconds."
+                if attempt < 3:
+                    await asyncio.sleep(2 * attempt)
+                    continue
+                return JSONResponse(status_code=504, content={"status": "error", "message": last_err_msg})
+            except Exception as req_err:
+                last_err_msg = f"Failed to proxy PDF compilation: {str(req_err)}"
+                if attempt < 3:
+                    await asyncio.sleep(2 * attempt)
+                    continue
+                return JSONResponse(status_code=500, content={"status": "error", "message": last_err_msg})
 
         # Save compiled PDF (and optional Phase 7 Workday payload) directly into auto_applier/compiled_resumes
         saved_pdf_path = ""

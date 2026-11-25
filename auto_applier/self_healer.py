@@ -143,27 +143,52 @@ class SelfHealer:
                 if ("male" in low or "man" in low) and not any(x in low for x in ("female", "woman", "trans", "non-binary", "nonbinary")):
                     return i
 
+        # 2e. Explicit Yes / No / Agreement priority BEFORE generic substring matching
+        # (prevents t_low='no' from matching 'not', 'know', 'acknowledge', or 'technology' inside a 'Yes' option!)
+        if t_low in ("no", "false"):
+            for i, raw, low in clean:
+                if low == "no":
+                    return i
+            for i, raw, low in clean:
+                if (
+                    (
+                        low.startswith("no,")
+                        or low.startswith("no ")
+                        or low.startswith("no -")
+                        or low.startswith("no-")
+                        or "do not" in low
+                        or "don't" in low
+                        or "don’t" in low
+                        or "does not" in low
+                        or "never" in low
+                        or "none" in low
+                        or low in ("n/a", "not applicable")
+                    )
+                    and not low.startswith("yes")
+                    and not low.startswith("i identify as a veteran")
+                ):
+                    return i
+            return None
+
+        if t_low in ("yes", "i agree", "acknowledge"):
+            for i, raw, low in clean:
+                if low in ("yes", "i agree", "acknowledge", "i acknowledge"):
+                    return i
+            for i, raw, low in clean:
+                if (low.startswith("yes") or "agree" in low or "acknowledge" in low or "opt-in" in low or "opt in" in low) and not low.startswith("no"):
+                    return i
+            if len(clean) == 1:
+                return clean[0][0]
+
         # 3. Starts-with match (avoids "Accelerated Master's" when looking for "Master's")
         for i, raw, low in clean:
             if low.startswith(t_low):
                 return i
 
-        # 4. Substring containment
-        for i, raw, low in clean:
-            if t_low in low or low in t_low:
-                return i
-
-        # 5. Yes / No / Agreement fallback
-        if t_low in ("yes", "i agree", "acknowledge"):
+        # 4. Substring containment (only when target is at least 3 chars so 'no' never matches 'not')
+        if len(t_low) >= 3:
             for i, raw, low in clean:
-                if low.startswith("yes") or "agree" in low or "acknowledge" in low or "read" in low:
-                    return i
-            if len(clean) == 1:
-                return clean[0][0]
-
-        if t_low == "no":
-            for i, raw, low in clean:
-                if low == "no" or low.startswith("no,") or low.startswith("no "):
+                if t_low in low or (len(low) >= 3 and low in t_low):
                     return i
 
         # 6. Location / State hub fallback when combobox options only list specific hubs or 'Another State in the US'

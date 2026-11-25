@@ -110,7 +110,7 @@ class QuestionEngine:
         [max(150000, salary_min), min(0, salary_max)] (so J&J's $127k-$218.5k -> 173000).
         Otherwise falls back to desired_salary_target (0).
         """
-        prefs = self.profile.get("preferences", {})
+        prefs = self.profile.get("work_preferences") or self.profile.get("preferences") or {}
         default_target = int(prefs.get("desired_salary_target", 0))
         if not company and not job_title:
             return default_target
@@ -353,6 +353,18 @@ class QuestionEngine:
             return self.match_option(contact["country"], options) if options else contact["country"]
         if "address line 2" in short_low:
             return ""
+        if (
+            "address city" in short_low
+            or "current city" in short_low
+            or short_low in ("city", "city*")
+            or ("enter" in short_low and "city" in short_low and "state" not in short_low)
+        ):
+            return self.match_option(contact["city"], options) if options else contact["city"]
+        if (
+            "address state" in short_low
+            or "current state" in short_low
+        ):
+            return self.match_option(contact["state_full"], options) if options else contact["state_full"]
         if "address from which you plan on working" in low:
             if "relocating" in low and self._is_relocation_needed_for_job(company, job_title):
                 return "relocating"
@@ -658,22 +670,39 @@ class QuestionEngine:
             return "No" if ("did a current" in low or "do you know" in low) and required else ("Not applicable" if required else "")
 
         # --- 8. Company History, Clearance, Export Controls, Conflict of Interest ---
-        if "clearance" in low and ("hold an active" in low or "eligibility" in low or "eligible to obtain" in low):
+        if "clearance" in low or "polygraph" in low:
+            is_eligibility_only = (
+                ("eligib" in low or "able to obtain" in low or "willing to obtain" in low or "obtain and maintain" in low)
+                and "ever held" not in low
+                and "currently hold" not in low
+                and "clearance level" not in low
+                and "polygraph" not in low
+            )
+            if is_eligibility_only:
+                if options:
+                    for opt in options:
+                        ol = opt.lower()
+                        if "eligible" in ol and "hold" not in ol and "active" not in ol:
+                            return opt
+                        if "n/a" in ol or "never held" in ol:
+                            return opt
+                return self.match_option("Yes", options) if options else "Yes"
             if options:
                 for opt in options:
-                    ol = opt.lower()
-                    if "eligible" in ol and "hold" not in ol:
+                    ol = opt.strip().lower()
+                    if (
+                        ol == "no"
+                        or ol.startswith("no,")
+                        or ol.startswith("no ")
+                        or "never" in ol
+                        or "none" in ol
+                        or "n/a" in ol
+                        or "not applicable" in ol
+                        or "do not hold" in ol
+                        or "not held" in ol
+                    ):
                         return opt
-                    if "n/a" in ol or "never held" in ol:
-                        return opt
-            return self.match_option("Yes", options) if options else "Yes"
-
-        if "what clearance level" in low or "held a u.s. security clearance in the past" in low:
-            if options:
-                for opt in options:
-                    if "n/a" in opt.lower() or "never" in opt.lower() or "none" in opt.lower():
-                        return opt
-            return "N/A"
+            return self.match_option("No", options) if options else ("N/A" if "level" in low or "which" in low or "type" in low else "No")
 
         if "school location" in low:
             return "Main Campus, LA"
@@ -717,14 +746,22 @@ class QuestionEngine:
             or ("current or former" in low and any(w in low for w in ("employee", "intern", "vendor", "contractor", "temp")))
             or "previously employed" in low
             or "previously worked for" in low
+            or "previously worked at" in low
             or "ever worked for" in low
+            or "ever worked at" in low
+            or "worked at " in low
             or "former employee" in low
             or "worked as an employee or contractor" in low
             or "working as a contractor" in low
             or "worked as a contractor" in low
+            or "as a contractor" in low
+            or "contingent worker" in low
+            or "performed services" in low
+            or "affiliates in any capacity" in low
+            or "subsidiaries or affiliates" in low
         ):
             comp_low = (company or "").strip().lower()
-            named_other = any(other_co in low for other_co in ("alphabet", "google", "capital one", "deloitte", "pwc", "kpmg", "ernst", "deutsche telekom", "softbank", "authorized dealer"))
+            named_other = any(other_co in low for other_co in ("alphabet", "google", "capital one", "deloitte", "pwc", "kpmg", "ernst", "deutsche telekom", "softbank", "authorized dealer", "northrop", "expedia", "anduril", "crowdstrike", "visa", "amgen", "adyen"))
             is_prior_employer = (not named_other) and any(emp in comp_low for emp in ("amazon", "aws", "boeing", "employer-b", "Employer C"))
             ans = "Yes" if is_prior_employer else "No"
             return self.match_option(ans, options) if options else ans
@@ -744,6 +781,12 @@ class QuestionEngine:
             or "prevent you from performing" in low
             or "prevent you from working" in low
             or "conflict of interest" in low
+            or "outside employment" in low
+            or "engage in any outside" in low
+            or "false claims act" in low
+            or "found liable" in low
+            or "violation of the civil" in low
+            or "suspended or debarred" in low
             or "relatives" in low
             or "family member" in low
             or "immediate family" in low
@@ -768,6 +811,8 @@ class QuestionEngine:
             or "current employee" in low
             or "are you a current " in low
             or "worked for the us government" in low
+            or "worked for the u.s. government" in low
+            or "employed by the u.s. government" in low
             or "government employment" in low
             or "employee of a u.s." in low
             or "government agency" in low
@@ -802,6 +847,9 @@ class QuestionEngine:
         if (
             "arbitration" in low
             or "ai policy" in low
+            or "authenticity and originality" in low
+            or "originality of responses" in low
+            or "value the authenticity" in low
             or "terms and privacy" in low
             or "privacy policy" in low
             or "i confirm i have read" in low
@@ -852,7 +900,7 @@ class QuestionEngine:
 
         if "highest level of education" in low or "degree" in low:
             if options:
-                for kw in ("master", "mba", "graduate"):
+                for kw in ("mba", "business administration", "m.b.a", "master's", "masters", "master", "graduate"):
                     for opt in options:
                         if kw in opt.lower():
                             return opt
@@ -880,19 +928,54 @@ class QuestionEngine:
             return prefs["referral_source_default"]
 
         # --- 12. EEO / Demographics ---
-        if fname in ("gender", "eeo[gender]") or "gender" in short_low:
+        if fname in ("gender", "eeo[gender]") or "gender" in fname or "gender" in short_low:
             return self.match_option(eeo["gender"], options) if options else eeo["gender"]
-        if fname == "hispanic_ethnicity" or "hispanic" in short_low or "latino" in short_low:
+        if fname == "hispanic_ethnicity" or "hispanic" in fname or "hispanic" in short_low or "latino" in short_low:
             return self.match_option(eeo["hispanic_ethnicity"], options) if options else eeo["hispanic_ethnicity"]
-        if fname in ("race", "eeo[race]") or "race" in short_low or "ethnic" in short_low:
+        if fname in ("race", "eeo[race]") or "ethnicity" in fname or "race" in short_low or "ethnic" in short_low:
             return self.match_option(eeo["race"], options) if options else eeo["race"]
         if ("spouse" in low or "family" in low or "dependent" in low or "domestic partner" in low) and ("veteran" in low or "military" in low or "armed forces" in low or "served" in low):
             return self.match_option("No", options) if options else "No"
-        if "served in the u.s. military" in low or "served in the military" in low or "section 4212" in low:
+        if (
+            "national guard" in low
+            or "reserves" in low
+            or "active duty" in low
+            or "current military status" in low
+            or "served in the u.s. military" in low
+            or "served in the military" in low
+            or "section 4212" in low
+        ):
+            if options:
+                for opt in options:
+                    ol = opt.strip().lower()
+                    if ol in ("no", "n/a", "not applicable", "none", "never served"):
+                        return opt
             return self.match_option(eeo["veteran_status"], options) if options else "No"
-        if fname in ("veteran_status", "eeo[veteran]") or "veteran" in short_low:
+        if (
+            fname in ("veteran_status", "eeo[veteran]")
+            or "veteran" in fname
+            or "veteran" in low
+            or "military connected" in low
+            or any("protected veteran" in o.lower() for o in options)
+        ):
             return self.match_option(eeo["veteran_status"], options) if options else eeo["veteran_status"]
-        if fname == "disability_status" or "disability" in short_low or "disabled" in short_low:
+        if any(
+            dei_k in low
+            for dei_k in (
+                "lgbtiq", "lgbtq", "sexual orientation", "transgender",
+                "caregiving", "childcare", "eldercare",
+                "neurodiverse", "attention deficit", "dyslexia", "autism",
+                "mental or physical health condition", "under-represented group", "underrepresented group",
+            )
+        ):
+            if options:
+                if "under-represented" in low or "underrepresented" in low or "sexual orientation" in low:
+                    for opt in options:
+                        if "prefer not" in opt.lower() or "decline" in opt.lower() or opt.strip().lower() == "no":
+                            return opt
+                return self.match_option("No", options) or self.match_option("Prefer not to say", options) or options[0]
+            return "No"
+        if fname == "disability_status" or "disability" in fname or "disability" in short_low or "disabled" in short_low:
             return self.match_option(eeo["disability_status"], options) if options else eeo["disability_status"]
 
         if "employee id" in short_low:
@@ -932,10 +1015,14 @@ class QuestionEngine:
         if is_polar_yes_no:
             neg_cues = (
                 "sponsorship", "visa", "conflict", "non-compete", "noncompete", "restrict", "covenant",
-                "felony", "convicted", "debarred", "government", "official", "auditor", "deloitte",
+                "outside employment", "engage in any outside", "false claims", "liable", "violation",
+                "felony", "convicted", "debarred", "suspended", "government", "official", "auditor", "deloitte",
                 "pwc", "kpmg", "ernst", "relatives", "family", "know anyone", "know any",
                 "employed by", "previously employed", "ever been an", "current or former",
-                "worked for", "previously", "interviewed", "applied", "accommodations", "adjustments",
+                "worked for", "worked at", "performed services", "contractor", "contingent",
+                "previously", "interviewed", "applied", "accommodations", "adjustments",
+                "national guard", "reserves", "active duty", "ever held a security clearance",
+                "lgbtiq", "lgbtq", "caregiving", "neurodiverse", "health condition",
                 "tax credit", "wotc", "work opportunity", "snap", "food stamps", "tanf", "afdc",
                 "supplemental security", "unemployment", "vocational rehabilitation", "ticket to work",
                 "empowerment zone", "rural renewal", "targeted group"

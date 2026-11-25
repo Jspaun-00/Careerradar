@@ -219,6 +219,14 @@ class WorkdayFiller:
             if self._is_authenticated(page):
                 break
             scope = self._get_active_auth_scope(page)
+            email_sso_btn = scope.locator(
+                "button:has-text('Sign in with email'), a:has-text('Sign in with email'), "
+                "button:has-text('Continue with email'), [data-automation-id='signInWithEmailButton']"
+            ).first
+            if email_sso_btn.count() > 0 and email_sso_btn.is_visible():
+                self._human_click(page, email_sso_btn)
+                page.wait_for_timeout(1500)
+                scope = self._get_active_auth_scope(page)
             auth_fields = scope.locator(
                 "input[data-automation-id='password'], input[type='password'], "
                 "button[data-automation-id='signInSubmitButton'], button[data-automation-id='createAccountSubmitButton'], "
@@ -682,6 +690,18 @@ class WorkdayFiller:
     def _authenticate_workday(self, page: Page, report: Dict[str, Any]) -> None:
         if self._is_authenticated(page):
             return
+
+        # Handle Workday SSO gate ('Sign in with Apple' / 'Sign in with Google' / 'Sign in with email')
+        try:
+            email_sso_btn = page.locator(
+                "button:has-text('Sign in with email'), a:has-text('Sign in with email'), "
+                "button:has-text('Continue with email'), [data-automation-id='signInWithEmailButton']"
+            ).first
+            if email_sso_btn.count() > 0 and email_sso_btn.is_visible():
+                self._human_click(page, email_sso_btn)
+                page.wait_for_timeout(1800)
+        except Exception:
+            pass
 
         contact = self.qe.profile["contact"]
         pmode = (contact.get("portal_email_mode") or "").lower()
@@ -1543,11 +1563,14 @@ class WorkdayFiller:
                 if "Select One" in cur_deg or cur_deg in ("GED", "High School"):
                     self._human_click(page, deg_btn)
                     page.wait_for_timeout(500)
+                    # Check MBA / Business Administration first before generic 'Master' so 'Master of Arts (MA)' isn't picked alphabetically before 'MBA'
                     mba_opt = page.locator(
                         "li[role='option']:not([aria-disabled='true']):has-text('MBA'), "
-                        "li[role='option']:not([aria-disabled='true']):has-text('Business Administration'), "
-                        "li[role='option']:not([aria-disabled='true']):has-text('Master')"
+                        "li[role='option']:not([aria-disabled='true']):has-text('M.B.A'), "
+                        "li[role='option']:not([aria-disabled='true']):has-text('Business Administration')"
                     ).first
+                    if mba_opt.count() == 0:
+                        mba_opt = page.locator("li[role='option']:not([aria-disabled='true']):has-text('Master')").first
                     if mba_opt.count() == 0:
                         mba_opt = page.locator("li[role='option']:not([aria-disabled='true']):has-text('Bachelor'), li[role='option']:not([aria-disabled='true'])").first
                     if mba_opt.count() > 0:
@@ -1745,21 +1768,36 @@ class WorkdayFiller:
                 # 1. Date Widget (e.g. Available Start Date OR Self-Identify Signature Date)
                 if c["hasDateMonth"] and _pass == 0:
                     try:
-                        m_disp = page.locator(f"{c_sel} [data-automation-id='dateSectionMonth-display']").first
-                        if m_disp.count() > 0 and "mm" in (m_disp.inner_text() or "").lower():
-                            m_disp.scroll_into_view_if_needed()
-                            m_disp.click()
-                            if "graduation" in raw_lbl.lower():
-                                dt = datetime(2022, 5, 15)
-                            elif "begin" in raw_lbl.lower() or "start" in raw_lbl.lower() or "available" in raw_lbl.lower():
-                                dt = future_start
-                            else:
-                                dt = today
-                            date_digits = dt.strftime("%m%d%Y") if c["hasDateDay"] else dt.strftime("%m%Y")
-                            page.keyboard.type(date_digits, delay=45)
-                            page.wait_for_timeout(300)
-                            made_change_in_pass = True
-                            report["fields_filled"].append({"field": c["aid"], "label": raw_lbl[:80], "value": date_digits, "type": "workday_date"})
+                        lbl_low_date = raw_lbl.lower()
+                        # Never auto-fill conditional military/government separation, leave, or 'if applicable' date fields
+                        is_conditional_skip_date = any(
+                            skip_k in lbl_low_date
+                            for skip_k in (
+                                "if applicable", "separation", "retirement", "terminal leave",
+                                "transition leave", "military", "government civilian", "discharge",
+                                "visa expiration", "work permit", "formerly employed", "previous employment",
+                            )
+                        )
+                        is_known_required_date = (
+                            ("*" in c["text"] or "required" in c["text"].lower())
+                            or any(k in lbl_low_date for k in ("date signed", "signature", "today", "start", "available", "begin", "graduation"))
+                        )
+                        if not is_conditional_skip_date and is_known_required_date:
+                            m_disp = page.locator(f"{c_sel} [data-automation-id='dateSectionMonth-display']").first
+                            if m_disp.count() > 0 and "mm" in (m_disp.inner_text() or "").lower():
+                                m_disp.scroll_into_view_if_needed()
+                                m_disp.click()
+                                if "graduation" in lbl_low_date:
+                                    dt = datetime(2022, 5, 15)
+                                elif "begin" in lbl_low_date or "start" in lbl_low_date or "available" in lbl_low_date:
+                                    dt = future_start
+                                else:
+                                    dt = today
+                                date_digits = dt.strftime("%m%d%Y") if c["hasDateDay"] else dt.strftime("%m%Y")
+                                page.keyboard.type(date_digits, delay=45)
+                                page.wait_for_timeout(300)
+                                made_change_in_pass = True
+                                report["fields_filled"].append({"field": c["aid"], "label": raw_lbl[:80], "value": date_digits, "type": "workday_date"})
                     except Exception:
                         pass
                     continue
@@ -1773,7 +1811,7 @@ class WorkdayFiller:
                             needs_open = "select one" in cur_btn_txt.lower()
                             if not needs_open and _pass == 0 and cur_btn_txt.lower() in ("yes", "no"):
                                 clean_q = re.sub(r"\b(Yes|No)\s*$", "", raw_lbl).strip()
-                                expected_yn = self.qe.answer_question(clean_q, "select", ["Yes", "No"], company, job_title, required=True)
+                                expected_yn = self.qe.answer_question(clean_q, "select", ["Yes", "No"], company, job_title, required=True, field_name=c.get("aid", ""))
                                 if expected_yn and expected_yn.strip().lower() != cur_btn_txt.lower():
                                     needs_open = True
                                     raw_lbl = clean_q
@@ -1786,15 +1824,21 @@ class WorkdayFiller:
                                     return Array.from(document.querySelectorAll('li[role="option"]:not([aria-disabled="true"])')).map(o => (o.innerText || '').trim()).filter(Boolean);
                                 }""")
                                 valid_opts = [o for o in opts if o.strip().lower() not in ("select one", "select an option", "--", "choose one")]
-                                ans = self.qe.answer_question(raw_lbl, "select", valid_opts or opts, company, job_title, required=True)
+                                ans = self.qe.answer_question(raw_lbl, "select", valid_opts or opts, company, job_title, required=True, field_name=c.get("aid", ""))
                                 clicked_opt = False
                                 if ans and opts:
                                     best_idx = self.healer._pick_best_option_index(opts, ans)
                                     if best_idx is None:
+                                        ans_low = ans.strip().lower()
                                         for i_o, o_txt in enumerate(opts):
-                                            if o_txt.strip().lower() not in ("select one", "select an option"):
-                                                best_idx = i_o
-                                                break
+                                            ol = o_txt.strip().lower()
+                                            if ol in ("select one", "select an option", "--", "choose one"):
+                                                continue
+                                            # Never fall back to a 'Yes' or 'I identify as a veteran' option when target intent is negative!
+                                            if ("no" in ans_low or "not " in ans_low) and (ol.startswith("yes") or ol.startswith("i identify as a veteran")):
+                                                continue
+                                            best_idx = i_o
+                                            break
                                     if best_idx is not None:
                                         opt_loc = page.locator("li[role='option']:not([aria-disabled='true'])").nth(best_idx)
                                         if opt_loc.count() > 0:

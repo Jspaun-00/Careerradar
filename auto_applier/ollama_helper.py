@@ -296,13 +296,19 @@ def heal_unfilled_or_error_fields_with_vision(
                 const rect = el.getBoundingClientRect();
                 if (rect.width < 20 || rect.height < 14 || rect.right < 0 || rect.bottom < 0) return;
 
-                // Check if already filled
+                // Check if already filled (unless the field currently has a validation error!)
                 const val = (el.value || '').trim();
                 const isCombo = el.getAttribute('role') === 'combobox';
                 const ctrl = el.closest('.select__control, [data-testid="select-controller"], .ashby-application-form-field-entry, [data-testid="field"]');
                 const ctrlText = ctrl ? (ctrl.innerText || '').trim() : '';
-                if (val && val.toLowerCase() !== 'select' && val.toLowerCase() !== 'select...') return;
-                if (isCombo && ctrlText) {
+                const wrap = el.closest('[data-automation-id^="formField-"], [data-testid="field"], .field, .application-question, .text-input-wrapper, .select, .checkbox, [class*="question"], .ashby-application-form-field-entry, fieldset, [class*="form-group"]') || el.parentElement?.parentElement;
+                const wrapText = wrap ? (wrap.innerText || '').replace(/\\s+/g, ' ').trim() : '';
+                const hasError = Boolean(
+                    el.getAttribute('aria-invalid') === 'true' ||
+                    (wrap && wrap.querySelector('[data-automation-id="errorMessage"], [data-automation-id="errorHeading"], [class*="error"], [id*="error"], [role="alert"]'))
+                );
+                if (val && val.toLowerCase() !== 'select' && val.toLowerCase() !== 'select...' && !hasError) return;
+                if (isCombo && ctrlText && !hasError) {
                     const lines = ctrlText.split('\\n').map(s => s.trim()).filter(Boolean);
                     const lastLine = lines[lines.length - 1] || '';
                     if (lastLine && !['select', 'select...', 'start typing...'].includes(lastLine.toLowerCase()) && !lastLine.endsWith('*') && !lastLine.endsWith('?')) {
@@ -311,13 +317,6 @@ def heal_unfilled_or_error_fields_with_vision(
                         if (hasSingleValue && (hasSingleValue.innerText || '').trim()) return;
                     }
                 }
-
-                const wrap = el.closest('[data-testid="field"], .field, .application-question, .text-input-wrapper, .select, .checkbox, [class*="question"], .ashby-application-form-field-entry, fieldset, [class*="form-group"]') || el.parentElement?.parentElement;
-                const wrapText = wrap ? (wrap.innerText || '').replace(/\\s+/g, ' ').trim() : '';
-                const hasError = Boolean(
-                    el.getAttribute('aria-invalid') === 'true' ||
-                    (wrap && wrap.querySelector('[class*="error"], [id*="error"], [role="alert"]'))
-                );
                 const isReq = Boolean(
                     el.required ||
                     el.getAttribute('aria-required') === 'true' ||
@@ -342,6 +341,7 @@ def heal_unfilled_or_error_fields_with_vision(
                     role: el.getAttribute('role') || '',
                     id: el.id || '',
                     name: el.getAttribute('name') || '',
+                    currentValue: val,
                     hasError,
                     contextText: wrapText.slice(0, 260),
                     options: opts
@@ -449,7 +449,66 @@ def heal_unfilled_or_error_fields_with_vision(
                 job_title=job_title,
             )
         else:
-            final_val = det_ans if (det_ans and det_ans != "Not applicable") else suggested_val
+            # Strict compliance guardrail: Ollama NEVER overrides Yes/No, EEO, 18+, Work Auth, or Sponsorship answers.
+            # However, if an <input> has an active validation error AND qe.answer_question() returns the exact same string
+            # that already failed on that field, use Vision's format-corrected suggestion instead of re-typing the broken value.
+            q_low = inferred_q.lower()
+            is_compliance_locked = (
+                (det_ans or "").strip().lower() in ("yes", "no")
+                or any(
+                    kw in q_low
+                    for kw in (
+                        "authorized to work",
+                        "legally authorized",
+                        "sponsorship",
+                        "visa",
+                        "18 years",
+                        "at least 18",
+                        "gender",
+                        "sex",
+                        "race",
+                        "ethnicity",
+                        "hispanic",
+                        "veteran",
+                        "disability",
+                        "handicap",
+                        "clearance",
+                        "citizen",
+                    )
+                )
+            )
+            use_vision_format_fix = False
+            if (
+                bf.get("hasError")
+                and bf["tag"] == "input"
+                and not is_combo_or_select
+                and not is_compliance_locked
+                and det_ans
+                and suggested_val
+            ):
+                curr_val = (bf.get("currentValue") or "").strip()
+                curr_digits = re.sub(r"\D", "", curr_val)
+                det_digits = re.sub(r"\D", "", det_ans)
+                already_failed_same = (
+                    (curr_val and det_ans.strip().lower() == curr_val.lower())
+                    or (curr_digits and det_digits and len(det_digits) >= 4 and curr_digits == det_digits)
+                    or any(
+                        (f.get("value") or "").strip().lower() == det_ans.strip().lower()
+                        for f in report.get("fields_filled", [])
+                        if f.get("type") in ("input", "text", "number")
+                        and (
+                            (bf.get("id") and bf["id"] in str(f.get("field", "")))
+                            or (f.get("label") and f["label"].lower()[:25] in q_low)
+                        )
+                    )
+                )
+                if already_failed_same and suggested_val.strip().lower() != det_ans.strip().lower():
+                    use_vision_format_fix = True
+
+            if use_vision_format_fix:
+                final_val = suggested_val
+            else:
+                final_val = det_ans if (det_ans and det_ans != "Not applicable") else suggested_val
             if not final_val or final_val == "Not applicable":
                 final_val = ask_ollama_question_fallback(
                     label=inferred_q,

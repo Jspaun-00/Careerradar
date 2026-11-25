@@ -234,11 +234,11 @@ class WorkdayFiller:
         # Load optional Phase 7 Workday tailored role descriptions matching this resume
         phase7_roles = self._load_phase7_roles(resume_path)
 
-        # 3. Walk through Workday's multi-step wizard (up to 12 steps)
+        # 3. Walk through Workday's multi-step wizard (up to 16 steps)
         last_step_text = ""
         same_step_repetition = 0
 
-        for step_iter in range(12):
+        for step_iter in range(16):
             page.wait_for_timeout(1500)
             if self._is_workday_submitted(page):
                 report["status"] = "submitted"
@@ -313,6 +313,13 @@ class WorkdayFiller:
                     diagnose_blocking_error_with_vision(page, company, job_title, "workday", report)
                 except Exception:
                     pass
+                if self._wait_for_human_or_step_advance(page, step_text, report, max_wait_sec=120):
+                    if self._is_workday_submitted(page) or report.get("status") == "submitted":
+                        report["status"] = "submitted"
+                        return
+                    same_step_repetition = 0
+                    last_step_text = ""
+                    continue
                 report["status"] = "validation_blocked"
                 return
 
@@ -364,6 +371,13 @@ class WorkdayFiller:
                         diagnose_blocking_error_with_vision(page, company, job_title, "workday", report)
                     except Exception:
                         pass
+                    if self._wait_for_human_or_step_advance(page, step_text, report, max_wait_sec=120):
+                        if self._is_workday_submitted(page) or report.get("status") == "submitted":
+                            report["status"] = "submitted"
+                            return
+                        same_step_repetition = 0
+                        last_step_text = ""
+                        continue
                     report["status"] = "validation_blocked"
                     return
 
@@ -399,6 +413,53 @@ class WorkdayFiller:
             else:
                 report["status"] = "auth_failed"
                 report["errors"].append("Failed to authenticate on Workday tenant")
+
+    def _wait_for_human_or_step_advance(
+        self, page: Page, current_step_text: str, report: Dict[str, Any], max_wait_sec: int = 120
+    ) -> bool:
+        """
+        Human-in-the-loop sentry when a Workday wizard step hits an unresolvable validation error:
+        - Condition A: progressBarActiveStep changes because the user manually edited the field and clicked Next.
+          Resets repetition counters and resumes auto-filling subsequent steps (Disclosures -> Self-Identify -> Review).
+        - Condition C: _is_workday_submitted(page) becomes True because the user completed the application.
+        - Intentionally omits auto-clicking Next when errorMessage count drops to 0 (prevents mid-typing submission).
+        """
+        try:
+            if page.is_closed():
+                return False
+        except Exception:
+            return False
+
+        abort_sig_file = os.path.join(BASE_DIR, "logs", "abort_previous_wait.signal")
+        base_step = (current_step_text or "").strip().lower()
+
+        for _ in range(max_wait_sec):
+            try:
+                if page.is_closed():
+                    return False
+                if os.path.exists(abort_sig_file):
+                    return False
+
+                # Condition C: Final submission confirmed
+                if self._is_workday_submitted(page):
+                    report["status"] = "submitted"
+                    return True
+
+                # Condition A: Active wizard step changed (human clicked Save and Continue / Next)
+                active_loc = page.locator("[data-automation-id='progressBarActiveStep']").first
+                cur_step = (active_loc.inner_text() if active_loc.count() > 0 else "").strip()
+                if cur_step and cur_step.lower() != base_step:
+                    page.wait_for_timeout(2000)
+                    report.setdefault("warnings", []).append(
+                        f"Human intervention advanced step from '{current_step_text}' to '{cur_step}' — resumed auto-fill."
+                    )
+                    return True
+
+                page.wait_for_timeout(1000)
+            except Exception:
+                return False
+
+        return False
 
     def _get_vault_credentials_for_url(self, url: str) -> List[Tuple[str, str]]:
         """Looks up tenant-specific saved Workday logins in workday_accounts.json."""

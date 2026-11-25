@@ -101,6 +101,47 @@ class QuestionEngine:
                 pass
         return True
 
+    def _resolve_target_salary_int(self, company: str, job_title: str) -> int:
+        """
+        Queries salary_min and salary_max from career_radar_v4.db when available.
+        Guards against hourly/corrupt scrapes: only computes the posted midpoint (rounded to nearest 1000)
+        when 80000 <= salary_min <= salary_max <= 400000.
+        If the posted range overlaps [150000, 0], clamps the midpoint into
+        [max(150000, salary_min), min(0, salary_max)] (so J&J's $127k-$218.5k -> 173000).
+        Otherwise falls back to desired_salary_target (0).
+        """
+        prefs = self.profile.get("preferences", {})
+        default_target = int(prefs.get("desired_salary_target", 0))
+        if not company and not job_title:
+            return default_target
+        import sqlite3
+        db_path = os.path.join(os.path.dirname(BASE_DIR), "career_radar_v4.db")
+        if os.path.exists(db_path):
+            try:
+                with sqlite3.connect(db_path) as conn:
+                    row = conn.execute(
+                        "SELECT salary_min, salary_max FROM jobs WHERE LOWER(company) = LOWER(?) AND LOWER(title) = LOWER(?) AND salary_min > 0 LIMIT 1",
+                        (company.strip(), job_title.strip())
+                    ).fetchone()
+                    if not row:
+                        row = conn.execute(
+                            "SELECT salary_min, salary_max FROM jobs WHERE LOWER(company) LIKE ? AND LOWER(title) LIKE ? ORDER BY (salary_min > 0 AND salary_max > 0) DESC LIMIT 1",
+                            (f"%{company.lower()[:12]}%", f"%{job_title.lower()[:15]}%")
+                        ).fetchone()
+                    if row:
+                        s_min = int(row[0] or 0)
+                        s_max = int(row[1] or 0)
+                        if 80000 <= s_min <= s_max <= 400000:
+                            low_bound = max(150000, s_min)
+                            high_bound = min(0, s_max)
+                            if low_bound <= high_bound:
+                                raw_mid = int(round(((s_min + s_max) / 2.0) / 1000.0) * 1000)
+                                clamped = max(low_bound, min(high_bound, raw_mid))
+                                return int(round(clamped / 1000.0) * 1000)
+            except Exception:
+                pass
+        return default_target
+
     @staticmethod
     def _normalize_label(text: str) -> str:
         cleaned = re.sub(r"[\*\✱\n\r\t]+", " ", text or "").strip().lower()
@@ -788,11 +829,13 @@ class QuestionEngine:
         if not is_essay_prompt and ("salary" in low or "compensation" in low or "pay expectation" in low):
             if "within the posted salary band" in low:
                 return self.match_option("Yes", options) if options else "Yes"
+            is_hourly = any(h in low for h in ("hourly", "per hour", "/hr", "hr rate", "hour rate"))
+            target_sal_str = "85" if is_hourly else str(self._resolve_target_salary_int(company, job_title))
             if options:
-                return self.match_option(str(prefs["desired_salary_target"]), options) or options[-1]
-            if field_type == "number":
-                return str(prefs["desired_salary_target"])
-            return prefs["desired_salary_text"]
+                return self.match_option(target_sal_str, options) or self.match_option(str(prefs["desired_salary_target"]), options) or options[-1]
+            if field_type == "textarea":
+                return prefs["desired_salary_text"]
+            return target_sal_str
 
         # --- 11. Years of Experience & Education ---
         if "years of experience" in low or "how many years" in low or ("do you have" in low and "years of" in low and options):

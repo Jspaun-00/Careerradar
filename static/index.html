@@ -2179,24 +2179,50 @@
       const submitMode = modeSelect ? modeSelect.value : "submit";
       const btn = document.getElementById("runBatchQueueBtn");
       window._batchQueueRunning = true;
+      console.log(`[BatchQueue] Starting automatic application queue with ${candidates.length} candidate jobs.`);
 
       for (let i = 0; i < candidates.length; i++) {
         const j = candidates[i];
+        console.log(`[BatchQueue] (${i + 1}/${candidates.length}) Processing: ${j.company} - ${j.title} (dedup: ${j.dedup_key})`);
         if (btn) {
           btn.disabled = true;
           btn.textContent = `⏳ Queue [${i + 1}/${candidates.length}]: ${j.company.slice(0, 14)}...`;
         }
 
-        if (j.resume_catered) {
-          await executePlaywrightAutoApply(j.dedup_key, submitMode);
-        } else {
-          // Wait for Gemini Gem -> PDF -> Playwright Auto-Apply chain to complete for this job
-          await new Promise((resolve) => {
-            window._batchQueueResolvers = window._batchQueueResolvers || {};
-            window._batchQueueResolvers[j.dedup_key] = resolve;
-            triggerCaterResume(j.dedup_key, true, submitMode);
-          });
+        try {
+          if (j.resume_catered) {
+            console.log(`[BatchQueue] (${i + 1}/${candidates.length}) Resume already catered for ${j.company}. Launching auto-applier directly...`);
+            await executePlaywrightAutoApply(j.dedup_key, submitMode);
+          } else {
+            console.log(`[BatchQueue] (${i + 1}/${candidates.length}) Triggering resume tailor & PDF compilation for ${j.company}...`);
+            await new Promise((resolve) => {
+              let resolved = false;
+              const finish = () => {
+                if (!resolved) {
+                  resolved = true;
+                  if (queueTimeout) clearTimeout(queueTimeout);
+                  if (window._batchQueueResolvers && window._batchQueueResolvers[j.dedup_key]) {
+                    delete window._batchQueueResolvers[j.dedup_key];
+                  }
+                  resolve();
+                }
+              };
+              // 240-second safety timeout so Gemini or PDF compilation can never stall the queue indefinitely
+              const queueTimeout = setTimeout(() => {
+                console.warn(`[BatchQueue] Safety timeout (240s) elapsed for ${j.company} (${j.dedup_key}). Advancing queue...`);
+                finish();
+              }, 240000);
+
+              window._batchQueueResolvers = window._batchQueueResolvers || {};
+              window._batchQueueResolvers[j.dedup_key] = finish;
+              triggerCaterResume(j.dedup_key, true, submitMode);
+            });
+          }
+        } catch (queueErr) {
+          console.error(`[BatchQueue] Error processing ${j.company}:`, queueErr);
         }
+
+        console.log(`[BatchQueue] (${i + 1}/${candidates.length}) Finished processing ${j.company}.`);
 
         // Apply inter-application pacing jitter before next item in queue
         if (i < candidates.length - 1) {
@@ -2205,6 +2231,7 @@
           const waitSec = spMode === "natural"
             ? Math.floor(180 + Math.random() * 300) // 3 to 8 minutes randomized jitter
             : Math.floor(4 + Math.random() * 3);    // 4 to 7 seconds interactive spacing
+          console.log(`[BatchQueue] Pacing cooldown (${waitSec}s) before next role...`);
           for (let rem = waitSec; rem > 0; rem--) {
             if (btn) btn.textContent = `⏱️ PacingCooldown (${rem}s) -> Next [${i + 2}/${candidates.length}]`;
             await new Promise(r => setTimeout(r, 1000));
@@ -2212,6 +2239,7 @@
         }
       }
 
+      console.log(`[BatchQueue] Batch auto-apply queue completed all ${candidates.length} items!`);
       window._batchQueueRunning = false;
       if (btn) {
         btn.disabled = false;

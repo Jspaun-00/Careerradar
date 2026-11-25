@@ -460,20 +460,46 @@ class QuestionEngine:
                 or "permitted to work" in low
                 or "legally permitted" in low
             )
-            and "without " in low
+            and ("without " in low or "without current" in low or "without restriction" in low)
         )
-        if not is_auth_without_sponsorship and (
-            (("sponsorship" in low or "visa" in low or "h-1b" in low or "h1b" in low or "opt" in low or "cpt" in low or "immigration" in low) and ("require" in low or "need" in low or "future" in low or "status" in low or "seek" in low))
-            or "now or in the future, require" in low
-            or "now, or in the future, require" in low
-            or "require the support of" in low
-            or "maintain that authorization" in low
-            or "extend your current work authorization" in low
-            or "currently on a visa" in low
-            or "require immigration sponsorship" in low
-            or "require employment sponsorship" in low
-            or "require visa sponsorship" in low
-        ):
+        is_sponsorship_or_support_q = (
+            not is_auth_without_sponsorship and (
+                # Explicit sponsorship / visa / immigration terms with requirement cues
+                (
+                    any(k in low for k in ("sponsorship", "sponsor", "visa", "h-1b", "h1b", "opt", "cpt", "immigration"))
+                    and any(k in low for k in ("require", "need", "future", "status", "seek", "transfer", "petition", "support"))
+                )
+                # Workday & corporate employer/company support phrasing
+                or "employer support" in low
+                or "company support" in low
+                or "immigration-related support" in low
+                or "immigration support" in low
+                or "visa support" in low
+                or "support to obtain" in low
+                or "support to maintain" in low
+                or "obtain or maintain authorization" in low
+                or "obtain or maintain work authorization" in low
+                or "attain or maintain authorization" in low
+                or "attain or maintain work authorization" in low
+                or "maintain that authorization" in low
+                or "extend your current work authorization" in low
+                or "require the support of" in low
+                or "now or in the future, require" in low
+                or "now, or in the future, require" in low
+                or "now or in the future require" in low
+                or "require immigration sponsorship" in low
+                or "require employment sponsorship" in low
+                or "require visa sponsorship" in low
+                or "currently on a visa" in low
+                or bool(re.search(r"\b(?:require|need)[a-z\s]*sponsorship\b", low))
+                or bool(re.search(r"\b(?:require|need)[a-z\s]*visa\b", low))
+                or (
+                    bool(re.search(r"\b(?:require|need)[a-z\s]*support\b", low))
+                    and any(ctx in low for ctx in ("authorization", "immigration", "visa", "employer", "company", "work in the country", "employment eligibility", "work status"))
+                )
+            )
+        )
+        if is_sponsorship_or_support_q:
             ans = "No" if not prefs["requires_sponsorship_future"] else "Yes"
             return self.match_option(ans, options) if options else ans
 
@@ -1049,7 +1075,9 @@ class QuestionEngine:
 
         if is_polar_yes_no:
             neg_cues = (
-                "sponsorship", "visa", "conflict", "non-compete", "noncompete", "restrict", "covenant",
+                "sponsorship", "visa", "employer support", "company support", "support to obtain", "support to maintain",
+                "obtain or maintain", "maintain authorization", "immigration-related support", "immigration support",
+                "visa support", "conflict", "non-compete", "noncompete", "restrict", "covenant",
                 "outside employment", "engage in any outside", "false claims", "liable", "violation",
                 "felony", "convicted", "debarred", "suspended", "government", "official", "auditor", "deloitte",
                 "pwc", "kpmg", "ernst", "relatives", "family", "know anyone", "know any",
@@ -1092,7 +1120,9 @@ class QuestionEngine:
         # --- 16. Layer 2 Local Ollama Smart Question & Option Parser (qwen2.5:3b) + Safe Fallbacks ---
         if required and is_discrete_field:
             neg_cues = (
-                "sponsorship", "visa", "conflict", "non-compete", "felony", "convicted",
+                "sponsorship", "visa", "employer support", "company support", "support to obtain", "support to maintain",
+                "obtain or maintain", "maintain authorization", "immigration-related support", "immigration support",
+                "visa support", "conflict", "non-compete", "felony", "convicted",
                 "government", "previously", "employed by", "ever been an", "current or former",
                 "relatives", "know anyone", "family", "tax credit", "wotc", "work opportunity",
                 "snap", "food stamps", "tanf", "afdc", "supplemental security", "unemployment",

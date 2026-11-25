@@ -45,12 +45,13 @@ class WorkdayFiller:
     def _sanitize_workday_text(text: str) -> str:
         """
         Strips characters forbidden by Workday's server-side validator:
-        < > [ ] " { } \ plus smart double-quotes (“ ”).
+        < > [ ] " { } \ ` plus smart double/single quotes (“ ” ‘ ’).
         """
         if not text:
             return ""
         s = str(text)
         s = s.replace("“", "").replace("”", "").replace('"', "")
+        s = s.replace("‘", "'").replace("’", "'").replace("`", "'")
         s = s.replace("[", "(").replace("]", ")").replace("{", "(").replace("}", ")")
         s = s.replace("<", "").replace(">", "").replace("\\", " ")
         return s
@@ -192,6 +193,12 @@ class WorkdayFiller:
         dry_run: bool = False
     ) -> None:
         page.set_default_timeout(6000)
+
+        # Skip application if this job URL was already submitted previously
+        if self._is_url_already_applied(url):
+            report["status"] = "submitted"
+            report.setdefault("warnings", []).append("Skipped: This Workday application URL was already submitted in historical logs.")
+            return
 
         def _is_wd_dead_or_closed(http_code: Optional[int]) -> Tuple[bool, str]:
             if http_code and http_code in (404, 410, 500, 502, 503, 504):
@@ -481,6 +488,9 @@ class WorkdayFiller:
                 report["status"] = "auth_failed"
                 report["errors"].append("Failed to authenticate on Workday tenant")
 
+        if report.get("status") == "submitted":
+            self._record_workday_application_success(url, company=company)
+
     def _heal_workday_step_errors(self, page: Page, company: str, job_title: str, report: Dict[str, Any]) -> int:
         """
         Inspects active Workday validation error messages on the current step and performs
@@ -499,15 +509,22 @@ class WorkdayFiller:
                     pass
             err_low = err_text_all.lower()
 
-            # 1. Scrub illegal characters (< > [ ] " { } \) from all visible textareas and text inputs
-            if "illegal character" in err_low or "invalid character" in err_low or any(c in err_text_all for c in ('< >', '[ ]', '{ }')):
+            # 1. Scrub illegal characters (< > [ ] " { } \ ` “ ”) from all visible textareas and text inputs
+            if (
+                "illegal character" in err_low
+                or "invalid character" in err_low
+                or "unsupported character" in err_low
+                or "cannot enter" in err_low
+                or "not supported" in err_low
+                or any(c in err_text_all for c in ('< >', '[ ]', '{ }', '"', '\\', '“', '”'))
+            ):
                 tas = page.locator("textarea, input[type='text']:not([data-automation-id='beecatcher'])")
                 for idx in range(tas.count()):
                     ta = tas.nth(idx)
                     if not ta.is_visible():
                         continue
                     curr = ta.input_value() or ""
-                    if any(ch in curr for ch in '<>[]"{}\\“”'):
+                    if any(ch in curr for ch in '<>[]"{}\\“”`'):
                         cleaned = self._sanitize_workday_text(curr)
                         if cleaned != curr:
                             self._human_type(page, ta, cleaned)
@@ -520,7 +537,7 @@ class WorkdayFiller:
                             })
 
             # 2. Remove duplicate skill pills if Workday reports duplicate skills
-            if "duplicate skill" in err_low:
+            if "duplicate skill" in err_low or "duplicate" in err_low:
                 removed = self._deduplicate_workday_skill_pills(page)
                 if removed > 0:
                     fixed += removed
@@ -539,9 +556,10 @@ class WorkdayFiller:
     ) -> bool:
         """
         Human-in-the-loop sentry when a Workday wizard step hits an unresolvable validation error:
-        - Condition A: progressBarActiveStep (or step heading) changes because the user manually edited
+        - Condition A: progressBarActiveStep, step heading, or URL changes because the user manually edited
           the field and clicked Save and Continue / Next. Clears resolved step errors, resets repetition
           counters, and immediately resumes auto-filling subsequent steps!
+        - Condition B: Error messages clear after user clicks Next / Save on the current page.
         - Condition C: _is_workday_submitted(page) becomes True because the user completed the application.
         """
         try:
@@ -552,6 +570,7 @@ class WorkdayFiller:
 
         abort_sig_file = os.path.join(BASE_DIR, "logs", "abort_previous_wait.signal")
         base_step = (current_step_text or "").strip().lower()
+        base_url = (page.url or "").strip()
         try:
             hdr_loc = page.locator("h2, [data-automation-id='pageHeaderTitle']").first
             base_hdr = (hdr_loc.text_content() if hdr_loc.count() > 0 else "").strip().lower()
@@ -574,16 +593,22 @@ class WorkdayFiller:
                     ]
                     return True
 
-                # Condition A: Active wizard step or header changed (human clicked Save and Continue / Next)
+                # Condition A: Active wizard step, header, or URL changed (human clicked Save and Continue / Next)
                 active_loc = page.locator("[data-automation-id='progressBarActiveStep']").first
                 cur_step = (active_loc.text_content() if active_loc.count() > 0 else "").strip()
                 hdr_now_loc = page.locator("h2, [data-automation-id='pageHeaderTitle']").first
                 cur_hdr = (hdr_now_loc.text_content() if hdr_now_loc.count() > 0 else "").strip()
+                cur_url = (page.url or "").strip()
 
                 step_changed = bool(cur_step and cur_step.lower() != base_step)
-                hdr_changed = bool(not cur_step and base_hdr and cur_hdr and cur_hdr.lower() != base_hdr)
+                hdr_changed = bool(cur_hdr and base_hdr and cur_hdr.lower() != base_hdr)
+                url_changed = bool(cur_url and base_url and cur_url != base_url and not cur_url.endswith("#"))
 
-                if step_changed or hdr_changed:
+                # Condition B: Errors cleared after human interaction and page is submitting / progressing
+                err_cnt = page.locator("[data-automation-id='errorMessage'], [data-automation-id='errorHeading']").count()
+                errors_cleared = (err_cnt == 0 and len(report.get("errors", [])) > 0)
+
+                if step_changed or hdr_changed or url_changed or (errors_cleared and (step_changed or hdr_changed)):
                     page.wait_for_timeout(1800)
                     # Prune resolved step errors so the resumed run finishes cleanly
                     report["errors"] = [
@@ -600,6 +625,70 @@ class WorkdayFiller:
                 return False
 
         return False
+
+    def _is_url_already_applied(self, url: str) -> bool:
+        """Checks if this specific job URL has already been recorded as submitted in workday_accounts.json."""
+        if not url or not os.path.exists(WORKDAY_VAULT_PATH):
+            return False
+        try:
+            with open(WORKDAY_VAULT_PATH, "r", encoding="utf-8") as f:
+                vault = json.load(f)
+            # 1. Check historical_applications
+            for hist in vault.get("historical_applications", []):
+                h_url = hist.get("url", "") if isinstance(hist, dict) else ""
+                if h_url and (h_url == url or h_url.split("?")[0] == url.split("?")[0]):
+                    return True
+            # 2. Check tenants_by_host applied_job_urls
+            parsed = urllib.parse.urlsplit(url)
+            host = parsed.netloc.lower()
+            if host:
+                entry = vault.get("tenants_by_host", {}).get(host, {})
+                for a_url in entry.get("applied_job_urls", []):
+                    if a_url and (a_url == url or a_url.split("?")[0] == url.split("?")[0]):
+                        return True
+        except Exception:
+            pass
+        return False
+
+    def _record_workday_application_success(self, url: str, company: str = "") -> None:
+        """Persists submitted job URL to workday_accounts.json historical_applications & applied_job_urls."""
+        if not url or not os.path.exists(WORKDAY_VAULT_PATH):
+            return
+        try:
+            with open(WORKDAY_VAULT_PATH, "r", encoding="utf-8") as f:
+                vault = json.load(f)
+            parsed = urllib.parse.urlsplit(url)
+            host = parsed.netloc.lower()
+            if not host:
+                return
+            tenant = host.split(".")[0]
+            entry = vault.setdefault("tenants_by_host", {}).setdefault(host, {
+                "company": (company or "").strip() or tenant.capitalize(),
+                "host": host,
+                "tenant": tenant,
+                "site": "",
+                "credentials": [],
+                "login_urls": [],
+                "applied_job_urls": []
+            })
+            applied = entry.setdefault("applied_job_urls", [])
+            if url not in applied:
+                applied.append(url)
+            vault.setdefault("tenants_by_slug", {})[tenant] = entry
+
+            hist = vault.setdefault("historical_applications", [])
+            existing = any((h.get("url") == url or h.get("url", "").split("?")[0] == url.split("?")[0]) for h in hist if isinstance(h, dict))
+            if not existing:
+                hist.append({
+                    "company": (company or entry.get("company", "")).strip(),
+                    "ats": "Workday",
+                    "role_slug": url.split("/")[-1] if url else "",
+                    "url": url
+                })
+            with open(WORKDAY_VAULT_PATH, "w", encoding="utf-8") as f:
+                json.dump(vault, f, indent=2)
+        except Exception:
+            pass
 
     def _get_vault_credentials_for_url(self, url: str, company: str = "") -> List[Tuple[str, str]]:
         """
@@ -1026,118 +1115,107 @@ class WorkdayFiller:
                 page.wait_for_timeout(1500)
                 scope = self._get_active_auth_scope(page)
 
-            create_emails = [preferred_email]
-            if main_email not in create_emails:
-                create_emails.append(main_email)
+            create_email = preferred_email
+            create_pw = self.workday_password
 
-            for try_create_email in create_emails:
-                if self._is_authenticated(page):
-                    break
+            # 4a. Email
+            em_loc = scope.locator(auth_email_sel)
+            safe_fill_input(em_loc, create_email)
 
-                for try_create_pw in [self.workday_password, self.workday_fallback_password]:
-                    if self._is_authenticated(page):
-                        break
+            # 4b. Password (first password input)
+            all_pws = scope.locator("input[data-automation-id='password'], input[type='password'], input[id*='password' i]")
+            pw_loc = scope.locator("input[data-automation-id='password']").first
+            if pw_loc.count() == 0 or not pw_loc.is_visible():
+                pw_loc = all_pws.first if all_pws.count() > 0 else pw_loc
+            safe_fill_input(pw_loc, create_pw)
 
+            # 4c. Verify Password (second password input)
+            vpw_loc = scope.locator(pw_verify_sel).first
+            if vpw_loc.count() == 0 or not vpw_loc.is_visible():
+                vpw_loc = all_pws.nth(1) if all_pws.count() >= 2 else vpw_loc
+            safe_fill_input(vpw_loc, create_pw)
+
+            # 4d. Terms / Account Checkbox
+            cb = scope.locator(ca_cb_sel).first
+            if cb.count() > 0:
+                try:
+                    if not cb.is_checked():
+                        cb.check(force=True)
+                except Exception:
+                    pass
+                try:
+                    if not cb.is_checked():
+                        scope.locator("[data-automation-id='createAccountCheckbox'] ~ label, label:has(input[data-automation-id='createAccountCheckbox']), [data-automation-id='createAccountCheckbox']").first.click(force=True)
+                except Exception:
+                    pass
+
+            page.wait_for_timeout(400)
+
+            # 4e. Submit Create Account
+            self._click_auth_submit_button(scope, page, is_sign_in=False)
+            page.wait_for_timeout(5000)
+
+            if self._is_authenticated(page):
+                self._save_working_credential_to_vault(page.url, create_email, create_pw, company=company)
+                report["fields_filled"].append({
+                    "field": "workday_auth",
+                    "label": "Workday Portal Authentication (Account Created)",
+                    "value": f"{create_email} ({create_pw})",
+                    "type": "auth"
+                })
+                return
+
+            # Check for email verification gate on create account (e.g., Moog 'An email has been sent to you. Please verify your account.')
+            if self._check_and_handle_email_verification(page, report):
+                if not self._is_authenticated(page):
                     scope = self._get_active_auth_scope(page)
+                    if is_sign_in_active(scope) or scope.locator(auth_email_sel).count() > 0:
+                        safe_fill_input(scope.locator(auth_email_sel), create_email)
+                        safe_fill_input(scope.locator(pw_first_sel), create_pw)
+                        page.wait_for_timeout(350)
+                        self._click_auth_submit_button(scope, page, is_sign_in=True)
+                        page.wait_for_timeout(4000)
+                if self._is_authenticated(page):
+                    self._save_working_credential_to_vault(page.url, create_email, create_pw, company=company)
+                    report["fields_filled"].append({
+                        "field": "workday_auth",
+                        "label": "Workday Portal Authentication (Verified & Signed In)",
+                        "value": f"{create_email} ({create_pw})",
+                        "type": "auth"
+                    })
+                    return
 
-                    # 4a. Email
-                    em_loc = scope.locator(auth_email_sel)
-                    safe_fill_input(em_loc, try_create_email)
+            # 4f. Check if account already exists error appeared (use text_content() inside try/except so SVG nodes with id*='error' never crash!)
+            err_txt = ""
+            err_loc = page.locator("[data-automation-id='errorMessage'], [role='alert'], .css-error")
+            if err_loc.count() > 0:
+                for i in range(min(err_loc.count(), 4)):
+                    try:
+                        err_txt += " " + (err_loc.nth(i).text_content() or "").strip().lower()
+                    except Exception:
+                        pass
 
-                    # 4b. Password (first password input)
-                    all_pws = scope.locator("input[data-automation-id='password'], input[type='password'], input[id*='password' i]")
-                    pw_loc = scope.locator("input[data-automation-id='password']").first
-                    if pw_loc.count() == 0 or not pw_loc.is_visible():
-                        pw_loc = all_pws.first if all_pws.count() > 0 else pw_loc
-                    safe_fill_input(pw_loc, try_create_pw)
-
-                    # 4c. Verify Password (second password input)
-                    vpw_loc = scope.locator(pw_verify_sel).first
-                    if vpw_loc.count() == 0 or not vpw_loc.is_visible():
-                        vpw_loc = all_pws.nth(1) if all_pws.count() >= 2 else vpw_loc
-                    safe_fill_input(vpw_loc, try_create_pw)
-
-                    # 4d. Checkbox
-                    cb = scope.locator(ca_cb_sel).first
-                    if cb.count() > 0:
-                        try:
-                            if not cb.is_checked():
-                                cb.check(force=True)
-                        except Exception:
-                            pass
-                        try:
-                            if not cb.is_checked():
-                                scope.locator("[data-automation-id='createAccountCheckbox'] ~ label, label:has(input[data-automation-id='createAccountCheckbox']), [data-automation-id='createAccountCheckbox']").first.click(force=True)
-                        except Exception:
-                            pass
-
-                    page.wait_for_timeout(400)
-
-                    # 4e. Submit Create Account
-                    self._click_auth_submit_button(scope, page, is_sign_in=False)
-                    page.wait_for_timeout(5000)
-
-                    if self._is_authenticated(page):
-                        self._save_working_credential_to_vault(page.url, try_create_email, try_create_pw, company=company)
-                        report["fields_filled"].append({
-                            "field": "workday_auth",
-                            "label": "Workday Portal Authentication (Account Created)",
-                            "value": f"{try_create_email} ({try_create_pw})",
-                            "type": "auth"
-                        })
-                        return
-
-                    # Check for email verification gate on create account (e.g., Moog 'An email has been sent to you. Please verify your account.')
-                    if self._check_and_handle_email_verification(page, report):
-                        if not self._is_authenticated(page):
-                            scope = self._get_active_auth_scope(page)
-                            if is_sign_in_active(scope) or scope.locator(auth_email_sel).count() > 0:
-                                safe_fill_input(scope.locator(auth_email_sel), try_create_email)
-                                safe_fill_input(scope.locator(pw_first_sel), try_create_pw)
-                                page.wait_for_timeout(350)
-                                self._click_auth_submit_button(scope, page, is_sign_in=True)
-                                page.wait_for_timeout(4000)
+            if "already exists" in err_txt or "sign in" in err_txt or "log in" in err_txt:
+                if switch_to_sign_in():
+                    page.wait_for_timeout(1500)
+                    scope = self._get_active_auth_scope(page)
+                    for pw_try in [self.workday_password, self.workday_fallback_password]:
                         if self._is_authenticated(page):
-                            self._save_working_credential_to_vault(page.url, try_create_email, try_create_pw, company=company)
+                            break
+                        safe_fill_input(scope.locator(auth_email_sel), create_email)
+                        safe_fill_input(scope.locator(pw_first_sel), pw_try)
+                        page.wait_for_timeout(350)
+                        self._click_auth_submit_button(scope, page, is_sign_in=True)
+                        page.wait_for_timeout(4000)
+                        if self._is_authenticated(page):
+                            self._save_working_credential_to_vault(page.url, create_email, pw_try, company=company)
                             report["fields_filled"].append({
                                 "field": "workday_auth",
-                                "label": "Workday Portal Authentication (Verified & Signed In)",
-                                "value": f"{try_create_email} ({try_create_pw})",
+                                "label": "Workday Portal Authentication (Signed In after Account Exists)",
+                                "value": f"{create_email} ({pw_try})",
                                 "type": "auth"
                             })
                             return
-
-                    # 4f. Check if account already exists error appeared (use text_content() inside try/except so SVG nodes with id*='error' never crash!)
-                    err_txt = ""
-                    err_loc = page.locator("[data-automation-id='errorMessage'], [role='alert'], .css-error")
-                    if err_loc.count() > 0:
-                        for i in range(min(err_loc.count(), 4)):
-                            try:
-                                err_txt += " " + (err_loc.nth(i).text_content() or "").strip().lower()
-                            except Exception:
-                                pass
-
-                    if "already exists" in err_txt or "sign in" in err_txt or "log in" in err_txt:
-                        if switch_to_sign_in():
-                            page.wait_for_timeout(1500)
-                            scope = self._get_active_auth_scope(page)
-                            for pw_try in [self.workday_password, self.workday_fallback_password]:
-                                if self._is_authenticated(page):
-                                    break
-                                safe_fill_input(scope.locator(auth_email_sel), try_create_email)
-                                safe_fill_input(scope.locator(pw_first_sel), pw_try)
-                                page.wait_for_timeout(350)
-                                self._click_auth_submit_button(scope, page, is_sign_in=True)
-                                page.wait_for_timeout(4000)
-                                if self._is_authenticated(page):
-                                    self._save_working_credential_to_vault(page.url, try_create_email, pw_try, company=company)
-                                    report["fields_filled"].append({
-                                        "field": "workday_auth",
-                                        "label": "Workday Portal Authentication (Signed In after Account Exists)",
-                                        "value": f"{try_create_email} ({pw_try})",
-                                        "type": "auth"
-                                    })
-                                    return
 
         if not self._is_authenticated(page):
             try:
@@ -2254,11 +2332,56 @@ class WorkdayFiller:
     @staticmethod
     def _deduplicate_workday_skill_pills(page: Page) -> int:
         """
-        Inspects all selected skill pills inside the Workday Skills field and clicks the delete/remove
-        icon on any duplicate skill pill so Workday never blocks with 'You cannot enter duplicate skills.'
+        Inspects all selected skill pills inside the Workday Skills field and removes
+        any duplicate skill pills so Workday never blocks with 'You cannot enter duplicate skills.'
+        Uses in-browser DOM query + native dispatch, falling back to Playwright locators.
         """
         removed = 0
         try:
+            # 1. Native DOM-level deduplication script
+            dom_removed = page.evaluate("""() => {
+                let deletedCount = 0;
+                const skillContainers = Array.from(document.querySelectorAll(
+                    "[data-automation-id='skillsSection'], [data-automation-id*='skill' i], [id*='skill' i], [aria-labelledby*='Skill' i], div[data-uxi-widget-type='selectinput']"
+                ));
+                const targetContainers = skillContainers.length > 0 ? skillContainers : [document.body];
+                targetContainers.forEach(container => {
+                    const pills = Array.from(container.querySelectorAll(
+                        "[data-automation-id='selectedItem'], [data-automation-id='promptOption'], ul[role='listbox'] li"
+                    ));
+                    const seen = new Set();
+                    for (let i = pills.length - 1; i >= 0; i--) {
+                        const pill = pills[i];
+                        const text = (pill.innerText || pill.getAttribute('title') || pill.textContent || '').trim();
+                        const norm = text.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+                        if (!norm) continue;
+                        if (seen.has(norm)) {
+                            const delBtn = pill.querySelector(
+                                "[data-automation-id='DELETE_charm'], [data-uxi-element-id*='delete' i], button[aria-label*='Remove' i], button, svg, [role='button']"
+                            );
+                            if (delBtn) {
+                                delBtn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+                                delBtn.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+                                delBtn.click();
+                                deletedCount++;
+                            } else {
+                                pill.click();
+                                const ev = new KeyboardEvent('keydown', { key: 'Backspace', code: 'Backspace', keyCode: 8, which: 8, bubbles: true });
+                                pill.dispatchEvent(ev);
+                                deletedCount++;
+                            }
+                        } else {
+                            seen.add(norm);
+                        }
+                    }
+                });
+                return deletedCount;
+            }""")
+            if isinstance(dom_removed, int) and dom_removed > 0:
+                removed += dom_removed
+                page.wait_for_timeout(300)
+
+            # 2. Secondary Playwright locator pass to catch any remaining duplicates
             pill_sel = (
                 "[data-automation-id='skillsSection'] [data-automation-id='selectedItem'], "
                 "[data-automation-id*='skill' i] [data-automation-id='selectedItem'], "

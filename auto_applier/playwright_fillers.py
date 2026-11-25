@@ -232,6 +232,12 @@ class AutoApplierEngine:
             report["errors"].append("No compiled resume PDF found.")
             return report
 
+        # Guard: Never re-submit a job that has already been submitted in DB or run_history.json
+        if not self.dry_run and self._is_already_submitted_in_db_or_logs(url, company, job_title):
+            report["status"] = "submitted"
+            report.setdefault("warnings", []).append("Skipped: Job was already submitted previously.")
+            return report
+
         # Pre-flight check for Greenhouse via API before launching browser
         gh_schema: Dict[str, Dict[str, Any]] = {}
         gh_slug, gh_id = None, None
@@ -449,6 +455,51 @@ class AutoApplierEngine:
         except Exception:
             pass
         page.wait_for_timeout(random.randint(650, 950))
+
+    @staticmethod
+    def _is_already_submitted_in_db_or_logs(url: str, company: str, job_title: str) -> bool:
+        """
+        Checks both career_radar_v4.db (status == 'APPLIED') and run_history.json (status == 'submitted')
+        so we never re-apply to a role that has already been submitted.
+        """
+        u_clean = (url or "").strip()
+        co_clean = (company or "").strip().lower()
+        ti_clean = (job_title or "").strip().lower()
+        try:
+            import sqlite3
+            db_path = os.path.join(os.path.dirname(BASE_DIR), "career_radar_v4.db")
+            if os.path.exists(db_path):
+                with sqlite3.connect(db_path) as conn:
+                    row = conn.execute(
+                        """
+                        SELECT 1 FROM jobs
+                        WHERE status = 'APPLIED'
+                          AND (
+                            (url != '' AND url = ?)
+                            OR (LOWER(company) = ? AND LOWER(title) = ?)
+                          )
+                        LIMIT 1
+                        """,
+                        (u_clean, co_clean, ti_clean),
+                    ).fetchone()
+                    if row:
+                        return True
+        except Exception:
+            pass
+        try:
+            if os.path.exists(RUN_HISTORY_PATH):
+                with open(RUN_HISTORY_PATH, "r", encoding="utf-8") as f:
+                    runs = json.load(f)
+                for r in runs:
+                    if r.get("status") == "submitted":
+                        ru = (r.get("url") or r.get("original_url") or "").strip()
+                        rc = (r.get("company") or "").strip().lower()
+                        rt = (r.get("job_title") or "").strip().lower()
+                        if (u_clean and ru == u_clean) or (co_clean and ti_clean and rc == co_clean and rt == ti_clean):
+                            return True
+        except Exception:
+            pass
+        return False
 
     @staticmethod
     def _is_dead_or_closed_page(page: Page, http_status: int = 200) -> bool:
@@ -1132,62 +1183,130 @@ class AutoApplierEngine:
             # Case D: Radio button group(s) (e.g. Veteran Status, EEO, or SMS/WhatsApp consent under Phone)
             radios = [i for i in inputs if i["type"] == "radio"]
             if radios:
-                # Extract labels and group by radio name so multi-group containers (smsConsent + whatsAppConsent) fill all groups
-                r_groups = page.evaluate("""(cSel) => {
-                    const c = document.querySelector(cSel);
-                    if (!c) return {};
-                    const rInputs = Array.from(c.querySelectorAll('input[type="radio"]'));
-                    const groups = {};
-                    rInputs.forEach((r, rIdx) => {
-                        const rKey = `${cSel}_r_${rIdx}`;
-                        r.setAttribute('data-agy-radio-key', rKey);
-                        let lbl = '';
-                        if (r.id) {
-                            const l = document.querySelector(`label[for="${CSS.escape(r.id)}"]`);
-                            if (l) lbl = l.innerText.trim();
-                        }
-                        if (!lbl && r.closest('label')) lbl = r.closest('label').innerText.trim();
-                        if (!lbl && r.parentElement) lbl = r.parentElement.innerText.trim();
-                        const gName = r.name || 'default_group';
-                        if (!groups[gName]) groups[gName] = [];
-                        groups[gName].push({ id: r.id, name: gName, key: rKey, label: lbl });
-                    });
-                    return groups;
-                }""", container_sel)
-                for g_name, r_opts_map in r_groups.items():
-                    opts = [r["label"] for r in r_opts_map if r["label"]]
-                    opts_desc = f"{g_name} " + " ".join(opts)
-                    ans = self.qe.answer_question(label, "radio", opts, company, job_title, required=True, field_name=g_name, description=opts_desc)
-                    if ans:
-                        target_radio = next((r for r in r_opts_map if r["label"].lower() == ans.lower() or ans.lower() in r["label"].lower()), None)
-                        if target_radio:
-                            clicked = False
-                            if target_radio.get("id"):
-                                lbl_click = page.locator(f"label[for=\"{target_radio['id']}\"]").first
-                                if lbl_click.count() > 0:
-                                    lbl_click.click()
-                                    clicked = True
-                            if not clicked:
-                                r_loc = page.locator(f"input[data-agy-radio-key=\"{target_radio['key']}\"]").first
-                                if r_loc.count() > 0:
-                                    r_loc.scroll_into_view_if_needed(timeout=2000)
-                                    r_loc.click(force=True)
-                            report["fields_filled"].append({"field": target_radio.get("id") or g_name, "label": f"{label[:50]} ({g_name})", "value": target_radio["label"], "type": "radio"})
+                try:
+                    # Extract labels and group by radio name so multi-group containers (smsConsent + whatsAppConsent) fill all groups
+                    r_groups = page.evaluate("""(cSel) => {
+                        const c = document.querySelector(cSel);
+                        if (!c) return {};
+                        const rInputs = Array.from(c.querySelectorAll('input[type="radio"]'));
+                        const groups = {};
+                        rInputs.forEach((r, rIdx) => {
+                            const rKey = `${cSel}_r_${rIdx}`;
+                            r.setAttribute('data-agy-radio-key', rKey);
+                            let lbl = '';
+                            if (r.id) {
+                                const l = document.querySelector(`label[for="${CSS.escape(r.id)}"]`);
+                                if (l) lbl = l.innerText.trim();
+                            }
+                            if (!lbl && r.closest('label')) lbl = r.closest('label').innerText.trim();
+                            if (!lbl && r.parentElement) lbl = r.parentElement.innerText.trim();
+                            const gName = r.name || 'default_group';
+                            if (!groups[gName]) groups[gName] = [];
+                            groups[gName].push({ id: r.id, name: gName, key: rKey, label: lbl });
+                        });
+                        return groups;
+                    }""", container_sel)
+                    for g_name, r_opts_map in r_groups.items():
+                        opts = [r["label"] for r in r_opts_map if r["label"]]
+                        opts_desc = f"{g_name} " + " ".join(opts)
+                        ans = self.qe.answer_question(label, "radio", opts, company, job_title, required=True, field_name=g_name, description=opts_desc)
+                        if ans:
+                            ans_low = ans.strip().lower()
+                            target_radio = next((r for r in r_opts_map if r["label"].strip().lower() == ans_low), None)
+                            if not target_radio:
+                                target_radio = next((r for r in r_opts_map if ans_low in r["label"].lower() or r["label"].lower() in ans_low), None)
+                            if target_radio:
+                                clicked = False
+                                if target_radio.get("id"):
+                                    lbl_click = page.locator(f"label[for=\"{target_radio['id']}\"]").first
+                                    if lbl_click.count() > 0 and lbl_click.is_visible():
+                                        try:
+                                            lbl_click.scroll_into_view_if_needed(timeout=1500)
+                                            lbl_click.click(timeout=2500)
+                                            clicked = True
+                                        except Exception:
+                                            clicked = False
+                                if not clicked:
+                                    r_loc = page.locator(f"input[data-agy-radio-key=\"{target_radio['key']}\"]").first
+                                    if r_loc.count() > 0:
+                                        try:
+                                            r_loc.scroll_into_view_if_needed(timeout=1500)
+                                            r_loc.click(force=True, timeout=2500)
+                                        except Exception:
+                                            pass
+                                report["fields_filled"].append({"field": target_radio.get("id") or g_name, "label": f"{label[:50]} ({g_name})", "value": target_radio["label"], "type": "radio"})
+                except Exception:
+                    pass
 
-            # Case E: Standalone Checkbox (e.g. Arbitration Agreement / Certification)
+            # Case E: Checkbox Group vs. Standalone Consent Checkbox
             checkboxes = [i for i in inputs if i["type"] == "checkbox"]
             if checkboxes:
-                for cb in checkboxes:
-                    cb_id = cb["id"]
-                    cb_label = cb["name"] or label
-                    ans = self.qe.answer_question(cb_label, "checkbox", ["Yes"], company, job_title, required=True)
-                    if ans == "Yes" and cb_id:
-                        lbl_loc = page.locator(f"label[for=\"{cb_id}\"]").first
-                        if lbl_loc.count() > 0:
-                            lbl_loc.click()
+                try:
+                    if len(checkboxes) > 1:
+                        # Multi-checkbox group (e.g. "Are you fluent in any of these languages?" or "Where are you open to relocating?")
+                        # First uncheck any accidentally checked boxes if this is a language fluency list without English
+                        cb_opts = [cb.get("radioLabel") or cb.get("name") or "" for cb in checkboxes if (cb.get("radioLabel") or cb.get("name"))]
+                        ans = self.qe.answer_question(label, "checkbox", cb_opts, company, job_title, required=is_req)
+                        # Ensure any previously mis-checked boxes in an optional language group are unchecked
+                        if not ans:
+                            for cb in checkboxes:
+                                cb_id = cb.get("id")
+                                if cb_id:
+                                    cb_el = page.locator(f"[id=\"{cb_id}\"]").first
+                                    if cb_el.count() > 0 and cb_el.is_checked():
+                                        try:
+                                            lbl_u = page.locator(f"label[for=\"{cb_id}\"]").first
+                                            if lbl_u.count() > 0 and lbl_u.is_visible():
+                                                lbl_u.click(timeout=1500)
+                                            else:
+                                                cb_el.uncheck(force=True, timeout=1500)
+                                        except Exception:
+                                            pass
                         else:
-                            page.locator(f"[id=\"{cb_id}\"]").first.check(force=True)
-                        report["fields_filled"].append({"field": cb_id, "label": cb_label[:80], "value": "Checked", "type": "checkbox"})
+                            ans_low = ans.strip().lower()
+                            for cb in checkboxes:
+                                cb_id = cb.get("id")
+                                opt_lbl = (cb.get("radioLabel") or cb.get("name") or "").strip()
+                                should_be_checked = (opt_lbl.lower() == ans_low or ans_low in opt_lbl.lower())
+                                if cb_id:
+                                    cb_el = page.locator(f"[id=\"{cb_id}\"]").first
+                                    is_chk = cb_el.is_checked() if cb_el.count() > 0 else False
+                                    if should_be_checked and not is_chk:
+                                        lbl_loc = page.locator(f"label[for=\"{cb_id}\"]").first
+                                        if lbl_loc.count() > 0 and lbl_loc.is_visible():
+                                            lbl_loc.scroll_into_view_if_needed(timeout=1500)
+                                            lbl_loc.click(timeout=2000)
+                                        elif cb_el.count() > 0:
+                                            cb_el.check(force=True, timeout=2000)
+                                        report["fields_filled"].append({"field": cb_id, "label": label[:80], "value": opt_lbl, "type": "checkbox_group"})
+                                    elif (not should_be_checked) and is_chk:
+                                        lbl_loc = page.locator(f"label[for=\"{cb_id}\"]").first
+                                        if lbl_loc.count() > 0 and lbl_loc.is_visible():
+                                            lbl_loc.click(timeout=1500)
+                                        elif cb_el.count() > 0:
+                                            cb_el.uncheck(force=True, timeout=1500)
+                    else:
+                        cb = checkboxes[0]
+                        cb_id = cb["id"]
+                        cb_label = label or cb.get("radioLabel") or cb["name"]
+                        ans = self.qe.answer_question(cb_label, "checkbox", ["Yes"], company, job_title, required=is_req)
+                        if ans == "Yes" and cb_id:
+                            cb_el = page.locator(f"[id=\"{cb_id}\"]").first
+                            if cb_el.count() > 0 and not cb_el.is_checked():
+                                lbl_loc = page.locator(f"label[for=\"{cb_id}\"]").first
+                                clicked_cb = False
+                                if lbl_loc.count() > 0 and lbl_loc.is_visible():
+                                    try:
+                                        lbl_loc.scroll_into_view_if_needed(timeout=1500)
+                                        lbl_loc.click(timeout=2500)
+                                        clicked_cb = True
+                                    except Exception:
+                                        clicked_cb = False
+                                if not clicked_cb:
+                                    cb_el.check(force=True, timeout=2500)
+                            report["fields_filled"].append({"field": cb_id, "label": cb_label[:80], "value": "Checked", "type": "checkbox"})
+                except Exception:
+                    pass
 
         if page.locator("[name='g-recaptcha-response'], iframe[src*='recaptcha'], iframe[src*='hcaptcha']").count() > 0:
             report["captcha_detected"] = True

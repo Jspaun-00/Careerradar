@@ -582,9 +582,38 @@ class QuestionEngine:
                                 return opt
             return ans
 
-        if "in-person" in low or "in-office" in low or "work in an office" in low or "regularly commute" in low or "from our" in low or "days per week" in low or "hybrid" in low or "on-site" in low or "onsite" in low:
+        if (
+            "in-person" in low
+            or "in-office" in low
+            or "work in an office" in low
+            or "regularly commute" in low
+            or "from our" in low
+            or "days per week" in low
+            or "hybrid" in low
+            or "on-site" in low
+            or "onsite" in low
+            or "office listed for this role" in low
+            or "work from a " in low
+        ):
+            if options and self._is_relocation_needed_for_job(company, job_title):
+                for opt in options:
+                    ol = opt.lower()
+                    if ("relocat" in ol or "willing to relocate" in ol or "open to relocation" in ol) and not ol.startswith("no"):
+                        return opt
             ans = "Yes" if prefs["open_to_hybrid_in_office"] else "No"
             return self.match_option(ans, options) if options else ans
+
+        if "fluent in any of these languages" in low or "which of these languages" in low or "languages do you speak" in low:
+            if options:
+                for opt in options:
+                    if "english" in opt.lower():
+                        return opt
+                if not required:
+                    return ""
+                for opt in options:
+                    if "none" in opt.lower() or "prefer not" in opt.lower() or "n/a" in opt.lower():
+                        return opt
+            return "English" if required else ""
 
         if "travel" in low and ("willing" in low or "open" in low or "able" in low or "%" in low):
             return self.match_option("Yes", options) if options else "Yes"
@@ -843,7 +872,7 @@ class QuestionEngine:
         ):
             return self.match_option("No", options) if options else "No"
 
-        # --- 9. Policies, Arbitration, Terms, AI Policy, Safe Sender, GDPR Consent ---
+        # --- 9. Policies, Arbitration, Terms, AI Policy, Safe Sender, GDPR Consent, Interview Recording Consent ---
         if (
             "arbitration" in low
             or "ai policy" in low
@@ -853,6 +882,8 @@ class QuestionEngine:
             or "terms and privacy" in low
             or "privacy policy" in low
             or "i confirm i have read" in low
+            or "i confirm that the information" in low
+            or "information i provide is true" in low
             or "i acknowledge" in low
             or "i hereby certify" in low
             or "by checking this box" in low
@@ -862,6 +893,10 @@ class QuestionEngine:
             or "talent community" in low
             or "safe sender" in low
             or "stay connected" in low
+            or "metaview" in low
+            or "transcribe all your interviews" in low
+            or "record and transcribe" in low
+            or ("notetaking tool" in low and "interview" in low)
             or "consent" in fname
             or "gdpr" in fname
         ):

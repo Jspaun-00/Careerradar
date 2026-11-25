@@ -240,6 +240,11 @@ class WorkdayFiller:
 
         self._simulate_human_reading(page)
 
+        if self._is_workday_submitted(page):
+            report["status"] = "submitted"
+            report.setdefault("warnings", []).append("Workday indicates you have already applied to this role.")
+            return
+
         # 1. Click "Apply" / "Continue" -> "Apply Manually" (if not already inside the apply wizard)
         if page.locator("[data-automation-id='progressBarActiveStep']").count() == 0:
             adv_btn = page.locator(
@@ -2381,13 +2386,21 @@ class WorkdayFiller:
     def _is_workday_submitted(page: Page) -> bool:
         try:
             body_txt = (page.locator("body").inner_text() or "").lower()
-            if page.locator("[data-automation-id='thankYouMessage'], [data-automation-id='applicationSubmitted']").count() > 0:
+            if page.locator(
+                "[data-automation-id='thankYouMessage'], "
+                "[data-automation-id='applicationSubmitted'], "
+                "[data-automation-id='alreadyApplied'], "
+                "button:has-text('View My Submitted Application')"
+            ).count() > 0:
                 return True
             return any(k in body_txt for k in (
                 "congratulations",
                 "thank you for your application",
                 "application has been submitted",
                 "you've applied",
+                "you have already applied",
+                "already applied for this job",
+                "already applied to this job",
                 "application submitted"
             ))
         except Exception:

@@ -50,8 +50,13 @@ def resolve_resume_pdf(company: str, job_title: str, allow_fallback_copy: bool =
         if os.path.exists(candidate) and os.path.getsize(candidate) > 1000:
             return candidate, "exact_match"
 
-    # 2. Check fuzzy company match across BOTH compiled_resumes/ and ~/Downloads/
+    # 2. Check company + role-title keyword match across BOTH compiled_resumes/ and ~/Downloads/
     comp_token = re.sub(r"[^a-zA-Z0-9]", "", (company or "").split()[0]).lower() if company else ""
+    title_words = [
+        w.lower()
+        for w in re.findall(r"[a-zA-Z]{4,}", job_title or "")
+        if w.lower() not in ("manager", "senior", "lead", "principal", "director", "specialist", "associate", "staff", "head")
+    ]
     all_resumes = sorted(
         glob.glob(os.path.join(COMPILED_DIR, "Resume_Candidate Name_*.pdf"))
         + glob.glob(os.path.join(DOWNLOADS_DIR, "Resume_Candidate Name_*.pdf")),
@@ -60,9 +65,11 @@ def resolve_resume_pdf(company: str, job_title: str, allow_fallback_copy: bool =
     )
     if comp_token and len(comp_token) >= 2:
         for path in all_resumes:
-            base_alnum = re.sub(r"[^a-z0-9]", "", os.path.basename(path).lower())
+            base_low = os.path.basename(path).lower()
+            base_alnum = re.sub(r"[^a-z0-9]", "", base_low)
             if comp_token in base_alnum and os.path.getsize(path) > 1000:
-                return path, f"company_match ({os.path.basename(path)})"
+                if not title_words or any(tw in base_low for tw in title_words):
+                    return path, f"company_role_match ({os.path.basename(path)})"
 
     # 3. Permanently block cross-company fallbacks: NEVER attach another company's tailored resume!
     return None, f"missing_company_resume ({company or 'unspecified'})"

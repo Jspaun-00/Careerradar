@@ -343,8 +343,43 @@ async def api_auto_apply(payload: dict = Body(...)):
         if not row:
             return JSONResponse(status_code=404, content={"status": "error", "message": "Job not found in database"})
         job = dict(row)
-        # Guardrail: Per-Company Application Pacing Check
         comp_name = (job.get("company") or "").strip()
+        job_title_str = (job.get("title") or "").strip()
+        job_url_str = (job.get("url") or "").strip()
+
+        # Hard Guard: Never re-apply to a job that has already been submitted!
+        already_applied_row = conn.execute(
+            """
+            SELECT dedup_key FROM jobs
+            WHERE status = 'APPLIED'
+              AND (
+                (url != '' AND url = ?)
+                OR (LOWER(company) = LOWER(?) AND LOWER(title) = LOWER(?))
+              )
+            LIMIT 1
+            """,
+            (job_url_str, comp_name, job_title_str),
+        ).fetchone()
+        if job.get("status") == "APPLIED" or already_applied_row:
+            update_job_status(dedup_key, "APPLIED")
+            return {
+                "status": "ok",
+                "job_status": "APPLIED",
+                "pacing_hold_reason": "",
+                "report": {
+                    "status": "submitted",
+                    "company": comp_name,
+                    "job_title": job_title_str,
+                    "url": job_url_str,
+                    "fields_filled": [],
+                    "warnings": ["Skipped: This role was already submitted previously."],
+                    "errors": [],
+                },
+                "screenshot_url": "",
+                "dashboard_url": "/auto-applier/staged_review_dashboard.html",
+            }
+
+        # Guardrail: Per-Company Application Pacing Check
         applied_at_company = 0
         if comp_name:
             cnt_row = conn.execute(

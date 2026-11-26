@@ -1487,27 +1487,31 @@ class AutoApplierEngine:
                         .join(' ')
                         .trim();
                 }
-                if (label.toLowerCase() === 'textbox' || label.toLowerCase() === 'select' || label.toLowerCase() === 'select...') label = '';
+                const isSelectPlaceholder = (s) => {
+                    const norm = (s || '').replace(/[\\-–—\\.\\s]+/g, '').toLowerCase();
+                    return !norm || norm === 'textbox' || norm === 'select' || norm === 'selectone' || norm === 'choose' || norm === 'chooseone';
+                };
+                if (isSelectPlaceholder(label)) label = '';
                 if (el.id) {
                     const l = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
-                    if (l) label = l.innerText.trim() || label;
+                    if (l && !isSelectPlaceholder(l.innerText)) label = l.innerText.trim() || label;
                 }
-                const wrap = el.closest('[data-testid="field"]') || el.closest('label, .field, [class*="form-group"], [data-ui]') || el.closest('[class*="field"]');
+                const wrap = el.closest('[data-testid="field"]') || el.closest('label, .field, [class*="form-group"], [data-ui], [class*="fab-FormRow"], [class*="FormField"]') || el.closest('[class*="field"]');
                 const searchScopes = [wrap, wrap ? wrap.parentElement : null].filter(Boolean);
                 for (const scope of searchScopes) {
                     if (label) break;
-                    const cands = Array.from(scope.querySelectorAll('label, p, [data-testid="label"], [class*="label"]'));
+                    const cands = Array.from(scope.querySelectorAll('label, p, [data-testid="label"], [class*="label"], [class*="Label"]'));
                     for (const c of cands) {
                         if (el.contains(c)) continue;
                         const t = (c.innerText || '').trim();
-                        if (t && !['select', 'select...', 'textbox'].includes(t.toLowerCase())) {
+                        if (t && !isSelectPlaceholder(t)) {
                             label = t;
                             break;
                         }
                     }
                     if (!label) {
-                        const firstLine = (scope.innerText || '').replace(/\s*Select\.{0,3}\s*$/i, '').split('\\n')[0].trim();
-                        if (firstLine && !['select', 'select...'].includes(firstLine.toLowerCase())) label = firstLine;
+                        const firstLine = (scope.innerText || '').replace(/\s*[\-–—]*Select[\-–—\.]*\s*$/i, '').split('\\n')[0].trim();
+                        if (firstLine && !isSelectPlaceholder(firstLine)) label = firstLine;
                     }
                 }
                 const isSingleFieldWrap = wrap && wrap.querySelectorAll('input:not([type="hidden"]), textarea, select').length <= 1;

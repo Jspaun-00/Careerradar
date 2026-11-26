@@ -314,6 +314,7 @@ class WorkdayFiller:
             page.wait_for_timeout(1500)
             if self._is_workday_submitted(page):
                 report["status"] = "submitted"
+                self._record_workday_application_success(url, company=company)
                 return
 
             if not self._is_authenticated(page):
@@ -388,6 +389,7 @@ class WorkdayFiller:
                 if self._wait_for_human_or_step_advance(page, step_text, report, max_wait_sec=120):
                     if self._is_workday_submitted(page) or report.get("status") == "submitted":
                         report["status"] = "submitted"
+                        self._record_workday_application_success(url, company=company)
                         return
                     same_step_repetition = 0
                     last_step_text = ""
@@ -413,6 +415,7 @@ class WorkdayFiller:
                     page.wait_for_timeout(5000)
                     if self._is_workday_submitted(page):
                         report["status"] = "submitted"
+                        self._record_workday_application_success(url, company=company)
                         return
                 break
             else:
@@ -448,6 +451,7 @@ class WorkdayFiller:
                     if self._wait_for_human_or_step_advance(page, step_text, report, max_wait_sec=240):
                         if self._is_workday_submitted(page) or report.get("status") == "submitted":
                             report["status"] = "submitted"
+                            self._record_workday_application_success(url, company=company)
                             return
                         same_step_repetition = 0
                         last_step_text = ""
@@ -477,12 +481,16 @@ class WorkdayFiller:
                     page.wait_for_timeout(4500)
                 if self._is_workday_submitted(page):
                     report["status"] = "submitted"
+                    self._record_workday_application_success(url, company=company)
                     return
             else:
                 break
 
         if report["status"] == "pending":
-            if self._is_authenticated(page):
+            if self._is_workday_submitted(page):
+                report["status"] = "submitted"
+                self._record_workday_application_success(url, company=company)
+            elif self._is_authenticated(page):
                 report["status"] = "staged_ready"
             else:
                 report["status"] = "auth_failed"
@@ -827,17 +835,22 @@ class WorkdayFiller:
             pass
         return False
 
-    def _check_and_handle_email_verification(self, page: Page, report: Dict[str, Any]) -> bool:
+    def _check_and_handle_email_verification(
+        self, page: Page, report: Dict[str, Any], force_poll: bool = False
+    ) -> bool:
         """
-        Detects if Workday is presenting an email verification or OTP gate,
-        and polls Gmail IMAP to complete verification.
+        Detects if Workday is presenting an email verification or OTP gate (or if Create Account
+        just completed without an error and awaits email activation), and polls Gmail (CLI + IMAP)
+        filtered to this specific Workday tenant host to complete verification.
         """
         try:
             body_txt = (page.locator("body").text_content() or "").lower()
-            needs_verify = any(phrase in body_txt for phrase in [
+            needs_verify = force_poll or any(phrase in body_txt for phrase in [
                 "check your email",
                 "verify your email",
                 "verify your account",
+                "verify your candidate account",
+                "confirm your email",
                 "an email has been sent to you",
                 "verification email sent",
                 "sent a verification link",
@@ -847,16 +860,17 @@ class WorkdayFiller:
             if not needs_verify:
                 return False
 
+            parsed_host = urllib.parse.urlsplit(page.url or "").netloc.lower()
             report["fields_filled"].append({
                 "field": "workday_verification_gate",
                 "label": "Workday Email Verification Gate Encountered",
-                "value": "Polling Gmail IMAP",
+                "value": f"Polling Gmail for {parsed_host or 'Workday'}",
                 "type": "auth"
             })
 
             try:
                 from email_code_fetcher import fetch_workday_verification_link_or_code
-                res = fetch_workday_verification_link_or_code(max_wait_seconds=45)
+                res = fetch_workday_verification_link_or_code(max_wait_seconds=55, tenant_host=parsed_host)
                 if res:
                     if res.get("type") == "url":
                         vurl = res["value"]
@@ -867,9 +881,14 @@ class WorkdayFiller:
                             "type": "auth"
                         })
                         v_page = page.context.new_page()
-                        v_page.goto(vurl, wait_until="domcontentloaded", timeout=25000)
-                        v_page.wait_for_timeout(3000)
-                        v_page.close()
+                        try:
+                            v_page.goto(vurl, wait_until="domcontentloaded", timeout=25000)
+                            v_page.wait_for_timeout(3500)
+                        finally:
+                            try:
+                                v_page.close()
+                            except Exception:
+                                pass
                         page.reload(wait_until="domcontentloaded")
                         page.wait_for_timeout(3000)
                         return True
@@ -1153,7 +1172,17 @@ class WorkdayFiller:
 
             # 4e. Submit Create Account
             self._click_auth_submit_button(scope, page, is_sign_in=False)
-            page.wait_for_timeout(5000)
+
+            # Wait up to 9s for Workday's post-Create-Account loading spinner to settle into either the wizard, a verification prompt, or an error
+            for _ in range(9):
+                page.wait_for_timeout(1000)
+                if self._is_authenticated(page):
+                    break
+                if page.locator("[data-automation-id='errorMessage'], [role='alert'], .css-error").count() > 0:
+                    break
+                b_txt_check = (page.locator("body").text_content() or "").strip().lower()
+                if any(k in b_txt_check for k in ("verify", "check your email", "email has been sent", "sign in")):
+                    break
 
             if self._is_authenticated(page):
                 self._save_working_credential_to_vault(page.url, create_email, create_pw, company=company)
@@ -1165,16 +1194,38 @@ class WorkdayFiller:
                 })
                 return
 
-            # Check for email verification gate on create account (e.g., Moog 'An email has been sent to you. Please verify your account.')
-            if self._check_and_handle_email_verification(page, report):
+            # 4f. Inspect any error message after Create Account
+            err_txt = ""
+            err_loc = page.locator("[data-automation-id='errorMessage'], [role='alert'], .css-error")
+            if err_loc.count() > 0:
+                for i in range(min(err_loc.count(), 4)):
+                    try:
+                        err_txt += " " + (err_loc.nth(i).text_content() or "").strip().lower()
+                    except Exception:
+                        pass
+
+            has_pw_or_already_err = any(
+                k in err_txt for k in ("already exists", "invalid", "requirement", "match", "must contain", "weak")
+            )
+            # If Create Account submitted without a password/already-exists error, the account was created on this tenant!
+            # Persist (create_email, create_pw) to workday_accounts.json immediately and poll for email verification.
+            if not has_pw_or_already_err:
+                self._save_working_credential_to_vault(page.url, create_email, create_pw, company=company)
+
+            if self._check_and_handle_email_verification(page, report, force_poll=(not has_pw_or_already_err)):
                 if not self._is_authenticated(page):
+                    _click_email_sso_if_present()
                     scope = self._get_active_auth_scope(page)
+                    if is_create_account_active(scope):
+                        switch_to_sign_in()
+                        page.wait_for_timeout(1200)
+                        scope = self._get_active_auth_scope(page)
                     if is_sign_in_active(scope) or scope.locator(auth_email_sel).count() > 0:
                         safe_fill_input(scope.locator(auth_email_sel), create_email)
                         safe_fill_input(scope.locator(pw_first_sel), create_pw)
                         page.wait_for_timeout(350)
                         self._click_auth_submit_button(scope, page, is_sign_in=True)
-                        page.wait_for_timeout(4000)
+                        page.wait_for_timeout(4500)
                 if self._is_authenticated(page):
                     self._save_working_credential_to_vault(page.url, create_email, create_pw, company=company)
                     report["fields_filled"].append({
@@ -1184,16 +1235,6 @@ class WorkdayFiller:
                         "type": "auth"
                     })
                     return
-
-            # 4f. Check if account already exists error appeared (use text_content() inside try/except so SVG nodes with id*='error' never crash!)
-            err_txt = ""
-            err_loc = page.locator("[data-automation-id='errorMessage'], [role='alert'], .css-error")
-            if err_loc.count() > 0:
-                for i in range(min(err_loc.count(), 4)):
-                    try:
-                        err_txt += " " + (err_loc.nth(i).text_content() or "").strip().lower()
-                    except Exception:
-                        pass
 
             if "already exists" in err_txt or "sign in" in err_txt or "log in" in err_txt:
                 if switch_to_sign_in():
@@ -1216,6 +1257,24 @@ class WorkdayFiller:
                                 "type": "auth"
                             })
                             return
+                        if self._check_and_handle_email_verification(page, report):
+                            if not self._is_authenticated(page):
+                                _click_email_sso_if_present()
+                                scope = self._get_active_auth_scope(page)
+                                safe_fill_input(scope.locator(auth_email_sel), create_email)
+                                safe_fill_input(scope.locator(pw_first_sel), pw_try)
+                                page.wait_for_timeout(350)
+                                self._click_auth_submit_button(scope, page, is_sign_in=True)
+                                page.wait_for_timeout(4000)
+                            if self._is_authenticated(page):
+                                self._save_working_credential_to_vault(page.url, create_email, pw_try, company=company)
+                                report["fields_filled"].append({
+                                    "field": "workday_auth",
+                                    "label": "Workday Portal Authentication (Verified & Signed In)",
+                                    "value": f"{create_email} ({pw_try})",
+                                    "type": "auth"
+                                })
+                                return
 
         if not self._is_authenticated(page):
             try:
@@ -1796,28 +1855,36 @@ class WorkdayFiller:
                     page.keyboard.press("Escape")
                     report["fields_filled"].append({"field": "education_school", "label": "School or University", "value": "State University", "type": "prompt"})
 
-            # 2. Degree dropdown (Master of Business Administration / Master's)
+            # 2. Degree dropdown (Master of Business Administration / Master's — never pick 'Partial Master's')
             deg_btn = page.locator("button[id*='education-'][id$='--degree']").first
             if deg_btn.count() > 0 and deg_btn.is_visible():
                 cur_deg = (deg_btn.inner_text() or "").strip()
-                if "Select One" in cur_deg or cur_deg in ("GED", "High School"):
+                if "Select One" in cur_deg or cur_deg in ("GED", "High School") or "Partial" in cur_deg:
                     self._human_click(page, deg_btn)
                     page.wait_for_timeout(500)
-                    # Check MBA / Business Administration first before generic 'Master' so 'Master of Arts (MA)' isn't picked alphabetically before 'MBA'
-                    mba_opt = page.locator(
-                        "li[role='option']:not([aria-disabled='true']):has-text('MBA'), "
-                        "li[role='option']:not([aria-disabled='true']):has-text('M.B.A'), "
-                        "li[role='option']:not([aria-disabled='true']):has-text('Business Administration')"
-                    ).first
-                    if mba_opt.count() == 0:
-                        mba_opt = page.locator("li[role='option']:not([aria-disabled='true']):has-text('Master')").first
-                    if mba_opt.count() == 0:
-                        mba_opt = page.locator("li[role='option']:not([aria-disabled='true']):has-text('Bachelor'), li[role='option']:not([aria-disabled='true'])").first
-                    if mba_opt.count() > 0:
-                        opt_txt = (mba_opt.inner_text() or "Master's").strip()
-                        mba_opt.click()
+                    # Check MBA / Business Administration first before generic 'Master', excluding 'Partial' / 'Incomplete'
+                    all_deg_opts = page.locator("li[role='option']:not([aria-disabled='true'])")
+                    chosen_deg_loc = None
+                    chosen_deg_txt = ""
+                    for kw_group in (("mba", "m.b.a", "business administration"), ("master's degree", "masters degree", "master's", "masters", "master"), ("bachelor",)):
+                        for d_i in range(all_deg_opts.count()):
+                            d_loc = all_deg_opts.nth(d_i)
+                            d_txt = (d_loc.inner_text() or "").strip()
+                            d_low = d_txt.lower()
+                            if any(bad in d_low for bad in ("partial", "incomplete", "some ", "in progress", "uncompleted", "select one")):
+                                continue
+                            if any(k in d_low for k in kw_group):
+                                chosen_deg_loc = d_loc
+                                chosen_deg_txt = d_txt
+                                break
+                        if chosen_deg_loc is not None:
+                            break
+                    if chosen_deg_loc is not None:
+                        chosen_deg_loc.click()
                         page.wait_for_timeout(400)
-                        report["fields_filled"].append({"field": "education_degree", "label": "Degree", "value": opt_txt, "type": "select"})
+                        report["fields_filled"].append({"field": "education_degree", "label": "Degree", "value": chosen_deg_txt or "Master's", "type": "select"})
+                    else:
+                        page.keyboard.press("Escape")
 
             # 3. Field of Study multiselect prompt
             fos_inp = page.locator("input[id*='education-'][id$='--fieldOfStudy']").first
@@ -2102,7 +2169,10 @@ class WorkdayFiller:
                                     return Array.from(document.querySelectorAll('li[role="option"]:not([aria-disabled="true"])')).map(o => (o.innerText || '').trim()).filter(Boolean);
                                 }""")
                                 valid_opts = [o for o in opts if o.strip().lower() not in ("select one", "select an option", "--", "choose one")]
-                                ans = self.qe.answer_question(raw_lbl, "select", valid_opts or opts, company, job_title, required=True, field_name=c.get("aid", ""))
+                                is_req_select = ("*" in c["text"]) or ("required" in c["text"].lower()) or any(
+                                    k in (c.get("aid") or "").lower() for k in ("gender", "ethnic", "veteran", "disability", "hispanic")
+                                )
+                                ans = self.qe.answer_question(raw_lbl, "select", valid_opts or opts, company, job_title, required=is_req_select, field_name=c.get("aid", ""))
                                 clicked_opt = False
                                 if ans and opts:
                                     best_idx = self.healer._pick_best_option_index(opts, ans)
@@ -2516,7 +2586,7 @@ class WorkdayFiller:
                 "button:has-text('View My Submitted Application')"
             ).count() > 0:
                 return True
-            return any(k in body_txt for k in (
+            if any(k in body_txt for k in (
                 "congratulations",
                 "thank you for your application",
                 "application has been submitted",
@@ -2525,6 +2595,16 @@ class WorkdayFiller:
                 "already applied for this job",
                 "already applied to this job",
                 "application submitted"
-            ))
+            )):
+                return True
+            # Also detect post-submit redirect to Workday Candidate Home ('My Applications' table showing 'Application Received' / 'Under Consideration' / 'Under Review')
+            if (
+                "my applications" in body_txt
+                and "active (" in body_txt
+                and any(st in body_txt for st in ("application received", "under consideration", "under review", "submitted"))
+                and page.locator("[data-automation-id='progressBarActiveStep']").count() == 0
+            ):
+                return True
+            return False
         except Exception:
             return False

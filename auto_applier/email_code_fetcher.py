@@ -368,65 +368,131 @@ def organize_ats_inbox(label_name: str = "Careers/ATS Automated") -> dict:
         return {"ok": False, "moved": moved_count, "starred": starred_count, "error": str(e)}
 
 
-def fetch_workday_verification_link_or_code(max_wait_seconds: int = 45) -> Optional[dict]:
+def fetch_workday_verification_link_or_code(max_wait_seconds: int = 55, tenant_host: str = "") -> Optional[dict]:
     """
-    Polls Gmail via IMAP for Workday's 'Verify Your Email' activation link or security code.
-    Used when creating a brand-new Workday account on corporate tenants that require email verification.
+    Polls Gmail (via Gmail CLI OAuth first, then IMAP [Gmail]/All Mail + INBOX) for Workday's
+    'Verify your candidate account' activation link or security code.
+    Filters links by tenant_host (or tenant slug) when provided so it never clicks a stale link
+    from a different company's Workday tenant.
     """
     env = _load_env_vars()
     imap_host = env.get("IMAP_HOST", "imap.gmail.com").strip()
     user = env.get("GMAIL_USER", "user@example.com").strip()
     app_pw = env.get("GMAIL_APP_PASSWORD", "").strip().replace(" ", "")
-    if not user or not app_pw:
-        return None
+    host_low = (tenant_host or "").strip().lower()
+    tenant_slug = host_low.split(".")[0] if host_low else ""
+
+    used_urls_path = os.path.join(BASE_DIR, "logs", "used_workday_activation_urls.txt")
+    used_urls = set()
+    if os.path.exists(used_urls_path):
+        try:
+            with open(used_urls_path, "r", encoding="utf-8") as uf:
+                used_urls = {line.strip() for line in uf if line.strip()}
+        except Exception:
+            used_urls = set()
+
+    def _record_used_url(u_val: str) -> None:
+        try:
+            os.makedirs(os.path.dirname(used_urls_path), exist_ok=True)
+            with open(used_urls_path, "a", encoding="utf-8") as uf:
+                uf.write(u_val.strip() + "\n")
+        except Exception:
+            pass
+
+    def _url_matches_tenant(u_val: str) -> bool:
+        ul = u_val.lower()
+        if u_val.strip() in used_urls:
+            return False
+        if not host_low:
+            return True
+        if host_low in ul:
+            return True
+        if tenant_slug and f"://{tenant_slug}." in ul:
+            return True
+        return False
 
     start_time = time.time()
     while time.time() - start_time < max_wait_seconds:
-        try:
-            conn = imaplib.IMAP4_SSL(imap_host)
-            conn.login(user, app_pw)
-            conn.select("INBOX")
+        # 1. Try Official Gmail Plugin CLI (OAuth2, reads across All Mail)
+        for cli in ("gmail", GMAIL_CLI_BIN):
+            try:
+                q_str = f"Verify your candidate account {tenant_slug}".strip() if tenant_slug else "Verify your candidate account"
+                proc = subprocess.run(
+                    [cli, "readonly", "read", q_str, "--max", "4"],
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                if proc.returncode == 0 and proc.stdout:
+                    urls = re.findall(r'https?://[a-zA-Z0-9.-]*myworkday[a-zA-Z0-9.-]*/[^\s"\'<>]+', proc.stdout)
+                    for u in urls:
+                        u_clean = u.rstrip('.,)>]"\'')
+                        if any(k in u_clean.lower() for k in ("verify", "activate", "confirm", "token", "auth")) and _url_matches_tenant(u_clean):
+                            _record_used_url(u_clean)
+                            return {"type": "url", "value": u_clean}
+            except Exception:
+                pass
 
-            typ, data = conn.search(None, '(UNSEEN)')
-            if typ == "OK" and data and data[0]:
-                uids = data[0].split()
-                for uid in reversed(uids[-10:]):
-                    ftyp, fdata = conn.fetch(uid, '(BODY.PEEK[])')
-                    if ftyp != "OK" or not fdata or not isinstance(fdata[0], tuple):
+        # 2. Poll Gmail IMAP ([Gmail]/All Mail and INBOX so organized emails are never missed)
+        if user and app_pw:
+            try:
+                conn = imaplib.IMAP4_SSL(imap_host)
+                conn.login(user, app_pw)
+                for mbox in ('"[Gmail]/All Mail"', "INBOX"):
+                    sel_st, _ = conn.select(mbox)
+                    if sel_st != "OK":
                         continue
-                    msg = email.message_from_bytes(fdata[0][1])
-                    sender = (msg.get("From") or "").lower()
-                    subj = (msg.get("Subject") or "").lower()
+                    typ, data = conn.search(None, '(OR FROM "workday" SUBJECT "Verify")')
+                    if typ == "OK" and data and data[0]:
+                        uids = data[0].split()
+                        for uid in reversed(uids[-15:]):
+                            ftyp, fdata = conn.fetch(uid, '(BODY.PEEK[])')
+                            if ftyp != "OK" or not fdata or not isinstance(fdata[0], tuple):
+                                continue
+                            msg = email.message_from_bytes(fdata[0][1])
+                            sender = (msg.get("From") or "").lower()
+                            subj = (msg.get("Subject") or "").lower()
 
-                    if any(w in sender for w in ("workday", "myworkday", "myworkdayjobs")) or any(w in subj for w in ("verify", "workday", "activate", "confirm")):
-                        body = ""
-                        if msg.is_multipart():
-                            for part in msg.walk():
-                                ctype = part.get_content_type()
-                                if ctype in ("text/plain", "text/html"):
-                                    payload = part.get_payload(decode=True)
+                            # Skip emails older than 24 hours
+                            date_hdr = msg.get("Date")
+                            if date_hdr:
+                                try:
+                                    msg_dt = parsedate_to_datetime(date_hdr)
+                                    if time.time() - msg_dt.timestamp() > 86400:
+                                        continue
+                                except Exception:
+                                    pass
+
+                            if any(w in sender for w in ("workday", "myworkday", "myworkdayjobs")) or any(w in subj for w in ("verify", "workday", "activate", "confirm")):
+                                body = ""
+                                if msg.is_multipart():
+                                    for part in msg.walk():
+                                        ctype = part.get_content_type()
+                                        if ctype in ("text/plain", "text/html"):
+                                            payload = part.get_payload(decode=True)
+                                            if payload:
+                                                body += "\n" + payload.decode(errors="ignore")
+                                else:
+                                    payload = msg.get_payload(decode=True)
                                     if payload:
-                                        body += "\n" + payload.decode(errors="ignore")
-                        else:
-                            payload = msg.get_payload(decode=True)
-                            if payload:
-                                body = payload.decode(errors="ignore")
+                                        body = payload.decode(errors="ignore")
 
-                        urls = re.findall(r'https?://[a-zA-Z0-9.-]*myworkday[a-zA-Z0-9.-]*/[^\s"\'<>]+', body)
-                        for u in urls:
-                            u_clean = u.rstrip('.,)>]"\'')
-                            if any(k in u_clean.lower() for k in ("verify", "activate", "confirm", "token", "auth")):
-                                conn.logout()
-                                return {"type": "url", "value": u_clean}
+                                urls = re.findall(r'https?://[a-zA-Z0-9.-]*myworkday[a-zA-Z0-9.-]*/[^\s"\'<>]+', body)
+                                for u in urls:
+                                    u_clean = u.rstrip('.,)>]"\'')
+                                    if any(k in u_clean.lower() for k in ("verify", "activate", "confirm", "token", "auth")) and _url_matches_tenant(u_clean):
+                                        _record_used_url(u_clean)
+                                        conn.logout()
+                                        return {"type": "url", "value": u_clean}
 
-                        m_code = re.search(r'\b(\d{6,8})\b', body)
-                        if m_code:
-                            conn.logout()
-                            return {"type": "code", "value": m_code.group(1)}
-
-            conn.logout()
-        except Exception:
-            pass
+                                if not host_low or tenant_slug in sender or tenant_slug in body.lower():
+                                    m_code = re.search(r'\b(\d{6,8})\b', body)
+                                    if m_code:
+                                        conn.logout()
+                                        return {"type": "code", "value": m_code.group(1)}
+                conn.logout()
+            except Exception:
+                pass
         time.sleep(3)
     return None
 

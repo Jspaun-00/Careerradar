@@ -85,13 +85,16 @@ class SelfHealer:
                 if "Main Campus" in low or low == "State University":
                     return i
 
-        # 2. MBA / Master of Business Administration priority
-        if "business administration" in t_low or "m.b.a" in t_low or t_low == "mba":
+        # 2. MBA / Master of Business Administration priority (never pick 'Partial Master's')
+        if "business administration" in t_low or "m.b.a" in t_low or t_low == "mba" or "master" in t_low:
             for i, raw, low in clean:
-                if "business administration" in low or "m.b.a" in low or low == "mba":
+                if ("business administration" in low or "m.b.a" in low or low == "mba") and not any(b in low for b in ("partial", "incomplete", "some ", "in progress")):
                     return i
             for i, raw, low in clean:
-                if low in ("master's degree", "masters", "master's"):
+                if low in ("master's degree", "masters degree", "masters", "master's", "master's/advanced degree") and "partial" not in low:
+                    return i
+            for i, raw, low in clean:
+                if "master" in low and not any(b in low for b in ("partial", "incomplete", "some ", "in progress", "uncompleted")):
                     return i
 
         # 2b. Veteran non-protected priority (never pick 'I identify as a veteran, just not a protected veteran')
@@ -101,10 +104,14 @@ class SelfHealer:
                     (
                         "not a protected veteran" in low
                         or "not a veteran" in low
-                        or "no, i am not" in low
+                        or "not a military veteran" in low
+                        or "do not identify as a protected veteran" in low
                         or "do not identify as a veteran" in low
+                        or "no, i am not" in low
+                        or "no, i do not" in low
                         or "never served" in low
                         or "not served" in low
+                        or "did not serve" in low
                         or low == "no"
                         or low.startswith("no,")
                         or low.startswith("no ")
@@ -180,15 +187,23 @@ class SelfHealer:
             if len(clean) == 1:
                 return clean[0][0]
 
-        # 3. Starts-with match (avoids "Accelerated Master's" when looking for "Master's")
+        # 3. Starts-with match (avoids "Accelerated Master's" or "Partial Master's" when looking for "Master's")
         for i, raw, low in clean:
             if low.startswith(t_low):
                 return i
 
-        # 4. Substring containment (only when target is at least 3 chars so 'no' never matches 'not')
+        # 4. Substring containment (only when target is at least 3 chars so 'no' never matches 'not', and never matches 'I identify as a veteran' or 'Partial Master')
         if len(t_low) >= 3:
             for i, raw, low in clean:
                 if t_low in low or (len(low) >= 3 and low in t_low):
+                    if ("not a protected veteran" in t_low or "not a veteran" in t_low) and (
+                        low.startswith("i identify as a veteran") or low.startswith("i am a veteran") or low.startswith("yes")
+                    ):
+                        continue
+                    if ("master" in t_low or "mba" in t_low) and any(
+                        b in low for b in ("partial", "incomplete", "some ", "in progress", "uncompleted")
+                    ):
+                        continue
                     return i
 
         # 6. Location / State hub fallback when combobox options only list specific hubs or 'Another State in the US'

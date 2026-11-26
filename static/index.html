@@ -2200,18 +2200,23 @@
               const finish = () => {
                 if (!resolved) {
                   resolved = true;
-                  if (queueTimeout) clearTimeout(queueTimeout);
+                  if (window._batchQueueTimeouts && window._batchQueueTimeouts[j.dedup_key]) {
+                    clearTimeout(window._batchQueueTimeouts[j.dedup_key]);
+                    delete window._batchQueueTimeouts[j.dedup_key];
+                  }
                   if (window._batchQueueResolvers && window._batchQueueResolvers[j.dedup_key]) {
                     delete window._batchQueueResolvers[j.dedup_key];
                   }
                   resolve();
                 }
               };
-              // 240-second safety timeout so Gemini or PDF compilation can never stall the queue indefinitely
-              const queueTimeout = setTimeout(() => {
-                console.warn(`[BatchQueue] Safety timeout (240s) elapsed for ${j.company} (${j.dedup_key}). Advancing queue...`);
+              // 300-second safety timeout strictly for the Gemini resume generation phase;
+              // cleared immediately once CAREER_RADAR_MARKDOWN_READY arrives so it NEVER fires while Playwright is filling Workday!
+              window._batchQueueTimeouts = window._batchQueueTimeouts || {};
+              window._batchQueueTimeouts[j.dedup_key] = setTimeout(() => {
+                console.warn(`[BatchQueue] Gemini generation timeout (300s) elapsed for ${j.company} (${j.dedup_key}). Advancing queue...`);
                 finish();
-              }, 240000);
+              }, 300000);
 
               window._batchQueueResolvers = window._batchQueueResolvers || {};
               window._batchQueueResolvers[j.dedup_key] = finish;
@@ -2363,6 +2368,11 @@
 
       if (type === "CAREER_RADAR_MARKDOWN_READY") {
         const { jobId, jobTitle, markdown, workdayPayload, autoApply, submitMode } = payload || {};
+        // Immediately disarm the Gemini-phase batch queue timeout so Playwright has full time to complete Workday steps without spawning extra Gemini windows!
+        if (jobId && window._batchQueueTimeouts && window._batchQueueTimeouts[jobId]) {
+          clearTimeout(window._batchQueueTimeouts[jobId]);
+          delete window._batchQueueTimeouts[jobId];
+        }
         const job = state.jobs.find(j => j.dedup_key === jobId);
         const resolvedTitle = jobTitle || (job ? job.title : "Role");
         const shouldAutoApply = Boolean(autoApply || (caterTimers[jobId] && caterTimers[jobId].autoApplyAfter));

@@ -255,7 +255,7 @@ class SelfHealer:
         4. If the menu is an async search box (e.g. School* or Location), types target_text, waits
            for async options to load, and clicks the matching option with Playwright's native mouse.
         """
-        option_selector = ".select__option, [id^='react-select-'][role='option'], [role='listbox'] [role='option']:not(.iti__country)"
+        option_selector = ".select__option, [id^='react-select-'][role='option'], [role='listbox'] [role='option']:not(.iti__country), [role='option']:not(.iti__country):not([aria-disabled='true']), .fab-MenuOption"
         try:
             loc = page.locator(selector).first
             if loc.count() == 0:
@@ -320,6 +320,7 @@ class SelfHealer:
                 target_opt_loc = page.locator("[data-agy-opt-target='1']").first
                 if target_opt_loc.count() > 0:
                     try:
+                        target_opt_loc.scroll_into_view_if_needed(timeout=1500)
                         obox = target_opt_loc.bounding_box(timeout=1200)
                         if obox:
                             page.mouse.move(

@@ -1469,16 +1469,24 @@ class AutoApplierEngine:
             report.setdefault("warnings", []).append("Skipped: Required Cover Letter file upload")
             return
 
-        # 2. Extract and fill all visible inputs, textareas, selects, and div[role='combobox'] using QuestionEngine + SelfHealer
+        # 2. Extract and fill all visible inputs, textareas, selects, div[role='combobox'], and button[aria-haspopup='listbox'] using QuestionEngine + SelfHealer
         dom_fields = page.evaluate("""() => {
-            const els = Array.from(document.querySelectorAll('input, textarea, select, [role="combobox"]'));
+            const els = Array.from(document.querySelectorAll('input, textarea, select, [role="combobox"], button[aria-haspopup="listbox"]'));
             return els.map((el, idx) => {
-                if (el.type === 'hidden' || el.type === 'file' || el.type === 'submit' || el.type === 'button') return null;
+                const isListboxBtn = el.tagName === 'BUTTON' && el.getAttribute('aria-haspopup') === 'listbox';
+                const isCombo = el.getAttribute('role') === 'combobox';
+                if (el.type === 'hidden' || el.type === 'file' || el.type === 'submit' || (el.type === 'button' && !isListboxBtn && !isCombo)) return null;
                 if (el.getAttribute('data-testid') === 'input-select-search-input') return null;
                 if (el.offsetParent === null) return null;
+                const isSelectPlaceholder = (s) => {
+                    const norm = (s || '').replace(/[\\-–—\\.\\s]+/g, '').toLowerCase();
+                    return !norm || norm === 'textbox' || norm === 'select' || norm === 'selectone' || norm === 'choose' || norm === 'chooseone';
+                };
+                if (isListboxBtn && !isSelectPlaceholder(el.innerText)) return null;
                 const key = `gen_${idx}`;
                 el.setAttribute('data-agy-gen-key', key);
-                let label = el.getAttribute('aria-label') || el.getAttribute('placeholder') || '';
+                let rawAria = (el.getAttribute('aria-label') || el.getAttribute('placeholder') || '').replace(/\\s*[\\-–—]+\\s*Select\\s*[\\-–—]*\\s*$/i, '').trim();
+                let label = rawAria;
                 const ariaLabelledBy = el.getAttribute('aria-labelledby');
                 if (!label && ariaLabelledBy) {
                     label = ariaLabelledBy
@@ -1487,16 +1495,12 @@ class AutoApplierEngine:
                         .join(' ')
                         .trim();
                 }
-                const isSelectPlaceholder = (s) => {
-                    const norm = (s || '').replace(/[\\-–—\\.\\s]+/g, '').toLowerCase();
-                    return !norm || norm === 'textbox' || norm === 'select' || norm === 'selectone' || norm === 'choose' || norm === 'chooseone';
-                };
                 if (isSelectPlaceholder(label)) label = '';
                 if (el.id) {
                     const l = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
                     if (l && !isSelectPlaceholder(l.innerText)) label = l.innerText.trim() || label;
                 }
-                const wrap = el.closest('[data-testid="field"]') || el.closest('label, .field, [class*="form-group"], [data-ui], [class*="fab-FormRow"], [class*="FormField"]') || el.closest('[class*="field"]');
+                const wrap = el.closest('[data-testid="field"]') || el.closest('label, .field, [class*="form-group"], [data-ui], [class*="fab-FormRow"], [class*="FormField"], [class*="fab-Select"]') || el.closest('[class*="field"]');
                 const searchScopes = [wrap, wrap ? wrap.parentElement : null].filter(Boolean);
                 for (const scope of searchScopes) {
                     if (label) break;
@@ -1510,23 +1514,24 @@ class AutoApplierEngine:
                         }
                     }
                     if (!label) {
-                        const firstLine = (scope.innerText || '').replace(/\s*[\-–—]*Select[\-–—\.]*\s*$/i, '').split('\\n')[0].trim();
+                        const firstLine = (scope.innerText || '').replace(/\\s*[\\-–—]*Select[\\-–—\\.]*\\s*$/i, '').split('\\n')[0].trim();
                         if (firstLine && !isSelectPlaceholder(firstLine)) label = firstLine;
                     }
                 }
-                const isSingleFieldWrap = wrap && wrap.querySelectorAll('input:not([type="hidden"]), textarea, select').length <= 1;
+                const isSingleFieldWrap = wrap && wrap.querySelectorAll('input:not([type="hidden"]), textarea, select, button[aria-haspopup="listbox"]').length <= 1;
                 const wrapText = isSingleFieldWrap ? (wrap.innerText || '') : '';
+                const hiddenSelect = isListboxBtn && wrap ? wrap.querySelector('select') : null;
                 const opts = el.tagName === 'SELECT'
                     ? Array.from(el.options).map(o => o.text.trim()).filter(Boolean)
-                    : [];
+                    : (hiddenSelect ? Array.from(hiddenSelect.options).map(o => o.text.trim()).filter(t => t && !isSelectPlaceholder(t)) : []);
                 return {
                     key,
                     tag: el.tagName.toLowerCase(),
-                    type: el.tagName === 'TEXTAREA' ? 'textarea' : (el.getAttribute('type') || 'text'),
+                    type: el.tagName === 'TEXTAREA' ? 'textarea' : (isListboxBtn ? 'select' : (el.getAttribute('type') || 'text')),
                     id: el.id || '',
-                    name: el.getAttribute('name') || el.getAttribute('data-ui') || el.getAttribute('data-testid') || '',
-                    role: el.getAttribute('role') || '',
-                    required: el.required || el.getAttribute('aria-required') === 'true' || label.includes('*') || wrapText.includes('*'),
+                    name: el.getAttribute('name') || (hiddenSelect ? hiddenSelect.name : '') || el.getAttribute('data-ui') || el.getAttribute('data-testid') || '',
+                    role: isListboxBtn ? 'combobox' : (el.getAttribute('role') || ''),
+                    required: el.required || (hiddenSelect && hiddenSelect.required) || el.getAttribute('aria-required') === 'true' || label.includes('*') || wrapText.includes('*'),
                     label: label.replace(/\\s+/g, ' ').trim(),
                     options: opts
                 };
@@ -1871,6 +1876,35 @@ class AutoApplierEngine:
                     b_low = (page.locator("body").inner_text() or "").lower()
                     if any(k in b_low for k in ("security code", "verification code", "sent a code to your email", "paste this code")):
                         report["status"] = "needs_email_code"
+                except Exception:
+                    pass
+
+            # Self-Unsticking Retry: If status is validation_blocked, attempt one extra Vision + DOM self-heal pass and re-click Submit if any field was fixed or if human resolved the error
+            if report.get("status") == "validation_blocked" and elapsed in (3, 12):
+                try:
+                    from ollama_helper import heal_unfilled_or_error_fields_with_vision
+                    fixed_now = heal_unfilled_or_error_fields_with_vision(
+                        page,
+                        report.get("company", ""),
+                        report.get("job_title", ""),
+                        report.get("ats", ""),
+                        self.qe,
+                        self.healer,
+                        report,
+                    )
+                    if fixed_now > 0:
+                        sub_btn = page.locator(
+                            "button.ashby-application-form-submit-button, button#submit_app, [data-test='footer-submit'], "
+                            "button:has-text('Submit Application'), button:has-text('Submit application'), input[type='submit'], "
+                            "button[type='submit']:not(:has-text('Upload')):not(:has-text('Yes')):not(:has-text('No'))"
+                        ).first
+                        if sub_btn.count() > 0 and sub_btn.is_visible() and sub_btn.is_enabled():
+                            sub_btn.scroll_into_view_if_needed(timeout=2000)
+                            sub_btn.click(timeout=5000)
+                            page.wait_for_timeout(3500)
+                            if self._check_is_submitted(page):
+                                report["status"] = "submitted"
+                                break
                 except Exception:
                     pass
 

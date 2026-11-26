@@ -233,10 +233,11 @@ def heal_unfilled_or_error_fields_with_vision(
                 if (el.tagName === 'BUTTON' && el.getAttribute('aria-haspopup') === 'listbox') {
                     if (el.offsetParent === null) return;
                     const bTxt = (el.innerText || '').trim().toLowerCase();
-                    const wrap = el.closest('[data-automation-id^="formField-"], [data-testid="field"], .field') || el.parentElement;
+                    const ariaLbl = (el.getAttribute('aria-label') || '').trim();
+                    const wrap = el.closest('[data-automation-id^="formField-"], [data-testid="field"], .field, [class*="fab-FormRow"], [class*="FormField"], [class*="fab-Select"]') || el.parentElement;
                     const hasErr = Boolean(wrap && wrap.querySelector('[data-automation-id="errorMessage"], [class*="error"], [id*="error"]'));
                     if (bTxt !== 'select one' && !bTxt.includes('select') && !hasErr) return;
-                    const wrapText = wrap ? (wrap.innerText || '').replace(/\\s+/g, ' ').trim() : '';
+                    const wrapText = ((ariaLbl ? ariaLbl + ' ' : '') + (wrap ? (wrap.innerText || '') : '')).replace(/\\s+/g, ' ').trim();
                     const healKey = `agy_heal_wd_btn_${idx}`;
                     el.setAttribute('data-agy-heal-key', healKey);
                     candidates.push({
@@ -556,19 +557,23 @@ def heal_unfilled_or_error_fields_with_vision(
                     btn_loc.click()
                     page.wait_for_timeout(450)
                     opts = page.evaluate("""() => {
-                        return Array.from(document.querySelectorAll('li[role="option"]:not([aria-disabled="true"])')).map(o => (o.innerText || '').trim()).filter(Boolean);
+                        return Array.from(document.querySelectorAll('li[role="option"]:not([aria-disabled="true"]), div[role="option"]:not([aria-disabled="true"]), .fab-MenuOption')).map(o => (o.innerText || '').trim()).filter(Boolean);
                     }""")
-                    valid_opts = [o for o in opts if o.strip().lower() not in ("select one", "select an option", "--", "choose one")]
+                    valid_opts = [o for o in opts if o.strip().lower() not in ("select one", "select an option", "--", "choose one", "–select–", "-select-")]
                     ans_wd = qe.answer_question(inferred_q, "select", valid_opts or opts, company, job_title, required=True) or final_val
                     best_idx = healer._pick_best_option_index(opts, ans_wd) if opts else None
                     if best_idx is None and opts:
                         for i_o, o_txt in enumerate(opts):
-                            if o_txt.strip().lower() not in ("select one", "select an option"):
+                            if o_txt.strip().lower() not in ("select one", "select an option", "–select–", "-select-"):
                                 best_idx = i_o
                                 break
                     if best_idx is not None:
-                        opt_loc = page.locator("li[role='option']:not([aria-disabled='true'])").nth(best_idx)
+                        opt_loc = page.locator("li[role='option']:not([aria-disabled='true']), div[role='option']:not([aria-disabled='true']), .fab-MenuOption").nth(best_idx)
                         if opt_loc.count() > 0:
+                            try:
+                                opt_loc.scroll_into_view_if_needed(timeout=1500)
+                            except Exception:
+                                pass
                             chosen = opts[best_idx]
                             opt_loc.click()
                             page.wait_for_timeout(350)

@@ -869,10 +869,11 @@ class QuestionEngine:
                 return "United States"
             return self.match_option("No", options) if options else "No"
 
-        if "export control" in low or "protected individual" in low or "u.s. person" in low:
+        if "export control" in low or "arms export" in low or "itar" in low or "protected individual" in low or "u.s. person" in low:
             if options:
                 for opt in options:
-                    if "citizen" in opt.lower() or opt.strip().lower() == "yes":
+                    ol = opt.lower()
+                    if ("citizen" in ol and "not a citizen" not in ol and "non-citizen" not in ol) or ol.strip() == "yes":
                         return opt
             return self.match_option("Yes", options) if options else "Yes"
 
@@ -970,15 +971,19 @@ class QuestionEngine:
             or "violation of the civil" in low
             or "suspended or debarred" in low
             or "relatives" in low
+            or "related to" in low
             or "family member" in low
             or "immediate family" in low
             or "close personal relationship" in low
+            or "personal relationship with" in low
             or "do you know anyone" in low
             or "know anyone who" in low
             or "know any current" in low
             or "has been or is employed" in low
             or "friends or relatives" in low
             or "friends or family" in low
+            or "friends or professional colleagues" in low
+            or "professional colleagues working" in low
             or "deloitte" in low
             or "pwc" in low
             or "pricewaterhouse" in low

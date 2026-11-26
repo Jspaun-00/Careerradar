@@ -210,6 +210,31 @@ def sync_persistent_applied_ledger() -> dict:
                             "UPDATE jobs SET status = ?, resume_catered = ? WHERE dedup_key = ?",
                             (target_st or st, target_cat, dk)
                         )
+
+                # Deduplicate cross-hub rows that share the exact same URL or (company, normalized_title) so a job NEVER fires twice!
+                all_rows = conn.execute("SELECT dedup_key, company, title, url, status, coalesce(resume_catered, 0), ats FROM jobs").fetchall()
+                by_identity = {}
+                for dk, comp, tit, url, st, cat, ats in all_rows:
+                    uc = _clean_url_for_ledger(url or "")
+                    nk = _make_norm_job_key(comp or "", tit or "")
+                    ident_key = uc if (uc and _is_direct_ats(ats or "")) else (nk or uc or dk)
+                    by_identity.setdefault(ident_key, []).append((dk, comp, tit, url, st, cat, ats))
+
+                for ident_key, grp in by_identity.items():
+                    if len(grp) > 1:
+                        # Pick winner: APPLIED > SAVED > HIDDEN > NEW, then direct ATS, then resume_catered
+                        st_rank = {"APPLIED": 4, "SAVED": 3, "HIDDEN": 2, "NEW": 1}
+                        grp_sorted = sorted(
+                            grp,
+                            key=lambda x: (st_rank.get(x[4], 0), 1 if _is_direct_ats(x[6] or "") else 0, x[5]),
+                            reverse=True
+                        )
+                        winner_dk = grp_sorted[0][0]
+                        best_st = grp_sorted[0][4]
+                        best_cat = 1 if any(x[5] == 1 for x in grp) else 0
+                        for loser in grp_sorted[1:]:
+                            conn.execute("DELETE FROM jobs WHERE dedup_key = ?", (loser[0],))
+                        conn.execute("UPDATE jobs SET status = ?, resume_catered = ? WHERE dedup_key = ?", (best_st, best_cat, winner_dk))
                 conn.commit()
         except Exception:
             pass
@@ -523,8 +548,11 @@ def update_job_status(dedup_key: str, status: str):
     with sqlite3.connect(DB_PATH) as conn:
         row = conn.execute("SELECT company, title, url, coalesce(resume_catered, 0) FROM jobs WHERE dedup_key = ?", (dedup_key,)).fetchone()
         conn.execute("UPDATE jobs SET status = ? WHERE dedup_key = ?", (status, dedup_key))
-        if row and row[2] and status in ("APPLIED", "HIDDEN"):
-            conn.execute("UPDATE jobs SET status = ? WHERE url = ?", (status, row[2]))
+        if row:
+            if row[2]:
+                conn.execute("UPDATE jobs SET status = ? WHERE url = ?", (status, row[2]))
+            if row[0] and row[1]:
+                conn.execute("UPDATE jobs SET status = ? WHERE LOWER(company) = LOWER(?) AND LOWER(title) = LOWER(?)", (status, row[0], row[1]))
         if row and status in ("APPLIED", "HIDDEN"):
             record_job_in_persistent_ledger(
                 company=row[0] or "",

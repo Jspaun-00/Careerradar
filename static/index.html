@@ -1533,20 +1533,29 @@
     function getBatchQueueCandidateJobs() {
       const srcEl = document.getElementById("batchQueueSource");
       const mode = srcEl ? srcEl.value : "SAVED";
+      const seenQueueKeys = new Set();
       return state.jobs.filter(j => {
         if (!isLowFrictionJob(j)) return false;
         if (j.status === "APPLIED" || j.status === "HIDDEN") return false;
+        let matches = false;
         if (mode === "SAVED") {
-          return j.status === "SAVED";
+          matches = j.status === "SAVED";
+        } else {
+          const comp = j.salary_max || j.salary_min || 0;
+          if (mode === "HIGH_FIT_150K") {
+            matches = (j.fit_score || 0) >= 85 && comp >= 150000;
+          } else if (mode === "HIGH_FIT_120K") {
+            matches = (j.fit_score || 0) >= 80 && comp >= 120000;
+          }
         }
-        const comp = j.salary_max || j.salary_min || 0;
-        if (mode === "HIGH_FIT_150K") {
-          return (j.fit_score || 0) >= 85 && comp >= 150000;
-        }
-        if (mode === "HIGH_FIT_120K") {
-          return (j.fit_score || 0) >= 80 && comp >= 120000;
-        }
-        return false;
+        if (!matches) return false;
+        // Deduplicate by URL and (company + title) so cross-hub duplicates never fire twice!
+        const uKey = ((j.url || "").split("#")[0] || "").trim().toLowerCase();
+        const ctKey = `${(j.company || "").trim().toLowerCase()}::${(j.title || "").trim().toLowerCase()}`;
+        if ((uKey && seenQueueKeys.has(uKey)) || seenQueueKeys.has(ctKey)) return false;
+        if (uKey) seenQueueKeys.add(uKey);
+        seenQueueKeys.add(ctKey);
+        return true;
       });
     }
 
@@ -2092,6 +2101,11 @@
 
         if (rep.status === "submitted" || rep.status === "already_applied") {
           job.status = "APPLIED";
+          state.jobs.forEach(other => {
+            if (other.url === job.url || (other.company === job.company && other.title === job.title)) {
+              other.status = "APPLIED";
+            }
+          });
           if (autoBtn) {
             autoBtn.disabled = false;
             autoBtn.style.borderColor = "var(--emerald)";
@@ -2101,6 +2115,11 @@
           render(window.scrollY);
         } else if (rep.status === "closed_or_expired" || rep.status === "rate_limited" || data.job_status === "HIDDEN") {
           job.status = "HIDDEN";
+          state.jobs.forEach(other => {
+            if (other.url === job.url || (other.company === job.company && other.title === job.title)) {
+              other.status = "HIDDEN";
+            }
+          });
           if (autoBtn) {
             autoBtn.disabled = false;
             autoBtn.style.borderColor = "#6b7280";

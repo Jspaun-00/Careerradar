@@ -247,7 +247,7 @@ class WorkdayFiller:
 
         self._simulate_human_reading(page)
 
-        if self._is_workday_submitted(page):
+        if self._is_workday_submitted(page, url=url, job_title=job_title):
             report["status"] = "submitted"
             report.setdefault("warnings", []).append("Workday indicates you have already applied to this role.")
             return
@@ -312,7 +312,7 @@ class WorkdayFiller:
 
         for step_iter in range(16):
             page.wait_for_timeout(1500)
-            if self._is_workday_submitted(page):
+            if self._is_workday_submitted(page, url=url, job_title=job_title):
                 report["status"] = "submitted"
                 self._record_workday_application_success(url, company=company)
                 return
@@ -326,6 +326,53 @@ class WorkdayFiller:
                     return
 
             active_step_loc = page.locator("[data-automation-id='progressBarActiveStep']").first
+            if active_step_loc.count() == 0:
+                is_dead, dead_reason = _is_wd_dead_or_closed(None)
+                if is_dead:
+                    report["status"] = "closed_or_expired"
+                    report["errors"].append(f"Workday job closed/expired: {dead_reason}")
+                    return
+                if self._is_workday_submitted(page, url=url, job_title=job_title):
+                    report["status"] = "submitted"
+                    report.setdefault("warnings", []).append("Already applied on Workday candidate portal.")
+                    self._record_workday_application_success(url, company=company)
+                    return
+                # If on step_iter == 0 an Apply / Continue button is visible after authentication, click it once to enter the wizard
+                if step_iter == 0:
+                    adv_btn_retry = page.locator(
+                        "a[data-automation-id='continueButton'], button[data-automation-id='continueButton'], "
+                        "a[data-automation-id='adventureButton'], button[data-automation-id='adventureButton'], "
+                        "a[data-automation-id='applyButton'], button[data-automation-id='applyButton']"
+                    ).first
+                    if adv_btn_retry.count() > 0 and adv_btn_retry.is_visible():
+                        self._human_click(page, adv_btn_retry)
+                        page.wait_for_timeout(2000)
+                        man_btn_retry = page.locator(
+                            "a[data-automation-id='applyManually'], button[data-automation-id='applyManually'], "
+                            "[data-automation-id='applyManually'], a:has-text('Apply Manually'), button:has-text('Apply Manually')"
+                        ).first
+                        if man_btn_retry.count() > 0 and man_btn_retry.is_visible():
+                            self._human_click(page, man_btn_retry)
+                            page.wait_for_timeout(4000)
+                        active_step_loc = page.locator("[data-automation-id='progressBarActiveStep']").first
+
+                if active_step_loc.count() == 0:
+                    is_dead, dead_reason = _is_wd_dead_or_closed(None)
+                    if is_dead:
+                        report["status"] = "closed_or_expired"
+                        report["errors"].append(f"Workday job closed/expired: {dead_reason}")
+                        return
+                    if self._is_workday_submitted(page, url=url, job_title=job_title):
+                        report["status"] = "submitted"
+                        report.setdefault("warnings", []).append("Already applied on Workday candidate portal.")
+                        self._record_workday_application_success(url, company=company)
+                        return
+                    report["status"] = "lost_link_redirect"
+                    report.setdefault("warnings", []).append(
+                        f"Workday redirected outside application wizard ({page.url}) without matching requisition; skipping without marking APPLIED."
+                    )
+                    return
+
             step_text = (active_step_loc.inner_text() if active_step_loc.count() > 0 else "").strip()
             step_low = step_text.lower()
 
@@ -479,7 +526,7 @@ class WorkdayFiller:
                 if cur_step_after == step_text and page.locator("[data-automation-id='errorMessage']").count() == 0 and next_btn.count() > 0 and next_btn.is_visible():
                     self._human_click(page, next_btn)
                     page.wait_for_timeout(4500)
-                if self._is_workday_submitted(page):
+                if self._is_workday_submitted(page, url=url, job_title=job_title):
                     report["status"] = "submitted"
                     self._record_workday_application_success(url, company=company)
                     return
@@ -487,9 +534,19 @@ class WorkdayFiller:
                 break
 
         if report["status"] == "pending":
-            if self._is_workday_submitted(page):
+            if self._is_workday_submitted(page, url=url, job_title=job_title):
                 report["status"] = "submitted"
                 self._record_workday_application_success(url, company=company)
+            elif page.locator("[data-automation-id='progressBarActiveStep']").count() == 0:
+                is_dead, dead_reason = _is_wd_dead_or_closed(None)
+                if is_dead:
+                    report["status"] = "closed_or_expired"
+                    report["errors"].append(f"Workday job closed/expired: {dead_reason}")
+                else:
+                    report["status"] = "lost_link_redirect"
+                    report.setdefault("warnings", []).append(
+                        f"Workday exited outside application wizard ({page.url}) without matching requisition."
+                    )
             elif self._is_authenticated(page):
                 report["status"] = "staged_ready"
             else:
@@ -2576,14 +2633,16 @@ class WorkdayFiller:
         return {}
 
     @staticmethod
-    def _is_workday_submitted(page: Page) -> bool:
+    def _is_workday_submitted(page: Page, url: str = "", job_title: str = "") -> bool:
         try:
             body_txt = (page.locator("body").inner_text() or "").lower()
             if page.locator(
                 "[data-automation-id='thankYouMessage'], "
                 "[data-automation-id='applicationSubmitted'], "
                 "[data-automation-id='alreadyApplied'], "
-                "button:has-text('View My Submitted Application')"
+                "[data-automation-id='appliedBadge'], "
+                "button:has-text('View My Submitted Application'), "
+                "a:has-text('View My Submitted Application')"
             ).count() > 0:
                 return True
             if any(k in body_txt for k in (
@@ -2594,17 +2653,23 @@ class WorkdayFiller:
                 "you have already applied",
                 "already applied for this job",
                 "already applied to this job",
+                "already applied for this position",
+                "already submitted an application",
+                "you have an active application",
                 "application submitted"
             )):
                 return True
-            # Also detect post-submit redirect to Workday Candidate Home ('My Applications' table showing 'Application Received' / 'Under Consideration' / 'Under Review')
+            # On Workday Candidate Home ('My Applications'), ONLY return True if this specific requisition or job title is listed!
             if (
                 "my applications" in body_txt
-                and "active (" in body_txt
-                and any(st in body_txt for st in ("application received", "under consideration", "under review", "submitted"))
+                and any(st in body_txt for st in ("application received", "under consideration", "under review", "submitted", "in progress"))
                 and page.locator("[data-automation-id='progressBarActiveStep']").count() == 0
             ):
-                return True
+                req_match = re.search(r"_([A-Za-z0-9\-]+?)(?:/apply.*|/login.*|$)", (url or "").strip())
+                req_id = req_match.group(1).lower() if req_match else ""
+                title_clean = (job_title or "").strip().lower()
+                if (req_id and len(req_id) >= 4 and req_id in body_txt) or (title_clean and len(title_clean) >= 6 and title_clean in body_txt):
+                    return True
             return False
         except Exception:
             return False

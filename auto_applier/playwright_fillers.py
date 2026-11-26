@@ -340,8 +340,8 @@ class AutoApplierEngine:
                         report["status"] = "staged_ready"
 
                     # Safety guarantee: if running in a visible Chrome window in live submit mode and not yet confirmed submitted,
-                    # NEVER close the window automatically—keep it open so the user can see/complete it! (Except when skipping a required cover letter or closed/404 job)
-                    if not self.headless and not self.dry_run and report.get("status") not in ("submitted", "skipped_cover_letter_required", "closed_or_expired") and not page.is_closed():
+                    # NEVER close the window automatically—keep it open so the user can see/complete it! (Except when skipping a required cover letter, closed/404 job, already_applied, or lost_link_redirect)
+                    if not self.headless and not self.dry_run and report.get("status") not in ("submitted", "already_applied", "skipped_cover_letter_required", "closed_or_expired", "lost_link_redirect") and not page.is_closed():
                         self._wait_for_human_or_confirmation(page, report, max_wait_sec=600)
 
             except Exception as e:

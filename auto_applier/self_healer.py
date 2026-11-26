@@ -97,18 +97,28 @@ class SelfHealer:
                 if "master" in low and not any(b in low for b in ("partial", "incomplete", "some ", "in progress", "uncompleted")):
                     return i
 
-        # 2b. Veteran non-protected priority (never pick 'I identify as a veteran, just not a protected veteran')
+        # 2b. Veteran non-veteran priority (strictly 'I am not a veteran'; never pick 'I identify as a veteran, just not a protected veteran')
         if "not a protected veteran" in t_low or "not a veteran" in t_low:
+            def _is_vet_claim(opt_low: str) -> bool:
+                return (
+                    opt_low.startswith("i identify as a veteran")
+                    or opt_low.startswith("i identify as a protected veteran")
+                    or opt_low.startswith("i identify as one or more")
+                    or opt_low.startswith("i am a veteran")
+                    or opt_low.startswith("i am a protected veteran")
+                    or "just not a protected veteran" in opt_low
+                    or "but not a protected veteran" in opt_low
+                    or opt_low.startswith("yes")
+                )
+
+            # Tier 1: Explicit non-veteran options ("I am not a veteran", "No, I am not a veteran", "Never served", "No")
             for i, raw, low in clean:
                 if (
                     (
-                        "not a protected veteran" in low
-                        or "not a veteran" in low
+                        "not a veteran" in low
                         or "not a military veteran" in low
-                        or "do not identify as a protected veteran" in low
                         or "do not identify as a veteran" in low
                         or "no, i am not" in low
-                        or "no, i do not" in low
                         or "never served" in low
                         or "not served" in low
                         or "did not serve" in low
@@ -116,9 +126,19 @@ class SelfHealer:
                         or low.startswith("no,")
                         or low.startswith("no ")
                     )
-                    and not low.startswith("i identify as a veteran")
-                    and not low.startswith("i am a veteran")
-                    and not low.startswith("yes")
+                    and not _is_vet_claim(low)
+                ):
+                    return i
+
+            # Tier 2: VEVRAA protected veteran form fallback ("I am not a protected veteran")
+            for i, raw, low in clean:
+                if (
+                    (
+                        "not a protected veteran" in low
+                        or "do not identify as a protected veteran" in low
+                        or "no, i do not" in low
+                    )
+                    and not _is_vet_claim(low)
                 ):
                     return i
 

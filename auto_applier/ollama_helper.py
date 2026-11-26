@@ -43,7 +43,7 @@ CANDIDATE_FACTS_COMPACT = (
     "Certifications: Lean Six Sigma Black Belt, Certified Scrum Master | "
     "Desired Salary: [see profile] | "
     "EEO: [see profile] | "
-    "Prior Government/Auditor/Felony/Non-Compete/Relatives at Company: No."
+    "Prior Government/Military/Auditor/Felony/Non-Compete/Intellectual Property/Prior Inventions/Patents/Relatives at Company: No (None)."
 )
 
 

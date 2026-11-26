@@ -64,10 +64,16 @@ class QuestionEngine:
         norm_key = self._normalize_label(label)
         if not norm_key:
             return
-        # Compliance Guard: Never persist 'Yes' for sponsorship/visa requirement questions in qa_memory.json
+        # Compliance Guard: Never persist 'Yes' for sponsorship/visa or intellectual property questions in qa_memory.json
         if (
             any(k in norm_key for k in ("sponsorship", "sponsor", "employer support", "company support"))
             and "without" not in norm_key
+            and str(answer or "").strip().lower().startswith("yes")
+        ):
+            return
+        if (
+            any(k in norm_key for k in ("intellectual property", "prior invention", "patent", "trade secret"))
+            and not any(a in norm_key for a in ("refraining from", "how we interview", "agree to"))
             and str(answer or "").strip().lower().startswith("yes")
         ):
             return
@@ -201,18 +207,28 @@ class QuestionEngine:
                 ):
                     return raw
 
-        # 3. Veteran status matching (exclude 'I identify as a veteran, just not a protected veteran')
+        # 3. Veteran status matching (strictly 'I am not a veteran'; never pick 'I identify as a veteran, just not a protected veteran')
         if "not a protected veteran" in target_low or "not a veteran" in target_low:
+            def _is_veteran_claim(opt_low: str) -> bool:
+                return (
+                    opt_low.startswith("i identify as a veteran")
+                    or opt_low.startswith("i identify as a protected veteran")
+                    or opt_low.startswith("i identify as one or more")
+                    or opt_low.startswith("i am a veteran")
+                    or opt_low.startswith("i am a protected veteran")
+                    or "just not a protected veteran" in opt_low
+                    or "but not a protected veteran" in opt_low
+                    or opt_low.startswith("yes")
+                )
+
+            # Tier 1: Explicit non-veteran options ("I am not a veteran", "No, I am not a veteran", "Never served", "No")
             for raw, low in clean_opts:
                 if (
                     (
-                        "not a protected veteran" in low
-                        or "not a veteran" in low
+                        "not a veteran" in low
                         or "not a military veteran" in low
-                        or "do not identify as a protected veteran" in low
                         or "do not identify as a veteran" in low
                         or "no, i am not" in low
-                        or "no, i do not" in low
                         or "never served" in low
                         or "not served" in low
                         or "did not serve" in low
@@ -220,9 +236,19 @@ class QuestionEngine:
                         or low.startswith("no,")
                         or low.startswith("no ")
                     )
-                    and not low.startswith("i identify as a veteran")
-                    and not low.startswith("i am a veteran")
-                    and not low.startswith("yes")
+                    and not _is_veteran_claim(low)
+                ):
+                    return raw
+
+            # Tier 2: VEVRAA protected veteran form fallback ("I am not a protected veteran") when plain non-veteran option is absent
+            for raw, low in clean_opts:
+                if (
+                    (
+                        "not a protected veteran" in low
+                        or "do not identify as a protected veteran" in low
+                        or "no, i do not" in low
+                    )
+                    and not _is_veteran_claim(low)
                 ):
                     return raw
 
@@ -999,6 +1025,39 @@ class QuestionEngine:
         ):
             return self.match_option("No", options) if options else "No"
 
+        # --- 8c. Intellectual Property (IP), Prior Inventions, Patents, Copyrights & Trade Secrets ---
+        if (
+            "intellectual property" in low
+            or "prior invention" in low
+            or "any invention" in low
+            or ("invention" in low and any(w in low for w in ("own", "create", "conceive", "develop", "exclude", "disclose", "list", "attach", "claim", "patent", "agreement", "prior")))
+            or "patent" in low
+            or ("copyright" in low and "all rights reserved" not in low)
+            or "trade secret" in low
+            or "proprietary information" in low
+            or "encumbered by any" in low
+        ):
+            # If this is an interview/confidentiality policy undertaking (e.g., Block's 'refraining from sharing any proprietary or trade secret information')
+            is_policy_undertaking = (
+                any(p in low for p in ("how we interview", "refraining from sharing", "agree to adhere", "agree to these expectations", "i acknowledge", "i certify", "i confirm"))
+                or short_low.startswith(("do you agree not to", "do you agree that you will not", "will you comply"))
+                or (bool(options) and any("i agree" in o.lower() or "i acknowledge" in o.lower() for o in options) and not any(o.strip().lower() in ("yes", "no") for o in options))
+            )
+            if is_policy_undertaking:
+                if options:
+                    return self.match_option("Yes", options) or options[0]
+                return "Yes"
+            if options or field_type in ("select", "combobox", "radio", "checkbox"):
+                return self.match_option("No", options) if options else "No"
+            is_list_or_describe_ip = (
+                field_type == "textarea"
+                or any(w in low for w in ("list ", "describe ", "identify ", "specify ", "if yes", "if applicable", "please provide", "attach "))
+                or not short_low.startswith(("do you ", "have you ", "are you ", "will you ", "would you ", "did you ", "is there "))
+            )
+            if is_list_or_describe_ip:
+                return "None" if required else ""
+            return "No"
+
         # --- 9. Policies, Arbitration, Terms, AI Policy, Safe Sender, GDPR Consent, Interview Recording Consent ---
         if (
             "arbitration" in low
@@ -1180,6 +1239,7 @@ class QuestionEngine:
                 "sponsorship", "visa", "employer support", "company support", "support to obtain", "support to maintain",
                 "obtain or maintain", "maintain authorization", "immigration-related support", "immigration support",
                 "visa support", "conflict", "non-compete", "noncompete", "restrict", "covenant",
+                "intellectual property", "prior invention", "invention", "patent", "copyright", "trade secret", "proprietary information",
                 "outside employment", "engage in any outside", "false claims", "liable", "violation",
                 "felony", "convicted", "debarred", "suspended", "government", "official", "auditor", "deloitte",
                 "pwc", "kpmg", "ernst", "relatives", "family", "know anyone", "know any",
@@ -1225,6 +1285,7 @@ class QuestionEngine:
                 "sponsorship", "visa", "employer support", "company support", "support to obtain", "support to maintain",
                 "obtain or maintain", "maintain authorization", "immigration-related support", "immigration support",
                 "visa support", "conflict", "non-compete", "felony", "convicted",
+                "intellectual property", "prior invention", "invention", "patent", "copyright", "trade secret", "proprietary information",
                 "government", "previously", "employed by", "ever been an", "current or former",
                 "relatives", "know anyone", "family", "tax credit", "wotc", "work opportunity",
                 "snap", "food stamps", "tanf", "afdc", "supplemental security", "unemployment",

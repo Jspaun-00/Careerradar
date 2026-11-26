@@ -475,13 +475,17 @@ class QuestionEngine:
             o.strip().lower() in ("yes", "no", "true", "false", "select one", "select an option", "--", "choose one")
             for o in options if o and o.strip()
         )
-        is_non_location_compliance_q = any(
-            k in low
-            for k in (
-                "sponsorship", "sponsor", "visa", "authorized", "eligible", "entitled", "permitted",
-                "contractor", "employed", "worked", "relocat", "commute", "reside", "support",
-                "citizen", "clearance", "covenant", "non-compete", "relative", "family"
+        is_non_location_compliance_q = (
+            any(
+                k in low
+                for k in (
+                    "sponsorship", "sponsor", "visa", "authorized", "eligible", "entitled", "permitted",
+                    "allowed to work", "able to work", "contractor", "employed", "worked", "relocat",
+                    "commute", "reside", "support", "citizen", "clearance", "covenant", "non-compete",
+                    "relative", "family", "physically based", "current or future situation"
+                )
             )
+            or any("relocat" in o.lower() or "authorized to work" in o.lower() for o in options if o)
         )
         if (
             not is_binary_yn_opts
@@ -574,8 +578,69 @@ class QuestionEngine:
         if "current title" in low or "current job title" in low or "most recent title" in low:
             return curr["title"]
 
-        # --- 5. Visa Sponsorship & Work Authorization ---
-        # First check if the question is asking to specify/state work authorization or citizenship status (e.g. 'Please specify your work authorization status below (H1B, H4 EAD, GC, GC EAD, TN, or USC)')
+        # --- 5. Visa Sponsorship, Work Authorization & Export Control Ontology ---
+        # Step 5.0: Option-Aware Ontology Cross-Referencing (inspect the actual option strings FIRST so truncated/varied question titles never misfire!)
+        if options:
+            opts_lower_joined = " | ".join(o.strip().lower() for o in options if o)
+            # Ontology A: Export Controls / Protected Individual (8 U.S.C. 1324b / ITAR / EAR) option sets
+            if (
+                "export control" in low
+                or "arms export" in low
+                or bool(re.search(r"\b(?:itar|ear)\b", low))
+                or "protected individual" in low
+                or "1324b" in low
+                or "u.s. person" in low
+                or any("citizen or national" in o.lower() or "u.s. person" in o.lower() or "1324b" in o.lower() for o in options)
+            ):
+                for opt in options:
+                    ol = opt.lower()
+                    if (
+                        ("united states citizen" in ol or "u.s. citizen" in ol or "us citizen" in ol or "citizen or national" in ol or "u.s. person" in ol)
+                        and "not a " not in ol
+                        and "non-" not in ol
+                    ):
+                        return opt
+                for opt in options:
+                    if opt.strip().lower() == "yes":
+                        return opt
+
+            # Ontology B: Multi-choice Work Authorization status options (e.g., Hadrian: 'I am authorized to work in the United States for any employer' vs 'I require sponsorship' vs 'I am not authorized')
+            has_auth_statement_opts = (
+                any("authorized to work" in o.lower() or "eligible to work" in o.lower() or "u.s. citizen" in o.lower() or "united states citizen" in o.lower() for o in options)
+                and any("not authorized" in o.lower() or "require sponsorship" in o.lower() or "present employer only" in o.lower() or "need sponsorship" in o.lower() for o in options)
+            )
+            if has_auth_statement_opts:
+                for opt in options:
+                    ol = opt.lower()
+                    if (
+                        ("for any employer" in ol or "u.s. citizen" in ol or "united states citizen" in ol or "us citizen" in ol or "permanently authorized" in ol or "without restriction" in ol)
+                        and "not " not in ol
+                        and "non-" not in ol
+                        and "present employer only" not in ol
+                    ):
+                        return opt
+                for opt in options:
+                    ol = opt.lower()
+                    if ("authorized to work" in ol or "eligible to work" in ol) and "not " not in ol and "sponsorship" not in ol and "present employer only" not in ol:
+                        return opt
+
+        # Step 5.1: Export Control / ITAR / EAR / U.S. Person (strictly word-bounded \bitar\b so 'military' never false-matches!)
+        if (
+            "export control" in low
+            or "arms export" in low
+            or bool(re.search(r"\b(?:itar|ear)\b", low))
+            or "protected individual" in low
+            or "1324b" in low
+            or "u.s. person" in low
+        ):
+            if options:
+                for opt in options:
+                    ol = opt.lower()
+                    if ("citizen" in ol and "not a citizen" not in ol and "non-citizen" not in ol) or "u.s. person" in ol or ol.strip() == "yes":
+                        return opt
+            return self.match_option("Yes", options) if options else "Yes"
+
+        # Step 5.2: Specify/state work authorization or citizenship status (e.g. 'Please specify your work authorization status below (H1B, H4 EAD, GC, GC EAD, TN, or USC)')
         is_specify_auth_status_q = (
             (
                 "work authorization status" in low
@@ -584,7 +649,7 @@ class QuestionEngine:
                 or "what is your work authorization" in low
                 or ("authorization status" in low and any(c in low for c in ("usc", "u.s. citizen", "us citizen", "green card", "gc")))
             )
-            and not any(req_w in low for req_w in ("require", "need", "will you", "do you now", "in the future"))
+            and not any(req_w in short_low for req_w in ("require", "need", "will you", "do you now", "in the future"))
         )
         if is_specify_auth_status_q:
             if options:
@@ -594,24 +659,56 @@ class QuestionEngine:
                         return opt
             return "USC (U.S. Citizen)" if "usc" in low else "U.S. Citizen"
 
-        # Next check combined 'Authorized/Permitted to work WITHOUT current or future sponsorship' (e.g. Midi Health, Fullscript) so it always returns YES!
+        # Step 5.3: Standalone 'Are you a permanent resident / Green Card holder?' (when asked separately from U.S. Citizen, e.g. NODA AI)
+        if (
+            ("permanent resident" in short_low or "green card" in short_low)
+            and "citizen" not in short_low
+            and "national" not in short_low
+            and "u.s. person" not in short_low
+            and "or permanent resident" not in low
+        ):
+            return self.match_option("No", options) if options else "No"
+
+        # Step 5.4: Combined 'Authorized/Permitted to work WITHOUT current or future sponsorship' (e.g. Midi Health, Fullscript) -> always YES!
         is_auth_without_sponsorship = (
-            (
-                "authorized to work" in low
-                or "legally authorized" in low
-                or "eligible to work" in low
-                or "legally eligible" in low
-                or "permitted to work" in low
-                or "legally permitted" in low
+            any(
+                p in low
+                for p in (
+                    "authorized to work", "legally authorized", "lawfully authorized",
+                    "eligible to work", "legally eligible", "lawfully eligible",
+                    "permitted to work", "legally permitted", "allowed to work", "lawfully allowed", "legally allowed",
+                )
             )
             and ("without " in low or "without current" in low or "without restriction" in low)
         )
+
+        # Primary Work Authorization / Citizenship check on short_low FIRST (so option/description text never hijacks a pure Work Auth question!)
+        is_pure_work_auth_short = (
+            not any(sp in short_low for sp in ("sponsorship", "sponsor", "visa", "h-1b", "h1b", "employer support", "company support", "immigration case", "immigration filing"))
+            and any(
+                p in short_low
+                for p in (
+                    "authorized to work", "legally authorized", "lawfully authorized",
+                    "allowed to work", "lawfully allowed", "legally allowed",
+                    "able to work", "legally able to work", "lawfully able to work",
+                    "eligible to work", "legally eligible", "lawfully eligible",
+                    "eligible for employment", "authorized for employment", "eligible to be hired", "eligible to get hired", "eligible for hire",
+                    "right to work", "entitled to work", "permitted to work", "legally permitted",
+                    "u.s. work authorization", "us work authorization", "legal us work authorization",
+                    "are you a u.s. citizen", "are you a us citizen", "are you a united states citizen", "citizen of the united states",
+                )
+            )
+        )
+
         is_sponsorship_or_support_q = (
-            not is_auth_without_sponsorship and (
-                # Explicit sponsorship / visa / immigration terms with requirement cues
+            not is_auth_without_sponsorship
+            and not is_pure_work_auth_short
+            and "immigration and naturalization act" not in low
+            and (
+                # Explicit sponsorship / visa / immigration terms with word boundaries (so 'opt' never matches 'options' or 'opportunity'!)
                 (
-                    any(k in low for k in ("sponsorship", "sponsor", "visa", "h-1b", "h1b", "opt", "cpt", "immigration"))
-                    and any(k in low for k in ("require", "need", "future", "seek", "transfer", "petition", "support"))
+                    bool(re.search(r"\b(?:sponsorship|sponsor|visa|h-1b|h1b|opt|cpt|immigration)\b", low))
+                    and any(k in low for k in ("require", "need", "future", "seek", "transfer", "petition", "support", "commence", "filing"))
                 )
                 or ("sponsorship" in low and "status" in low)
                 # Workday & corporate employer/company support phrasing
@@ -650,12 +747,23 @@ class QuestionEngine:
 
         if (
             is_auth_without_sponsorship
+            or is_pure_work_auth_short
             or "without sponsorship" in low
             or "authorized to work" in low
             or "legally authorized" in low
+            or "lawfully authorized" in low
+            or "allowed to work" in low
+            or "lawfully allowed" in low
+            or "legally allowed" in low
+            or "legally able to work" in low
+            or "lawfully able to work" in low
             or "legally eligible to work" in low
+            or "lawfully eligible to work" in low
             or "eligible to work" in low
             or "eligible for employment" in low
+            or "eligible to be hired" in low
+            or "eligible to get hired" in low
+            or "eligible for hire" in low
             or "authorized for employment" in low
             or "eligibility to work" in low
             or "eligibility for employment" in low
@@ -671,6 +779,7 @@ class QuestionEngine:
             or "legal us work authorization" in low
             or "are you a u.s. citizen" in low
             or "are you a us citizen" in low
+            or "are you a united states citizen" in low
             or "citizen of the united states" in low
             or "citizenship status" in short_low
             or "work authorization status" in short_low
@@ -679,7 +788,7 @@ class QuestionEngine:
             if options:
                 for opt in options:
                     ol = opt.lower()
-                    if ("citizen" in ol or "permanently authorized" in ol or "authorized" in ol or "permitted" in ol) and "not " not in ol and "non-" not in ol and "temporary" not in ol:
+                    if ("for any employer" in ol or "citizen" in ol or "permanently authorized" in ol or "authorized" in ol or "permitted" in ol) and "not " not in ol and "non-" not in ol and "temporary" not in ol and "present employer only" not in ol:
                         return opt
             ans = "Yes" if prefs["authorized_to_work_us"] else "No"
             return self.match_option(ans, options) if options else ans
@@ -735,18 +844,26 @@ class QuestionEngine:
             return self.match_option("Yes", options) if options else "Yes"
 
         # --- 6. Relocation / Hybrid / In-Office / Travel ---
-        if "relocat" in low:
+        # Separate 'Do you require relocation assistance?' (No) from 'Are you open/willing to relocate?' (Yes)
+        if (
+            ("relocation assistance" in low or "relocation support" in low or "relocation package" in low or "relocation sponsorship" in low)
+            and any(r_cue in low for r_cue in ("require", "need", "will not provide", "does not provide", "not offer"))
+        ):
+            return self.match_option("No", options) if options else "No"
+
+        if "relocat" in low or "current or future situation" in low or "physically based in the office" in low:
             ans = "Yes" if prefs["open_to_relocation"] else "No"
             if options:
+                if prefs["open_to_relocation"]:
+                    for kw in ("willing to relocate", "open to relocating", "open to relocation", "plan to relocate", "relocate", "anywhere", "nationwide", "yes", "open", "willing", "currently live", "local", "statewide"):
+                        for opt in options:
+                            ol = opt.lower()
+                            if kw in ol and "not " not in ol and "unable" not in ol and not ol.startswith("no"):
+                                return opt
                 matched = self.match_option(ans, options)
                 if matched and matched.strip().lower() not in ("select one", "select an option"):
                     return matched
-                if prefs["open_to_relocation"]:
-                    for kw in ("anywhere", "nationwide", "yes", "open", "willing", "local", "statewide"):
-                        for opt in options:
-                            if kw in opt.lower() and "not interested" not in opt.lower() and not opt.lower().startswith("no"):
-                                return opt
-                else:
+                if not prefs["open_to_relocation"]:
                     for kw in ("not interested", "no", "none"):
                         for opt in options:
                             if kw in opt.lower():
@@ -925,11 +1042,11 @@ class QuestionEngine:
                 return "United States"
             return self.match_option("No", options) if options else "No"
 
-        if "export control" in low or "arms export" in low or "itar" in low or "protected individual" in low or "u.s. person" in low:
+        if "export control" in low or "arms export" in low or bool(re.search(r"\b(?:itar|ear)\b", low)) or "protected individual" in low or "u.s. person" in low:
             if options:
                 for opt in options:
                     ol = opt.lower()
-                    if ("citizen" in ol and "not a citizen" not in ol and "non-citizen" not in ol) or ol.strip() == "yes":
+                    if ("citizen" in ol and "not a citizen" not in ol and "non-citizen" not in ol) or "u.s. person" in ol or ol.strip() == "yes":
                         return opt
             return self.match_option("Yes", options) if options else "Yes"
 
@@ -1156,8 +1273,15 @@ class QuestionEngine:
 
         # --- 10. Compensation / Salary Expectations (exclude behavioral 'Describe a...' essay prompts) ---
         is_essay_prompt = short_low.startswith(("describe ", "tell us ", "explain ", "walk us through ", "share an example "))
-        if not is_essay_prompt and ("salary" in low or "compensation" in low or "pay expectation" in low):
-            if "within the posted salary band" in low:
+        if not is_essay_prompt and ("salary" in low or "compensation" in low or "pay expectation" in low or "pay range" in low):
+            if (
+                any(s_ok in low for s_ok in (
+                    "within the posted salary", "accept the listed salary", "accept the salary", "comfortable with the salary",
+                    "comfortable with the listed", "comfortable with the compensation", "within your expectations",
+                    "align with your", "meet your expectations", "work for you"
+                ))
+                or is_binary_yn_opts
+            ):
                 return self.match_option("Yes", options) if options else "Yes"
             is_hourly = any(h in low for h in ("hourly", "per hour", "/hr", "hr rate", "hour rate"))
             target_sal_str = "85" if is_hourly else str(self._resolve_target_salary_int(company, job_title))

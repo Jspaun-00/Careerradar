@@ -1246,13 +1246,31 @@ class AutoApplierEngine:
                     }""", container_sel)
                     for g_name, r_opts_map in r_groups.items():
                         opts = [r["label"] for r in r_opts_map if r["label"]]
-                        opts_desc = f"{g_name} " + " ".join(opts)
+                        # Only pass g_name/opts as description when label is missing or for SMS/WhatsApp sub-radios under Phone (never pollute Work Auth labels with option text!)
+                        is_sub_consent = any(sc in g_name.lower() for sc in ("sms", "whatsapp", "text", "consent"))
+                        opts_desc = (f"{g_name} " + " ".join(opts)) if (not label or is_sub_consent) else ""
                         ans = self.qe.answer_question(label, "radio", opts, company, job_title, required=True, field_name=g_name, description=opts_desc)
                         if ans:
                             ans_low = ans.strip().lower()
                             target_radio = next((r for r in r_opts_map if r["label"].strip().lower() == ans_low), None)
                             if not target_radio:
+                                matched_opt_str = self.qe.match_option(ans, opts)
+                                if matched_opt_str:
+                                    target_radio = next((r for r in r_opts_map if r["label"].strip().lower() == matched_opt_str.strip().lower()), None)
+                            if not target_radio:
+                                b_idx = self.healer._pick_best_option_index(opts, ans)
+                                if b_idx is not None and 0 <= b_idx < len(opts):
+                                    target_radio = next((r for r in r_opts_map if r["label"].strip() == opts[b_idx].strip()), None)
+                            if not target_radio:
                                 target_radio = next((r for r in r_opts_map if ans_low in r["label"].lower() or r["label"].lower() in ans_low), None)
+                            if not target_radio and opts:
+                                try:
+                                    from ollama_helper import ask_ollama_question_fallback
+                                    ol_r = ask_ollama_question_fallback(label, "radio", opts, company, job_title)
+                                    if ol_r:
+                                        target_radio = next((r for r in r_opts_map if r["label"].strip().lower() == ol_r.strip().lower()), None)
+                                except Exception:
+                                    pass
                             if target_radio:
                                 clicked = False
                                 if target_radio.get("id"):
@@ -1379,6 +1397,14 @@ class AutoApplierEngine:
                 page.wait_for_timeout(4500)
 
         report["final_url"] = page.url
+        # Hide SmartRecruiters floating Winston/Joveo chatbot widget so it never intercepts clicks on footer Submit/Next buttons
+        try:
+            page.evaluate("""() => {
+                const w = document.getElementById('joveo-web-widget-container') || document.getElementById('joveo-web-widget');
+                if (w) w.style.display = 'none';
+            }""")
+        except Exception:
+            pass
         ident = self.qe.profile["identity"]
         contact = self.qe.profile["contact"]
         links = self.qe.profile["links"]

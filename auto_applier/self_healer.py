@@ -298,6 +298,24 @@ class SelfHealer:
 
             # Step A: Check if target option is ALREADY in the open static menu
             match_idx = self._pick_best_option_index(options_data, target_text)
+            if match_idx is None and options_data and field_label:
+                # Re-evaluate deterministic QuestionEngine WITH the newly discovered live options_data from the open drawer!
+                try:
+                    from question_engine import QuestionEngine
+                except ImportError:
+                    from auto_applier.question_engine import QuestionEngine
+                try:
+                    det_re_ans = QuestionEngine().answer_question(
+                        label=field_label,
+                        field_type="select",
+                        options=options_data,
+                        company=company,
+                        required=True,
+                    )
+                    if det_re_ans:
+                        match_idx = self._pick_best_option_index(options_data, det_re_ans)
+                except Exception:
+                    pass
             if match_idx is None and options_data:
                 # Live Drawer Fallback: If the static dropdown drawer is open on screen with options_data,
                 # ask local Ollama (qwen2.5:3b) to pick the best option directly from the open drawer!

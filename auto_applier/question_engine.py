@@ -1053,10 +1053,10 @@ class QuestionEngine:
 
         # Conditional 'If no, please identify your most recent country of citizenship... If yes, select N/A' (e.g. CoreWeave)
         if (
-            ("select 'n/a'" in low or 'select "n/a"' in low or "select n/a" in low)
+            any(na_p in low for na_p in ("select 'n/a'", 'select "n/a"', "select n/a", "enter n/a", "enter 'n/a'", 'enter "n/a"', "type n/a", "put n/a", "write n/a"))
             or (
-                ("if no" in short_low or "if not" in short_low)
-                and any(c_k in low for c_k in ("country of citizenship", "permanent residency", "citizenship", "nationality"))
+                ("if no" in short_low or "if not" in short_low or "if you answered no" in short_low)
+                and any(c_k in low for c_k in ("country of citizenship", "permanent residency", "citizenship", "nationality", "not applicable"))
             )
         ):
             if options:

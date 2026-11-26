@@ -16,17 +16,33 @@ scheduler = AsyncIOScheduler()
 PORT = int(os.getenv("PORT", 8050))
 
 async def execute_snapshot(trigger_source: str = "Scheduled 10:00 AM", profile_id: str = "ALL"):
+    import asyncio
+    import sys
     start = time.time()
     cfg = get_config()
     jobs, health = await run_all_scrapers(cfg, profile_id)
     new_count = upsert_jobs(jobs)
+    recon_summary = {}
+    try:
+        applier_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "auto_applier")
+        if applier_dir not in sys.path:
+            sys.path.insert(0, applier_dir)
+        from recon_custom_portals import recon_custom_portals_in_db
+        recon_summary = await asyncio.to_thread(recon_custom_portals_in_db)
+    except Exception:
+        pass
     meta = {
         "last_run": datetime.now().strftime("%Y-%m-%d %I:%M %p"),
         "trigger": trigger_source,
         "duration_sec": round(time.time() - start, 1),
         "new_count": new_count,
         "total_scanned": len(jobs),
-        "health": health
+        "health": health,
+        "umbrella2_recon": {
+            "umbrella1_unwrapped": recon_summary.get("umbrella1_unwrapped_count", 0),
+            "umbrella2_qualified": recon_summary.get("umbrella2_qualified_count", 0),
+            "total_gained": recon_summary.get("total_new_auto_applies_gained", 0),
+        },
     }
     save_meta(meta)
 
@@ -410,6 +426,8 @@ async def api_auto_apply(payload: dict = Body(...)):
     import ollama_helper
     import question_engine
     import self_healer
+    import recon_custom_portals
+    import universal_filler
     import workday_filler
     import playwright_fillers
     importlib.reload(resume_bridge)
@@ -417,6 +435,8 @@ async def api_auto_apply(payload: dict = Body(...)):
     importlib.reload(ollama_helper)
     importlib.reload(question_engine)
     importlib.reload(self_healer)
+    importlib.reload(recon_custom_portals)
+    importlib.reload(universal_filler)
     importlib.reload(workday_filler)
     importlib.reload(playwright_fillers)
     from playwright_fillers import AutoApplierEngine
@@ -452,7 +472,7 @@ async def api_auto_apply(payload: dict = Body(...)):
     if report.get("status") in ("submitted", "already_applied"):
         update_job_status(dedup_key, "APPLIED")
         resolved_job_status = "APPLIED"
-    elif report.get("status") in ("closed_or_expired", "rate_limited"):
+    elif report.get("status") in ("closed_or_expired", "rate_limited", "custom_auth_wall"):
         update_job_status(dedup_key, "HIDDEN")
         resolved_job_status = "HIDDEN"
     else:
@@ -705,6 +725,21 @@ def api_extension_autofill_bundle(payload: dict = Body(...)):
         "answers": computed_answers,
         "security_code": sec_code,
     }
+
+
+@app.post("/api/recon-custom-portals")
+async def api_recon_custom_portals():
+    import asyncio
+    import importlib
+    import sys
+    applier_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "auto_applier")
+    if applier_dir not in sys.path:
+        sys.path.insert(0, applier_dir)
+    import recon_custom_portals
+    importlib.reload(recon_custom_portals)
+    from recon_custom_portals import recon_custom_portals_in_db
+    summary = await asyncio.to_thread(recon_custom_portals_in_db)
+    return {"status": "ok", "summary": summary, "jobs": list_jobs()}
 
 
 @app.post("/api/auto-apply-by-url")

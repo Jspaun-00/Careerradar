@@ -1469,11 +1469,20 @@
         u.includes("workable.com") ||
         u.includes("rippling.com") ||
         u.includes("bamboohr.com") ||
+        u.includes("pinpointhq.com") ||
+        u.includes("breezy.hr") ||
+        u.includes("applytojob.com") ||
+        u.includes("jazz.co") ||
+        u.includes("paylocity.com") ||
+        u.includes("dover.com") ||
+        u.includes("recruitee.com") ||
+        u.includes("personio.") ||
         a.includes("greenhouse") ||
         a.includes("lever") ||
         a.includes("ashby") ||
         a.includes("workday") ||
-        a.includes("smartrecruiters")
+        a.includes("smartrecruiters") ||
+        a.includes("easy apply")
       );
     }
 
@@ -1486,7 +1495,7 @@
     function getAutoApplyTier(j) {
       if (!isLowFrictionJob(j)) return 0;
       if (isWorkdayJob(j)) return 1; // 6-Step Workday
-      return 2; // 1-Page Instant (Greenhouse, Ashby, Lever, SmartRecruiters, Workable, Rippling, Jobvite)
+      return 2; // 1-Page Instant (Greenhouse, Ashby, Lever, SmartRecruiters, Workable, Rippling, Boutique Guest ATS)
     }
 
     function getDetectedAtsLabel(j) {
@@ -1503,7 +1512,13 @@
       else if (u.includes("rippling.com")) detected = "Rippling";
       else if (u.includes("jobvite.com")) detected = "Jobvite";
       else if (u.includes("bamboohr.com")) detected = "BambooHR";
+      else if (u.includes("pinpointhq.com")) detected = "Pinpoint";
+      else if (u.includes("breezy.hr")) detected = "BreezyHR";
+      else if (u.includes("applytojob.com") || u.includes("jazz.co")) detected = "JazzHR";
       else if (u.includes("paylocity.com")) detected = "Paylocity";
+      else if (u.includes("dover.com")) detected = "Dover";
+      else if (u.includes("recruitee.com")) detected = "Recruitee";
+      else if (u.includes("personio.")) detected = "Personio";
       else if (u.includes("icims.com")) detected = "iCIMS";
       else if (u.includes("ultipro.com") || u.includes("ukg.net")) detected = "UKG";
       else if (u.includes("dayforcehcm.com")) detected = "Dayforce";
@@ -2113,7 +2128,7 @@
             autoBtn.textContent = rep.status === "already_applied" ? `✅ Already Applied` : `🚀 Applied! (${filledCount}f)`;
           }
           render(window.scrollY);
-        } else if (rep.status === "closed_or_expired" || rep.status === "rate_limited" || data.job_status === "HIDDEN") {
+        } else if (rep.status === "closed_or_expired" || rep.status === "rate_limited" || rep.status === "custom_auth_wall" || data.job_status === "HIDDEN") {
           job.status = "HIDDEN";
           state.jobs.forEach(other => {
             if (other.url === job.url || (other.company === job.company && other.title === job.title)) {
@@ -2124,7 +2139,9 @@
             autoBtn.disabled = false;
             autoBtn.style.borderColor = "#6b7280";
             autoBtn.style.color = "#9ca3af";
-            autoBtn.textContent = rep.status === "rate_limited" ? `🚫 Rate Limit Cap (Skipped)` : `🗑️ 404/Closed (Tossed)`;
+            autoBtn.textContent = rep.status === "rate_limited"
+              ? `🚫 Rate Limit Cap (Skipped)`
+              : (rep.status === "custom_auth_wall" ? `🔒 Auth Wall (Hidden)` : `🗑️ 404/Closed (Tossed)`);
           }
           render(window.scrollY);
         } else if (rep.status === "needs_email_code") {

@@ -21,6 +21,7 @@ from email_code_fetcher import (
 from question_engine import QuestionEngine
 from resume_bridge import resolve_resume_pdf
 from self_healer import SelfHealer
+from universal_filler import UniversalGuestFiller
 from workday_filler import WorkdayFiller
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -45,14 +46,26 @@ def detect_ats_type(url: str, ats_label: str = "") -> str:
         return "workday"
     if "workable.com" in u:
         return "workable"
-    if "rippling.com" in u:
+    if "bamboohr.com" in u:
+        return "bamboohr"
+    if "pinpointhq.com" in u or "pinpoint" in a:
+        return "pinpoint"
+    if "breezy.hr" in u or "breezy" in a:
+        return "breezy"
+    if "applytojob.com" in u or "jazz.co" in u or "jazzhr" in a:
+        return "jazzhr"
+    if "paylocity.com" in u or "paylocity" in a:
+        return "paylocity"
+    if "dover.com" in u or "dover" in a:
+        return "dover"
+    if "recruitee.com" in u or "recruitee" in a:
+        return "recruitee"
+    if "personio.de" in u or "personio.com" in u or "personio" in a:
+        return "personio"
+    if "rippling.com" in u or "rippling" in a:
         return "rippling"
     if "jobvite.com" in u:
         return "jobvite"
-    if "bamboohr.com" in u:
-        return "bamboohr"
-    if "paylocity.com" in u:
-        return "paylocity"
     if "icims.com" in u:
         return "icims"
     if "ultipro.com" in u or "ukg.net" in u:
@@ -190,6 +203,7 @@ class AutoApplierEngine:
         self.qe = QuestionEngine()
         self.healer = SelfHealer()
         self.workday = WorkdayFiller(self.qe, self.healer)
+        self.universal = UniversalGuestFiller(self.qe, self.healer)
         os.makedirs(SCREENSHOTS_DIR, exist_ok=True)
         os.makedirs(LOGS_DIR, exist_ok=True)
 
@@ -286,6 +300,7 @@ class AutoApplierEngine:
             page = context.pages[0] if context.pages else context.new_page()
 
             try:
+                # Umbrella 1: Locked Native ATS Fillers (Zero changes to working handlers)
                 if ats == "greenhouse":
                     self._fill_greenhouse(page, url, gh_slug, gh_id, gh_schema, company, job_title, resume_path, report)
                 elif ats == "lever":
@@ -296,6 +311,11 @@ class AutoApplierEngine:
                     self.workday.fill_workday(page, url, company, job_title, resume_path, report, dry_run=self.dry_run)
                 elif ats == "smartrecruiters":
                     self._fill_smartrecruiters(page, url, company, job_title, resume_path, report)
+                elif ats in ("workable", "bamboohr"):
+                    self._fill_generic_ats(page, url, ats, company, job_title, resume_path, report)
+                # Umbrella 2: Sandboxed Universal Guest-Form Filler (Pinpoint, BreezyHR, JazzHR, Paylocity, Dover, Recruitee, Rippling, Guest Forms)
+                elif ats in ("pinpoint", "breezy", "jazzhr", "paylocity", "dover", "recruitee", "personio", "rippling", "generic"):
+                    self.universal.fill_universal(page, url, ats, company, job_title, resume_path, report, dry_run=self.dry_run)
                 else:
                     self._fill_generic_ats(page, url, ats, company, job_title, resume_path, report)
 
@@ -320,7 +340,7 @@ class AutoApplierEngine:
                     shot_path = os.path.join(SCREENSHOTS_DIR, shot_name)
 
                     # If errors were detected or status is validation blocked, diagnose with local vision
-                    if (report.get("errors") or report.get("status") in ("validation_blocked", "error")) and report.get("status") != "closed_or_expired":
+                    if (report.get("errors") or report.get("status") in ("validation_blocked", "error")) and report.get("status") not in ("closed_or_expired", "custom_auth_wall"):
                         try:
                             from ollama_helper import diagnose_blocking_error_with_vision
                             diagnose_blocking_error_with_vision(page, company, job_title, ats, report, screenshot_path=shot_path)
@@ -340,8 +360,8 @@ class AutoApplierEngine:
                         report["status"] = "staged_ready"
 
                     # Safety guarantee: if running in a visible Chrome window in live submit mode and not yet confirmed submitted,
-                    # NEVER close the window automatically—keep it open so the user can see/complete it! (Except when skipping a required cover letter, closed/404 job, already_applied, rate_limited, or lost_link_redirect)
-                    if not self.headless and not self.dry_run and report.get("status") not in ("submitted", "already_applied", "rate_limited", "skipped_cover_letter_required", "closed_or_expired", "lost_link_redirect") and not page.is_closed():
+                    # NEVER close the window automatically—keep it open so the user can see/complete it! (Except when skipping a required cover letter, closed/404 job, already_applied, rate_limited, lost_link_redirect, or custom_auth_wall)
+                    if not self.headless and not self.dry_run and report.get("status") not in ("submitted", "already_applied", "rate_limited", "skipped_cover_letter_required", "closed_or_expired", "lost_link_redirect", "custom_auth_wall") and not page.is_closed():
                         self._wait_for_human_or_confirmation(page, report, max_wait_sec=600)
 
             except Exception as e:

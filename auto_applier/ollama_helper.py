@@ -227,7 +227,28 @@ def heal_unfilled_or_error_fields_with_vision(
 
     try:
         broken_fields = page.evaluate("""() => {
-            const els = Array.from(document.querySelectorAll('input, textarea, select, [role="combobox"], button[aria-haspopup="listbox"], fieldset'));
+            // Collect all elements from Light DOM and any open Shadow DOM roots (e.g. SmartRecruiters <spl-input>, <spl-select>)
+            const collectAll = (root, sel) => {
+                const found = Array.from(root.querySelectorAll(sel));
+                const allNodes = Array.from(root.querySelectorAll('*'));
+                for (const n of allNodes) {
+                    if (n.shadowRoot) {
+                        found.push(...collectAll(n.shadowRoot, sel));
+                    }
+                }
+                return found;
+            };
+
+            // Scrape top-of-page error banners (e.g. "Missing details: Country, Postal Code" or alert banners)
+            const bannerNodes = collectAll(document, '[role="alert"], .error-banner, .flash-error, .spl-notification, [class*="error-summary"], [class*="error-banner"], [class*="alert-danger"], [class*="form-error"]');
+            const topBannerText = bannerNodes
+                .filter(b => b.offsetParent !== null)
+                .map(b => (b.innerText || '').replace(/\\s+/g, ' ').trim())
+                .filter(t => t.length > 2)
+                .join(' | ');
+            const topBannerLow = topBannerText.toLowerCase();
+
+            const els = collectAll(document, 'input, textarea, select, [role="combobox"], button[aria-haspopup="listbox"], fieldset');
             const candidates = [];
             els.forEach((el, idx) => {
                 if (el.tagName === 'BUTTON' && el.getAttribute('aria-haspopup') === 'listbox') {
@@ -302,13 +323,22 @@ def heal_unfilled_or_error_fields_with_vision(
                 const isCombo = el.getAttribute('role') === 'combobox';
                 const ctrl = el.closest('.select__control, [data-testid="select-controller"], .ashby-application-form-field-entry, [data-testid="field"]');
                 const ctrlText = ctrl ? (ctrl.innerText || '').trim() : '';
-                const wrap = el.closest('[data-automation-id^="formField-"], [data-testid="field"], .field, .application-question, .text-input-wrapper, .select, .checkbox, [class*="question"], .ashby-application-form-field-entry, fieldset, [class*="form-group"]') || el.parentElement?.parentElement;
-                const wrapText = wrap ? (wrap.innerText || '').replace(/\\s+/g, ' ').trim() : '';
+                const wrap = el.closest('[data-automation-id^="formField-"], [data-testid="field"], .field, .application-question, .text-input-wrapper, .select, .checkbox, [class*="question"], .ashby-application-form-field-entry, fieldset, [class*="form-group"], oc-question, spl-input, spl-select, spl-autocomplete') || (el.getRootNode && el.getRootNode().host) || el.parentElement?.parentElement;
+                const wrapText = wrap ? ((wrap.innerText || wrap.getAttribute?.('label') || '')).replace(/\\s+/g, ' ').trim() : (el.getAttribute('aria-label') || el.getAttribute('placeholder') || '');
                 const errNode = wrap ? wrap.querySelector('[data-automation-id="errorMessage"], [data-automation-id="errorHeading"], [class*="error"], [id*="error"], [role="alert"]') : null;
                 const errText = errNode ? (errNode.innerText || '').replace(/\\s+/g, ' ').trim() : '';
+                const cleanLabelHead = wrapText.split('\\n')[0].replace(/\\*/g, '').trim().toLowerCase();
+                const mentionedInTopBanner = Boolean(
+                    topBannerLow && cleanLabelHead && cleanLabelHead.length >= 3 && topBannerLow.includes(cleanLabelHead)
+                );
+                const isUnselectedDropdown = el.tagName === 'SELECT' && (
+                    !val || val.toLowerCase().startsWith('select') || (el.selectedOptions?.[0]?.text || '').trim().toLowerCase().startsWith('select')
+                );
                 const hasError = Boolean(
                     el.getAttribute('aria-invalid') === 'true' ||
-                    (errText && errText.length > 1 && !errText.toLowerCase().includes('successfully uploaded'))
+                    (errText && errText.length > 1 && !errText.toLowerCase().includes('successfully uploaded')) ||
+                    mentionedInTopBanner ||
+                    (topBannerLow && !val && isUnselectedDropdown)
                 );
                 // Workday multiselect prompt check: if a pill [data-automation-id="selectedItem"] is already selected and !hasError, it is NOT empty!
                 const hasWdSelectedPill = Boolean(wrap && wrap.querySelector('[data-automation-id="selectedItem"]'));
@@ -632,10 +662,22 @@ def heal_unfilled_or_error_fields_with_vision(
                         "type": "fieldset_group",
                     })
             elif bf["tag"] == "select":
+                matched_opt = final_val
                 if bf["options"]:
-                    matched_opt = qe.match_option(final_val, bf["options"]) or bf["options"][0]
-                else:
-                    matched_opt = final_val
+                    matched_opt = qe.match_option(final_val, bf["options"])
+                    if not matched_opt or matched_opt not in bf["options"]:
+                        best_i = healer._pick_best_option_index(bf["options"], final_val)
+                        if best_i is not None and 0 <= best_i < len(bf["options"]):
+                            matched_opt = bf["options"][best_i]
+                        else:
+                            ol_opt = ask_ollama_question_fallback(
+                                label=inferred_q,
+                                field_type="select",
+                                options=bf["options"],
+                                company=company,
+                                job_title=job_title,
+                            )
+                            matched_opt = ol_opt if (ol_opt and ol_opt in bf["options"]) else bf["options"][0]
                 page.locator(sel).first.select_option(label=matched_opt, timeout=2500)
                 healed_count += 1
                 report["fields_filled"].append({

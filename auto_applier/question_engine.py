@@ -62,24 +62,46 @@ class QuestionEngine:
 
     def record_learned_answer(self, label: str, answer: str, company: str = "", field_type: str = "") -> None:
         norm_key = self._normalize_label(label)
-        if not norm_key:
+        if not norm_key or len(norm_key) < 3:
             return
-        # Compliance Guard: Never persist 'Yes' for sponsorship/visa or intellectual property questions in qa_memory.json
+        ans_clean = str(answer or "").strip()
+        ans_low = ans_clean.lower()
+        if not ans_clean or ans_low in ("select", "select...", "select one", "select an option", "choose", "choose one", "--"):
+            return
+        # Block PII, security codes, passwords, and company-specific labels from polluting qa_memory.json
+        if any(p in norm_key for p in (
+            "security code", "verification code", "password", "confirm email", "email address",
+            "phone number", "first name", "last name", "full name", "street address"
+        )):
+            return
+        if company and len(company.strip()) >= 3 and company.strip().lower() in norm_key:
+            return
+        # Compliance Guard: Never persist 'Yes' for sponsorship/visa, intellectual property, veteran, or conflict-of-interest questions
         if (
-            any(k in norm_key for k in ("sponsorship", "sponsor", "employer support", "company support"))
+            any(k in norm_key for k in ("sponsorship", "sponsor", "employer support", "company support", "visa"))
             and "without" not in norm_key
-            and str(answer or "").strip().lower().startswith("yes")
+            and ans_low.startswith("yes")
         ):
             return
         if (
-            any(k in norm_key for k in ("intellectual property", "prior invention", "patent", "trade secret"))
+            any(k in norm_key for k in ("intellectual property", "prior invention", "patent", "trade secret", "non-compete", "restrictive covenant"))
             and not any(a in norm_key for a in ("refraining from", "how we interview", "agree to"))
-            and str(answer or "").strip().lower().startswith("yes")
+            and ans_low.startswith("yes")
+        ):
+            return
+        if (
+            any(k in norm_key for k in ("veteran", "military service", "armed forces"))
+            and (ans_low.startswith("yes") or "identify as a veteran" in ans_low or "am a veteran" in ans_low)
+        ):
+            return
+        if (
+            any(k in norm_key for k in ("conflict of interest", "relative", "family member", "government official"))
+            and ans_low.startswith("yes")
         ):
             return
         self.memory.setdefault("learned_answers", {})[norm_key] = {
             "raw_label": label,
-            "answer": answer,
+            "answer": ans_clean,
             "field_type": field_type,
             "last_company": company,
             "updated_at": datetime.now().isoformat()
@@ -286,6 +308,29 @@ class QuestionEngine:
                 if "white" in low:
                     return raw
 
+        # 6b. Hierarchical Location / State / Country / Region fallback
+        if any(loc_tok in target_low for loc_tok in ("austin", "texas", "tx", "united states", "usa", "u.s.")):
+            loc_hierarchy = (
+                "austin, tx",
+                "austin, texas",
+                "austin",
+                "texas",
+                "tx",
+                "united states of america",
+                "united states",
+                "usa",
+                "u.s.a.",
+                "u.s.",
+                "us",
+                "north america",
+                "americas",
+                "remote",
+            )
+            for tier_tok in loc_hierarchy:
+                for raw, low in clean_opts:
+                    if low == tier_tok or (len(tier_tok) >= 4 and tier_tok in low):
+                        return raw
+
         # 7. Substring match (with strict guards against 'I identify as a veteran' or 'Partial Master')
         for raw, low in clean_opts:
             if target_low and (target_low in low or low in target_low):
@@ -450,13 +495,24 @@ class QuestionEngine:
                 or ("location" in short_low and options)
             )
         ):
+            is_current_residence_q = any(
+                p in short_low
+                for p in ("what is your location", "current location", "where are you located", "where are you based", "where do you live", "your location")
+            )
+            if options and is_current_residence_q:
+                matched_res = self.match_option(contact["location_string"], options)
+                if matched_res and matched_res in options:
+                    return matched_res
             hubs = contact.get("preferred_hub_locations", ["Austin", "Seattle", "Bellevue", "Portland", "Denver", "Boulder", "Fort Collins", "Colorado", "Los Angeles", "Costa Mesa", "Remote"])
             if options:
                 for hub in hubs:
                     for opt in options:
                         if hub.lower() in opt.lower():
                             return opt
-                if short_low in ("location", "location*", "office location", "preferred location", "location preference", "work location", "desired working location", "which office"):
+                matched_loc = self.match_option(contact["location_string"], options)
+                if matched_loc and matched_loc in options:
+                    return matched_loc
+                if short_low in ("location", "location*", "what is your location", "what is your location?", "office location", "preferred location", "location preference", "work location", "desired working location", "which office"):
                     return options[0]
             return contact["location_string"]
         if (

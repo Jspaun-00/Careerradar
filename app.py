@@ -449,10 +449,10 @@ async def api_auto_apply(payload: dict = Body(...)):
     if pacing_hold_reason:
         report.setdefault("warnings", []).append(pacing_hold_reason)
 
-    if report.get("status") == "submitted":
+    if report.get("status") in ("submitted", "already_applied"):
         update_job_status(dedup_key, "APPLIED")
         resolved_job_status = "APPLIED"
-    elif report.get("status") == "closed_or_expired":
+    elif report.get("status") in ("closed_or_expired", "rate_limited"):
         update_job_status(dedup_key, "HIDDEN")
         resolved_job_status = "HIDDEN"
     else:

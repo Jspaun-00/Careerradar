@@ -340,8 +340,8 @@ class AutoApplierEngine:
                         report["status"] = "staged_ready"
 
                     # Safety guarantee: if running in a visible Chrome window in live submit mode and not yet confirmed submitted,
-                    # NEVER close the window automatically—keep it open so the user can see/complete it! (Except when skipping a required cover letter, closed/404 job, already_applied, or lost_link_redirect)
-                    if not self.headless and not self.dry_run and report.get("status") not in ("submitted", "already_applied", "skipped_cover_letter_required", "closed_or_expired", "lost_link_redirect") and not page.is_closed():
+                    # NEVER close the window automatically—keep it open so the user can see/complete it! (Except when skipping a required cover letter, closed/404 job, already_applied, rate_limited, or lost_link_redirect)
+                    if not self.headless and not self.dry_run and report.get("status") not in ("submitted", "already_applied", "rate_limited", "skipped_cover_letter_required", "closed_or_expired", "lost_link_redirect") and not page.is_closed():
                         self._wait_for_human_or_confirmation(page, report, max_wait_sec=600)
 
             except Exception as e:
@@ -865,115 +865,153 @@ class AutoApplierEngine:
                 dropdown_opt.click()
             report["fields_filled"].append({"field": "location", "label": "Current location", "value": loc_val, "type": "location"})
 
-        # 3. Custom Question Cards (.application-question.custom-question or cards[...])
-        cards = page. evaluate("""() => {
-            return Array.from(document.querySelectorAll('.application-question')).map((q, idx) => {
-                const qText = (q.querySelector('.text')?.innerText || '').replace(/\\s+/g, ' ').trim();
-                const radios = Array.from(q.querySelectorAll('input[type="radio"]')).map(r => ({
-                    name: r.name,
-                    value: r.value,
-                    label: (r.closest('label')?.innerText || r.value || '').trim()
-                }));
-                const checkboxes = Array.from(q.querySelectorAll('input[type="checkbox"]')).map(c => ({
-                    name: c.name,
-                    value: c.value,
-                    label: (c.closest('label')?.innerText || c.value || '').trim()
-                }));
-                const selects = Array.from(q.querySelectorAll('select')).map(s => ({
-                    name: s.name,
-                    options: Array.from(s.options).map(o => o.text.trim()).filter(t => t && !t.startsWith('Select'))
-                }));
-                const texts = Array.from(q.querySelectorAll('input[type="text"], textarea')).map(t => ({
-                    name: t.name,
-                    tag: t.tagName.toLowerCase()
-                }));
-                return { idx, qText, radios, checkboxes, selects, texts };
-            });
-        }""")
+        # 3. Custom Question Cards & Demographic Survey (2 passes so selecting 'What is your location?' -> 'United States' unhides US survey cards!)
+        filled_lever_names = set()
+        for _lever_pass in range(2):
+            cards = page.evaluate("""() => {
+                return Array.from(document.querySelectorAll('.application-question, .demographic-surveys')).filter(q => q.offsetParent !== null).map((q, idx) => {
+                    const qText = (q.querySelector('.text, label')?.innerText || '').replace(/\\s+/g, ' ').trim();
+                    const radios = Array.from(q.querySelectorAll('input[type="radio"]')).filter(r => (r.closest('.application-question') || q).offsetParent !== null).map(r => ({
+                        name: r.name,
+                        value: r.value,
+                        label: (r.closest('label')?.innerText || r.value || '').trim()
+                    }));
+                    const checkboxes = Array.from(q.querySelectorAll('input[type="checkbox"]')).filter(c => (c.closest('.application-question') || q).offsetParent !== null).map(c => ({
+                        name: c.name,
+                        value: c.value,
+                        label: (c.closest('label')?.innerText || c.value || '').trim()
+                    }));
+                    const selects = Array.from(q.querySelectorAll('select')).filter(s => s.offsetParent !== null).map(s => {
+                        const sLbl = (s.closest('.application-question')?.querySelector('.text')?.innerText || s.closest('label')?.innerText || qText || s.name || '').replace(/\\s+/g, ' ').trim();
+                        return {
+                            name: s.name,
+                            selectLabel: sLbl,
+                            options: Array.from(s.options).map(o => o.text.trim()).filter(t => t && !t.toLowerCase().startsWith('select'))
+                        };
+                    });
+                    const texts = Array.from(q.querySelectorAll('input[type="text"], textarea')).filter(t => t.offsetParent !== null).map(t => ({
+                        name: t.name,
+                        tag: t.tagName.toLowerCase()
+                    }));
+                    return { idx, qText, radios, checkboxes, selects, texts };
+                });
+            }""")
 
-        for c in cards:
-            q_text = c["qText"]
-            # Handle radio groups inside card
-            if c["radios"]:
-                r_name = c["radios"][0]["name"]
-                opts = [r["label"] or r["value"] for r in c["radios"]]
-                ans = self.qe.answer_question(q_text, "radio", opts, company, job_title, required=True, field_name=r_name)
-                if ans:
-                    clicked = page.evaluate("""({rName, target}) => {
-                        const radios = Array.from(document.querySelectorAll(`input[type="radio"][name="${CSS.escape(rName)}"]`));
-                        const match = radios.find(r => r.value.toLowerCase() === target.toLowerCase() || (r.closest('label')?.innerText || '').trim().toLowerCase() === target.toLowerCase());
-                        if (match) {
-                            match.click();
-                            return true;
-                        }
-                        return false;
-                    }""", {"rName": r_name, "target": ans})
-                    if clicked:
-                        report["fields_filled"].append({"field": r_name, "label": q_text[:80], "value": ans, "type": "radio"})
+            newly_selected_dropdown = False
+            for c in cards:
+                q_text = c["qText"]
+                # Handle selects FIRST (so Demographic Survey 'What is your location?' reveals the country-specific radio questions)
+                for s in c["selects"]:
+                    s_name = s["name"]
+                    if not s_name or s_name in filled_lever_names:
+                        continue
+                    s_opts = s["options"]
+                    s_lbl = s.get("selectLabel") or q_text or s_name
+                    ans = self.qe.answer_question(s_lbl, "select", s_opts, company, job_title, required=False, field_name=s_name)
+                    if ans and s_opts:
+                        matched_opt = ans if ans in s_opts else self.qe.match_option(ans, s_opts)
+                        if not matched_opt or matched_opt not in s_opts:
+                            b_idx = self.healer._pick_best_option_index(s_opts, ans)
+                            if b_idx is not None and 0 <= b_idx < len(s_opts):
+                                matched_opt = s_opts[b_idx]
+                            else:
+                                try:
+                                    from ollama_helper import ask_ollama_question_fallback
+                                    ol_c = ask_ollama_question_fallback(s_lbl, "select", s_opts, company, job_title)
+                                    if ol_c and ol_c in s_opts:
+                                        matched_opt = ol_c
+                                except Exception:
+                                    pass
+                        if not matched_opt or matched_opt not in s_opts:
+                            matched_opt = s_opts[0]
+                        try:
+                            page.locator(f"select[name='{s_name}']").first.select_option(label=matched_opt, timeout=2000)
+                            filled_lever_names.add(s_name)
+                            newly_selected_dropdown = True
+                            report["fields_filled"].append({"field": s_name, "label": s_lbl[:80], "value": matched_opt, "type": "select"})
+                            page.wait_for_timeout(450)
+                        except Exception as e:
+                            report["errors"].append(f"Lever select {s_name} error: {e}")
 
-            # Handle checkboxes inside card (supports both single consent checkboxes and multi-option groups like Pronouns)
-            if c["checkboxes"]:
-                if len(c["checkboxes"]) > 1:
-                    opts = [cb["label"] or cb["value"] for cb in c["checkboxes"]]
+                # Handle radio groups inside visible card
+                if c["radios"]:
+                    r_name = c["radios"][0]["name"]
+                    if r_name and r_name not in filled_lever_names:
+                        opts = [r["label"] or r["value"] for r in c["radios"]]
+                        ans = self.qe.answer_question(q_text, "radio", opts, company, job_title, required=True, field_name=r_name)
+                        if ans:
+                            matched_r = self.qe.match_option(ans, opts) or ans
+                            clicked = page.evaluate("""({rName, target}) => {
+                                const radios = Array.from(document.querySelectorAll(`input[type="radio"][name="${CSS.escape(rName)}"]`)).filter(r => (r.closest('.application-question') || r).offsetParent !== null);
+                                const tLow = (target || '').trim().toLowerCase();
+                                const match = radios.find(r => r.value.toLowerCase() === tLow || (r.closest('label')?.innerText || '').trim().toLowerCase() === tLow || (tLow.length >= 3 && (r.closest('label')?.innerText || '').trim().toLowerCase().includes(tLow)));
+                                if (match) {
+                                    match.click();
+                                    return true;
+                                }
+                                return false;
+                            }""", {"rName": r_name, "target": matched_r})
+                            if clicked:
+                                filled_lever_names.add(r_name)
+                                report["fields_filled"].append({"field": r_name, "label": q_text[:80], "value": matched_r, "type": "radio"})
+
+                # Handle checkboxes inside visible card (supports both single consent checkboxes and multi-option groups like Pronouns)
+                if c["checkboxes"]:
                     cb_name = c["checkboxes"][0]["name"]
-                    ans = self.qe.answer_question(q_text or cb_name, "checkbox", opts, company, job_title, required=False, field_name=cb_name)
-                    if ans:
-                        clicked = page.evaluate("""({cName, target}) => {
-                            const cbs = Array.from(document.querySelectorAll(`input[type="checkbox"][name="${CSS.escape(cName)}"]`));
-                            const match = cbs.find(el => (el.closest('label')?.innerText || el.value || '').trim().toLowerCase() === target.toLowerCase());
-                            if (match && !match.checked) {
-                                match.click();
-                                return true;
-                            }
-                            return false;
-                        }""", {"cName": cb_name, "target": ans})
-                        if clicked:
-                            report["fields_filled"].append({"field": cb_name, "label": (q_text or cb_name)[:80], "value": ans, "type": "checkbox_group"})
-                else:
-                    cb = c["checkboxes"][0]
-                    cb_name = cb["name"]
-                    cb_lbl = q_text or cb["label"]
-                    ans = self.qe.answer_question(cb_lbl, "checkbox", [cb["label"]], company, job_title, required=True, field_name=cb_name)
-                    if ans:
-                        page.evaluate("""(cName) => {
-                            const el = document.querySelector(`input[type="checkbox"][name="${CSS.escape(cName)}"]`);
-                            if (el && !el.checked) el.click();
-                        }""", cb_name)
-                        report["fields_filled"].append({"field": cb_name, "label": cb_lbl[:80], "value": "Checked", "type": "checkbox"})
+                    if cb_name and cb_name not in filled_lever_names:
+                        if len(c["checkboxes"]) > 1:
+                            opts = [cb["label"] or cb["value"] for cb in c["checkboxes"]]
+                            ans = self.qe.answer_question(q_text or cb_name, "checkbox", opts, company, job_title, required=False, field_name=cb_name)
+                            if ans:
+                                clicked = page.evaluate("""({cName, target}) => {
+                                    const cbs = Array.from(document.querySelectorAll(`input[type="checkbox"][name="${CSS.escape(cName)}"]`));
+                                    const match = cbs.find(el => (el.closest('label')?.innerText || el.value || '').trim().toLowerCase() === target.toLowerCase());
+                                    if (match && !match.checked) {
+                                        match.click();
+                                        return true;
+                                    }
+                                    return false;
+                                }""", {"cName": cb_name, "target": ans})
+                                if clicked:
+                                    filled_lever_names.add(cb_name)
+                                    report["fields_filled"].append({"field": cb_name, "label": (q_text or cb_name)[:80], "value": ans, "type": "checkbox_group"})
+                        else:
+                            cb = c["checkboxes"][0]
+                            cb_lbl = q_text or cb["label"]
+                            ans = self.qe.answer_question(cb_lbl, "checkbox", [cb["label"]], company, job_title, required=True, field_name=cb_name)
+                            if ans:
+                                page.evaluate("""(cName) => {
+                                    const el = document.querySelector(`input[type="checkbox"][name="${CSS.escape(cName)}"]`);
+                                    if (el && !el.checked) el.click();
+                                }""", cb_name)
+                                filled_lever_names.add(cb_name)
+                                report["fields_filled"].append({"field": cb_name, "label": cb_lbl[:80], "value": "Checked", "type": "checkbox"})
 
-            # Handle selects (including EEO selects)
-            for s in c["selects"]:
-                s_name = s["name"]
-                s_opts = s["options"]
-                ans = self.qe.answer_question(q_text or s_name, "select", s_opts, company, job_title, required=False, field_name=s_name)
-                if ans:
-                    try:
-                        page.locator(f"select[name='{s_name}']").first.select_option(label=ans, timeout=2000)
-                        report["fields_filled"].append({"field": s_name, "label": q_text or s_name, "value": ans, "type": "select"})
-                    except Exception as e:
-                        report["errors"].append(f"Lever select {s_name} error: {e}")
+                # Handle custom text/textarea inside custom card (propagating parent question for 'If yes, please explain...' follow-ups!)
+                if q_text and c["texts"]:
+                    prev_filled = report["fields_filled"][-1] if report["fields_filled"] else None
+                    q_low = q_text.strip().lower()
+                    is_followup = q_low.startswith(("if yes", "if so", "please explain", "please describe", "please elaborate"))
+                    effective_q = q_text
+                    if is_followup and prev_filled:
+                        prev_val = str(prev_filled.get("value") or "").strip().lower()
+                        if prev_val.startswith("no") and q_low.startswith(("if yes", "if so")):
+                            continue
+                        effective_q = f"{prev_filled.get('label', '')} — {q_text}"
+                    for t in c["texts"]:
+                        t_name = t["name"]
+                        if not t_name or t_name in filled_lever_names or t_name in ("name", "email", "phone", "org", "location") or t_name.startswith("urls["):
+                            continue
+                        ans = self.qe.answer_question(effective_q, t["tag"], [], company, job_title, required=True, field_name=t_name)
+                        if ans:
+                            loc = page.locator(f"[name='{t_name}']").first
+                            if loc.count() > 0:
+                                self._human_type(page, loc, ans)
+                                filled_lever_names.add(t_name)
+                                report["fields_filled"].append({"field": t_name, "label": effective_q[:80], "value": ans[:100], "type": t["tag"]})
 
-            # Handle custom text/textarea inside custom card (propagating parent question for 'If yes, please explain...' follow-ups!)
-            if q_text and c["texts"]:
-                prev_filled = report["fields_filled"][-1] if report["fields_filled"] else None
-                q_low = q_text.strip().lower()
-                is_followup = q_low.startswith(("if yes", "if so", "please explain", "please describe", "please elaborate"))
-                effective_q = q_text
-                if is_followup and prev_filled:
-                    prev_val = str(prev_filled.get("value") or "").strip().lower()
-                    if prev_val.startswith("no") and q_low.startswith(("if yes", "if so")):
-                        continue
-                    effective_q = f"{prev_filled.get('label', '')} — {q_text}"
-                for t in c["texts"]:
-                    t_name = t["name"]
-                    if t_name in ("name", "email", "phone", "org", "location") or t_name.startswith("urls["):
-                        continue
-                    ans = self.qe.answer_question(effective_q, t["tag"], [], company, job_title, required=True, field_name=t_name)
-                    if ans:
-                        loc = page.locator(f"[name='{t_name}']").first
-                        if loc.count() > 0:
-                            self._human_type(page, loc, ans)
-                            report["fields_filled"].append({"field": t_name, "label": effective_q[:80], "value": ans[:100], "type": t["tag"]})
+            if not newly_selected_dropdown:
+                break
 
         # 4. Fill Lever 'Additional information' (textarea[name='comments']) with relocation & executive summary
         try:
@@ -1381,15 +1419,109 @@ class AutoApplierEngine:
         # 3. Location Autocomplete (data-test="location-autocomplete")
         loc_auto = page.locator("[data-test='location-autocomplete'] input, input#spl-form-element_10").first
         if loc_auto.count() > 0 and loc_auto.is_visible():
-            self._human_type(page, loc_auto, "Austin, TX")
-            page.wait_for_timeout(1200)
-            opt = page.locator("[role='option'], .spl-autocomplete-option").first
-            if opt.count() > 0 and opt.is_visible():
-                opt.click()
+            for loc_cand in ("Austin, TX", "Austin, Texas, United States", "Austin"):
+                self._human_type(page, loc_auto, loc_cand)
+                page.wait_for_timeout(1100)
+                opt = page.locator("[role='option'], .spl-autocomplete-option").first
+                if opt.count() > 0 and opt.is_visible():
+                    opt.click()
+                    break
             else:
                 loc_auto.press("ArrowDown")
                 loc_auto.press("Enter")
             report["fields_filled"].append({"field": "location", "label": "City", "value": "Austin, TX", "type": "combobox"})
+
+        # 4. Scan remaining SmartRecruiters Light-DOM & Shadow-DOM fields (Country, ZIP/Postal Code, State, Screening Questions)
+        try:
+            sr_extra_fields = page.evaluate("""() => {
+                const collectAll = (root, sel) => {
+                    const found = Array.from(root.querySelectorAll(sel));
+                    const allNodes = Array.from(root.querySelectorAll('*'));
+                    for (const n of allNodes) {
+                        if (n.shadowRoot) found.push(...collectAll(n.shadowRoot, sel));
+                    }
+                    return found;
+                };
+                const els = collectAll(document, 'input, select, textarea, [role="combobox"]');
+                const results = [];
+                els.forEach((el, idx) => {
+                    if (el.type === 'hidden' || el.type === 'file' || el.type === 'submit' || el.type === 'button') return;
+                    if (el.offsetParent === null) return;
+                    const id = el.id || '';
+                    if (['first-name-input', 'last-name-input', 'email-input', 'confirm-email-input', 'linkedin-input', 'website-input', 'spl-form-element_10'].includes(id)) return;
+                    if (el.type === 'tel') return;
+                    const val = (el.value || '').trim();
+                    const isSelect = el.tagName === 'SELECT';
+                    const selText = isSelect ? (el.selectedOptions?.[0]?.text || '').trim().toLowerCase() : '';
+                    if (val && !isSelect && val.toLowerCase() !== 'select') return;
+                    if (isSelect && val && !selText.startsWith('select') && !selText.startsWith('choose') && selText !== '--') return;
+
+                    const host = (el.getRootNode && el.getRootNode().host) ? el.getRootNode().host : null;
+                    const wrap = el.closest('oc-question, spl-input, spl-select, spl-autocomplete, .field, [class*="form-group"], label') || host || el.parentElement;
+                    let label = (
+                        el.getAttribute('aria-label') ||
+                        (host && (host.getAttribute('label') || host.getAttribute('placeholder'))) ||
+                        (wrap && wrap.querySelector?.('label, [class*="label"]')?.innerText) ||
+                        el.getAttribute('placeholder') ||
+                        (wrap ? (wrap.innerText || '').split('\\n')[0] : '') ||
+                        el.name ||
+                        id
+                    ).replace(/\\s+/g, ' ').trim();
+                    if (!label) return;
+
+                    const key = `sr_extra_${idx}`;
+                    el.setAttribute('data-agy-sr-key', key);
+                    const opts = isSelect
+                        ? Array.from(el.options).map(o => o.text.trim()).filter(t => t && !t.toLowerCase().startsWith('select'))
+                        : [];
+                    results.push({
+                        key,
+                        tag: el.tagName.toLowerCase(),
+                        type: el.type || 'text',
+                        role: el.getAttribute('role') || '',
+                        name: el.name || id || key,
+                        label,
+                        options: opts
+                    });
+                });
+                return results;
+            }""")
+            for sf in sr_extra_fields:
+                ans = self.qe.answer_question(
+                    label=sf["label"],
+                    field_type="select" if (sf["tag"] == "select" or sf["role"] == "combobox") else sf["type"],
+                    options=sf["options"],
+                    company=company,
+                    job_title=job_title,
+                    required=True,
+                    field_name=sf["name"],
+                )
+                if not ans:
+                    continue
+                sel = f"[data-agy-sr-key='{sf['key']}']"
+                loc = page.locator(sel).first
+                if loc.count() == 0:
+                    continue
+                if sf["tag"] == "select":
+                    matched_opt = self.qe.match_option(ans, sf["options"]) or ans
+                    if sf["options"] and matched_opt not in sf["options"]:
+                        bi = self.healer._pick_best_option_index(sf["options"], ans)
+                        matched_opt = sf["options"][bi] if (bi is not None and 0 <= bi < len(sf["options"])) else sf["options"][0]
+                    loc.select_option(label=matched_opt, timeout=2000)
+                    report["fields_filled"].append({"field": sf["name"], "label": sf["label"][:80], "value": matched_opt, "type": "select"})
+                elif sf["role"] == "combobox":
+                    ok, chosen, _ = self.healer.fill_react_combobox(page, sel, ans, "smartrecruiters", company, sf["label"])
+                    if ok:
+                        report["fields_filled"].append({"field": sf["name"], "label": sf["label"][:80], "value": chosen, "type": "combobox"})
+                elif sf["type"] == "checkbox":
+                    if str(ans).lower() in ("yes", "true", "checked", "i agree"):
+                        loc.check(force=True, timeout=2000)
+                        report["fields_filled"].append({"field": sf["name"], "label": sf["label"][:80], "value": "Checked", "type": "checkbox"})
+                elif sf["type"] != "radio":
+                    self._human_type(page, loc, ans)
+                    report["fields_filled"].append({"field": sf["name"], "label": sf["label"][:80], "value": ans[:100], "type": sf["tag"]})
+        except Exception:
+            pass
 
         report["status"] = "staged_ready"
 
@@ -1768,11 +1900,50 @@ class AutoApplierEngine:
                     page.wait_for_timeout(2500)
                 return
 
+            def _detect_rate_limit_or_duplicate() -> Optional[Tuple[str, str]]:
+                try:
+                    b_txt = (page.locator("body").inner_text() or "").lower()
+                    for lim_phrase in (
+                        "may not apply more than",
+                        "cannot apply more than",
+                        "application limit",
+                        "maximum number of applications",
+                        "too many applications",
+                        "exceeded the maximum number of applications",
+                    ):
+                        if lim_phrase in b_txt:
+                            return "rate_limited", f"ATS candidate application rate limit reached ('{lim_phrase}')."
+                    for dup_phrase in (
+                        "you have already applied",
+                        "already submitted an application",
+                        "already applied for this job",
+                        "already applied to this job",
+                        "already applied to this position",
+                    ):
+                        if dup_phrase in b_txt:
+                            return "already_applied", f"ATS indicates candidate already applied ('{dup_phrase}')."
+                except Exception:
+                    pass
+                return None
+
+            lim_or_dup = _detect_rate_limit_or_duplicate()
+            if lim_or_dup:
+                st_code, msg = lim_or_dup
+                report["status"] = st_code
+                report.setdefault("warnings", []).append(msg)
+                if msg not in report["errors"]:
+                    report["errors"].append(msg)
+                return
+
             body_txt = (page.locator("body").inner_text() or "").lower()
             if any(k in body_txt for k in ("security code", "verification code", "sent a code to your email", "enter the 8-character")):
                 report["status"] = "needs_email_code"
-            elif page.locator("[aria-invalid='true'], .field-error-msg, [id$='-error'], .ashby-application-form-field-error").count() > 0 or "missing entry for required field" in body_txt:
-                report["status"] = "validation_blocked"
+                return
+
+            # If still on the form after clicking Submit, run up to 2 active Vision + DOM Self-Healing passes
+            # (handles both inline field errors AND top-of-page error banners) BEFORE returning to apply_to_job's screenshot & single human wait!
+            report["status"] = "validation_blocked"
+            for _heal_pass in range(2):
                 try:
                     from ollama_helper import heal_unfilled_or_error_fields_with_vision
                     fixed = heal_unfilled_or_error_fields_with_vision(
@@ -1784,21 +1955,31 @@ class AutoApplierEngine:
                         self.healer,
                         report,
                     )
-                    if fixed > 0 and submit_btn.count() > 0 and submit_btn.is_visible() and submit_btn.is_enabled():
+                    if fixed <= 0:
+                        break
+                    if submit_btn.count() > 0 and submit_btn.is_visible() and submit_btn.is_enabled():
+                        submit_btn.scroll_into_view_if_needed(timeout=2000)
                         submit_btn.click(timeout=5000)
                         page.wait_for_timeout(3500)
                         if self._check_is_submitted(page):
                             report["status"] = "submitted"
+                            if not self.headless:
+                                page.wait_for_timeout(2000)
+                            return
+                        lim_or_dup_retry = _detect_rate_limit_or_duplicate()
+                        if lim_or_dup_retry:
+                            st_code, msg = lim_or_dup_retry
+                            report["status"] = st_code
+                            report.setdefault("warnings", []).append(msg)
+                            if msg not in report["errors"]:
+                                report["errors"].append(msg)
+                            return
+                        b_after = (page.locator("body").inner_text() or "").lower()
+                        if any(k in b_after for k in ("security code", "verification code", "sent a code to your email", "enter the 8-character")):
+                            report["status"] = "needs_email_code"
                             return
                 except Exception:
-                    pass
-            else:
-                report["status"] = "submit_attempted"
-
-            # If an email security code is needed OR running in a visible Chrome window, poll Gmail + UI + browser!
-            if report["status"] == "needs_email_code" or not self.headless:
-                wait_limit = 600 if not self.headless else 45
-                self._wait_for_human_or_confirmation(page, report, max_wait_sec=wait_limit)
+                    break
 
     @staticmethod
     def _check_is_submitted(page: Page) -> bool:
@@ -1853,6 +2034,36 @@ class AutoApplierEngine:
         except Exception:
             pass
 
+        # Attach a live DOM change listener while the form is mounted so any human field edits are captured BEFORE post-submit navigation!
+        try:
+            page.evaluate("""() => {
+                if (window.__agyHumanListenerAttached) return;
+                window.__agyHumanListenerAttached = true;
+                window.__agyHumanEdits = window.__agyHumanEdits || [];
+                const recordEdit = (e) => {
+                    const el = e.target;
+                    if (!el || !['INPUT', 'SELECT', 'TEXTAREA'].includes(el.tagName)) return;
+                    if (el.type === 'hidden' || el.type === 'file' || el.type === 'password' || el.type === 'submit') return;
+                    const val = el.tagName === 'SELECT'
+                        ? (el.selectedOptions?.[0]?.text || el.value || '').trim()
+                        : (el.type === 'checkbox' || el.type === 'radio' ? (el.closest('label')?.innerText || el.value || '').trim() : (el.value || '').trim());
+                    if (!val) return;
+                    const wrap = el.closest('[data-automation-id^="formField-"], [data-testid="field"], .field, .application-question, .ashby-application-form-field-entry, fieldset, [class*="form-group"]') || el.parentElement;
+                    const lblNode = (el.id ? document.querySelector(`label[for="${CSS.escape(el.id)}"]`) : null) || (wrap ? wrap.querySelector('label, legend, .text, [class*="label"]') : null);
+                    const label = (lblNode ? lblNode.innerText : (el.getAttribute('aria-label') || el.name || '')).replace(/\\s+/g, ' ').trim();
+                    if (label && label.length >= 3) {
+                        window.__agyHumanEdits.push({
+                            label: label.slice(0, 140),
+                            value: val.slice(0, 140),
+                            field_type: el.tagName.toLowerCase()
+                        });
+                    }
+                };
+                document.addEventListener('change', recordEdit, true);
+            }""")
+        except Exception:
+            pass
+
         for elapsed in range(max_wait_sec):
             if page.is_closed():
                 break
@@ -1862,6 +2073,24 @@ class AutoApplierEngine:
                 except Exception:
                     pass
                 break
+
+            # Flush any live human-edited fields captured while the form is mounted through record_learned_answer()
+            if elapsed % 2 == 1:
+                try:
+                    human_edits = page.evaluate("""() => {
+                        const items = window.__agyHumanEdits || [];
+                        window.__agyHumanEdits = [];
+                        return items;
+                    }""")
+                    for he in (human_edits or []):
+                        self.qe.record_learned_answer(
+                            label=he.get("label", ""),
+                            answer=he.get("value", ""),
+                            company=report.get("company", ""),
+                            field_type=he.get("field_type", "text"),
+                        )
+                except Exception:
+                    pass
             if self._check_is_submitted(page):
                 report["status"] = "submitted"
                 try:

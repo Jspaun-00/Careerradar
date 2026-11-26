@@ -226,11 +226,15 @@ class SelfHealer:
                         continue
                     return i
 
-        # 6. Location / State hub fallback when combobox options only list specific hubs or 'Another State in the US'
-        if any(loc_k in t_low for loc_k in ("austin", "texas", "tx")):
-            for hub in ("austin", "texas", "another state in the us", "seattle", "bellevue", "portland", "denver", "boulder", "fort collins", "colorado", "los angeles", "costa mesa", "remote", "united states", "other"):
+        # 6. Location / State / Country / Region hierarchy fallback when combobox options list countries, states, or hubs
+        if any(loc_k in t_low for loc_k in ("austin", "texas", "tx", "united states", "usa", "u.s.")):
+            for hub in (
+                "austin", "texas", "united states of america", "united states", "usa", "u.s.", "north america",
+                "another state in the us", "seattle", "bellevue", "portland", "denver", "boulder", "fort collins",
+                "colorado", "los angeles", "costa mesa", "remote", "other"
+            ):
                 for i, raw, low in clean:
-                    if hub in low:
+                    if low == hub or hub in low:
                         return i
             if len(clean) <= 6:
                 return clean[0][0]

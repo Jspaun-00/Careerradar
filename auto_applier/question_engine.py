@@ -60,19 +60,41 @@ class QuestionEngine:
         with open(self.memory_path, "w", encoding="utf-8") as f:
             json.dump(self.memory, f, indent=2)
 
-    def record_learned_answer(self, label: str, answer: str, company: str = "", field_type: str = "") -> None:
+    def record_learned_answer(
+        self,
+        label: str,
+        answer: str,
+        company: str = "",
+        field_type: str = "",
+        is_fallback: bool = False,
+    ) -> None:
+        if is_fallback:
+            return
         norm_key = self._normalize_label(label)
         if not norm_key or len(norm_key) < 3:
             return
         ans_clean = str(answer or "").strip()
         ans_low = ans_clean.lower()
-        if not ans_clean or ans_low in ("select", "select...", "select one", "select an option", "choose", "choose one", "--"):
+        if not ans_clean or ans_low in (
+            "select", "select...", "select one", "select an option", "choose", "choose one", "--",
+            "afghanistan", "asexual", "60 or older", "under 18",
+        ):
             return
-        # Block PII, security codes, passwords, and company-specific labels from polluting qa_memory.json
+        # Block conditional follow-ups, PII, security codes, passwords, and company-specific or EEO/compliance guesses from polluting qa_memory.json
+        if norm_key.startswith(("if yes", "if no", "if not", "if so", "if you ", "if applicable", "if other", "[optional, if")):
+            return
         if any(p in norm_key for p in (
             "security code", "verification code", "password", "confirm email", "email address",
-            "phone number", "first name", "last name", "full name", "street address"
+            "phone number", "first name", "last name", "full name", "street address",
+            "if yes", "if no,", "if you answered", "previous question", "previous response",
+            "sexual orientation", "transgender", "current age", "age bracket", "age group",
+            "favorite junk food", "currently live in, or plan to relocate",
         )):
+            return
+        # Never persist URLs into non-link fields (e.g., relationship/vendor follow-ups)
+        if ("http://" in ans_low or "https://" in ans_low or "github.com" in ans_low or "linkedin.com" in ans_low) and not any(
+            lk in norm_key for lk in ("linkedin", "github", "website", "portfolio", "url", "link", "profile")
+        ):
             return
         if company and len(company.strip()) >= 3 and company.strip().lower() in norm_key:
             return
@@ -90,12 +112,12 @@ class QuestionEngine:
         ):
             return
         if (
-            any(k in norm_key for k in ("veteran", "military service", "armed forces"))
+            any(k in norm_key for k in ("veteran", "military", "armed forces"))
             and (ans_low.startswith("yes") or "identify as a veteran" in ans_low or "am a veteran" in ans_low)
         ):
             return
         if (
-            any(k in norm_key for k in ("conflict of interest", "relative", "family member", "government official"))
+            any(k in norm_key for k in ("conflict of interest", "relative", "family member", "government official", "outside business", "former employee", "previously employed"))
             and ans_low.startswith("yes")
         ):
             return
@@ -205,6 +227,13 @@ class QuestionEngine:
             for raw, low in clean_opts:
                 if low in ("yes", "i agree", "i acknowledge", "acknowledge", "agree", "true"):
                     return raw
+            # If options distinguish between 'Yes, I currently live in [Non-Austin City]' vs 'Yes, I am willing to relocate',
+            # always prefer the 'relocate' option unless Austin/Texas is explicitly in the 'currently live' option!
+            has_reloc_opt = any("relocat" in low and not low.startswith("no") for _, low in clean_opts)
+            if has_reloc_opt:
+                for raw, low in clean_opts:
+                    if ("relocat" in low or "willing to relocate" in low or "plan to relocate" in low) and not low.startswith("no"):
+                        return raw
             for raw, low in clean_opts:
                 if low.startswith("yes") or "i agree" in low or "i acknowledge" in low or "i confirm" in low or "i certify" in low:
                     return raw
@@ -302,8 +331,17 @@ class QuestionEngine:
                 if ("male" in low or "man" in low) and not any(x in low for x in ("female", "woman", "trans", "non-binary", "nonbinary")):
                     return raw
 
-        # 6. Race / Ethnicity matching
-        if "white" in target_low:
+        # 6. Race / Ethnicity matching (prefer the exact single-race option over mixed options)
+        if "white" in target_low or "not hispanic" in target_low:
+            for raw, low in clean_opts:
+                if low == "white" or (low.startswith("white") and not any(m in low for m in ("mixed", "two or more", "multiple"))):
+                    return raw
+            for raw, low in clean_opts:
+                if "white" in low and not any(m in low for m in ("mixed", "two or more", "multiple", "black", "asian")):
+                    return raw
+            for raw, low in clean_opts:
+                if "not hispanic" in low or "non-hispanic" in low or "not latino" in low or "non-latino" in low:
+                    return raw
             for raw, low in clean_opts:
                 if "white" in low:
                     return raw
@@ -389,6 +427,44 @@ class QuestionEngine:
         }
         if len(low) < 3 and fname not in canonical_fnames:
             return ""
+
+        # --- 0b. Early Conditional Follow-Up Guard ('If no... select N/A' & 'If you answered yes to the previous question...') ---
+        # Must run BEFORE Section 1/2/3/4 so words like 'country', 'location', 'title', or 'website' inside conditional prompts never misfire!
+        if (
+            any(na_p in low for na_p in ("select 'n/a'", 'select "n/a"', "select n/a", "enter n/a", "enter 'n/a'", 'enter "n/a"', "type n/a", "type 'n/a'", "put n/a", "write n/a"))
+            or (
+                ("if no" in short_low or "if not" in short_low or "if you answered no" in short_low)
+                and any(c_k in low for c_k in ("country of citizenship", "permanent residency", "citizenship", "nationality", "not applicable"))
+            )
+        ):
+            if options:
+                for na_target in ("n/a", "not applicable", "none", "united states", "united states of america"):
+                    for opt in options:
+                        if opt.strip().lower() == na_target:
+                            return opt
+            return "N/A"
+
+        if (
+            short_low.startswith(("if yes", "if so", "if you answered yes", 'if you answered "yes"', "if you answered “yes"))
+            and not any(pos_k in low for pos_k in ("sponsorship", "sponsor", "visa", "authorized to work", "work authorization"))
+            and (
+                "(not applicable)" in low
+                or any(
+                    fu_k in low
+                    for fu_k in (
+                        "previous question", "above question", "person / vendor", "person or vendor",
+                        "relationship / association", "relationship or association", "government entity",
+                        "dates of employment", "most recent title, location", "employee id", "eid",
+                        "former employee", "previously employed", "conflict of interest", "outside business",
+                    )
+                )
+            )
+        ):
+            if options:
+                for opt in options:
+                    if opt.strip().lower() in ("n/a", "not applicable", "none", "no"):
+                        return opt
+            return "Not applicable" if required else ""
 
         # --- 1. Core Identity, Legal Signatures & Contact ---
         if not options and (
@@ -857,8 +933,44 @@ class QuestionEngine:
             or (re.search(r"\b18\b", low) and any(w in low for w in ("age", "old", "over", "older", "years", "+", "at least")))
         )
 
+        # Demographic Age Bracket Question (e.g., Sierra: 'What is your current age?')
+        if not is_legal_age_q and (
+            "what is your current age" in low
+            or "what is your age" in low
+            or "age bracket" in low
+            or "age group" in low
+            or "age range" in low
+            or short_low in ("age", "your age", "current age")
+        ):
+            if options:
+                for age_pref in ("30-39", "30 - 39", "35-44", "35 - 44", "25-39", "30-44", "25-34", "25 - 34", "prefer not", "decline", "18-39", "18+"):
+                    for opt in options:
+                        if age_pref in opt.strip().lower():
+                            return opt
+                for opt in options:
+                    ol = opt.strip().lower()
+                    if not any(bad_age in ol for bad_age in ("under 18", "< 18", "60", "65", "50-59", "55-64", "18-24")):
+                        return opt
+            return "35"
+
+        is_degree_polar_q = (
+            any(
+                deg_k in low
+                for deg_k in (
+                    "bachelor's degree", "bachelors degree", "bachelor degree", "ba/bs", "bs/ba",
+                    "master's degree", "masters degree", "mba", "college degree", "university degree",
+                    "4-year degree", "four-year degree",
+                )
+            )
+            and (
+                is_binary_yn_opts
+                or short_low.startswith(("do you ", "have you ", "are you ", "did you "))
+            )
+        )
+
         if (
             is_legal_age_q
+            or is_degree_polar_q
             or "background check" in low
             or "drug test" in low
             or "drug screen" in low
@@ -1060,10 +1172,10 @@ class QuestionEngine:
             )
         ):
             if options:
-                for opt in options:
-                    ol = opt.strip().lower()
-                    if ol in ("n/a", "not applicable", "none", "united states", "united states of america"):
-                        return opt
+                for na_target in ("n/a", "not applicable", "none", "united states", "united states of america"):
+                    for opt in options:
+                        if opt.strip().lower() == na_target:
+                            return opt
             return "N/A"
 
         # Dual Citizenship / Other Citizenship / Sanctioned or Embargoed Countries (Iran, Cuba, Syria, North Korea, Crimea, Sudan, Belarus, Afghanistan, etc.)
@@ -1203,6 +1315,9 @@ class QuestionEngine:
             or "within the last three (3) years" in low
             or "within the last 3 years" in low
             or "outside employment" in low
+            or "outside business" in low
+            or "side business" in low
+            or "advisory, consulting, or board" in low
             or "engage in any outside" in low
             or "false claims act" in low
             or "found liable" in low
@@ -1369,7 +1484,23 @@ class QuestionEngine:
                 return options[-1]
             return prefs["years_of_experience_total"]
 
-        if "highest level of education" in low or "degree" in low:
+        # Hands-on SQL / BI / Data Analytics Experience (e.g., Newsbreak, Equip)
+        if bool(re.search(r"\bsql\b", low)) and not is_essay_prompt:
+            if options:
+                if is_binary_yn_opts:
+                    return self.match_option("Yes", options) or "Yes"
+                for sql_kw in ("intermediate", "working", "proficient", "write queries", "advanced", "regularly", "basic", "yes"):
+                    for opt in options:
+                        ol = opt.strip().lower()
+                        if sql_kw in ol and not ol.startswith("none") and "no experience" not in ol:
+                            return opt
+                non_none = [o for o in options if not o.strip().lower().startswith(("none", "no ", "never"))]
+                if non_none:
+                    return non_none[0]
+            if short_low.startswith(("do you ", "have you ", "are you ", "can you ")):
+                return "Yes"
+
+        if ("highest level of education" in low or "degree" in low) and not is_binary_yn_opts and not short_low.startswith(("do you ", "have you ", "are you ", "did you ")):
             if options:
                 for kw in ("mba", "business administration", "m.b.a", "master's degree", "masters degree", "master's", "masters", "master", "graduate"):
                     for opt in options:
@@ -1405,11 +1536,21 @@ class QuestionEngine:
         if fname == "hispanic_ethnicity" or "hispanic" in fname or "hispanic" in short_low or "latino" in short_low:
             return self.match_option(eeo["hispanic_ethnicity"], options) if options else eeo["hispanic_ethnicity"]
         if fname in ("race", "eeo[race]") or "ethnicity" in fname or "race" in short_low or "ethnic" in short_low:
-            if options and "ethnic" in short_low and "race" not in short_low:
-                for opt in options:
-                    ol = opt.strip().lower()
-                    if "not hispanic" in ol or "not latino" in ol or ol == "no":
-                        return opt
+            if "ethnic" in short_low and "race" not in short_low:
+                if options:
+                    for opt in options:
+                        ol = opt.strip().lower()
+                        if (
+                            "not hispanic" in ol
+                            or "non-hispanic" in ol
+                            or "not latino" in ol
+                            or "non-latino" in ol
+                            or ol == "no"
+                            or ol.startswith("no,")
+                            or ol.startswith("no ")
+                        ):
+                            return opt
+                return self.match_option(eeo["race"], options) or self.match_option("No", options) or eeo["race"]
             return self.match_option(eeo["race"], options) if options else eeo["race"]
         if ("spouse" in low or "family" in low or "dependent" in low or "domestic partner" in low) and ("veteran" in low or "military" in low or "armed forces" in low or "served" in low):
             return self.match_option("No", options) if options else "No"

@@ -17,18 +17,24 @@ PORT = int(os.getenv("PORT", 8050))
 
 async def execute_snapshot(trigger_source: str = "Scheduled 10:00 AM", profile_id: str = "ALL"):
     import asyncio
+    import importlib
     import sys
+    import database as _db_mod
+    importlib.reload(_db_mod)
     start = time.time()
-    cfg = get_config()
+    cfg = _db_mod.get_config()
     jobs, health = await run_all_scrapers(cfg, profile_id)
-    new_count = upsert_jobs(jobs)
+    new_count = _db_mod.upsert_jobs(jobs)
     recon_summary = {}
     try:
         applier_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "auto_applier")
         if applier_dir not in sys.path:
             sys.path.insert(0, applier_dir)
+        import recon_custom_portals
+        importlib.reload(recon_custom_portals)
         from recon_custom_portals import recon_custom_portals_in_db
         recon_summary = await asyncio.to_thread(recon_custom_portals_in_db)
+        _db_mod.sync_persistent_applied_ledger()
     except Exception:
         pass
     meta = {
@@ -86,27 +92,39 @@ def serve_dashboard():
 
 @app.get("/api/state")
 def api_get_state():
-    return {"jobs": list_jobs(), "meta": get_meta(), "config": get_config()}
+    import importlib
+    import database as _db_mod
+    importlib.reload(_db_mod)
+    return {"jobs": _db_mod.list_jobs(), "meta": _db_mod.get_meta(), "config": _db_mod.get_config()}
 
 @app.post("/api/run")
 async def api_run_snapshot(payload: dict = Body(...)):
+    import importlib
+    import database as _db_mod
+    importlib.reload(_db_mod)
     profile_id = payload.get("profile_id", "ALL")
     lookback = payload.get("lookback_hours")
     if lookback:
-        cfg = get_config()
+        cfg = _db_mod.get_config()
         cfg["lookback_hours"] = int(lookback)
-        save_config(cfg)
+        _db_mod.save_config(cfg)
     meta = await execute_snapshot(trigger_source=f"Manual ({profile_id})", profile_id=profile_id)
-    return {"meta": meta, "jobs": list_jobs()}
+    return {"meta": meta, "jobs": _db_mod.list_jobs()}
 
 @app.post("/api/job/status")
 def api_set_status(payload: dict = Body(...)):
-    update_job_status(payload["dedup_key"], payload["status"])
+    import importlib
+    import database as _db_mod
+    importlib.reload(_db_mod)
+    _db_mod.update_job_status(payload["dedup_key"], payload["status"])
     return {"ok": True}
 
 @app.post("/api/jobs/clear")
 def api_clear_jobs(keep_saved: bool = True):
-    return clear_jobs_db(keep_saved=keep_saved)
+    import importlib
+    import database as _db_mod
+    importlib.reload(_db_mod)
+    return _db_mod.clear_jobs_db(keep_saved=keep_saved)
 
 @app.post("/api/config")
 def api_save_config(new_cfg: dict = Body(...)):

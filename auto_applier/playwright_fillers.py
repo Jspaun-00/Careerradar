@@ -696,8 +696,13 @@ class AutoApplierEngine:
             desc_clean = re.sub(r"<[^>]+>", " ", schema_info.get("description") or "").strip()
             required = bool(schema_info.get("required") or f["required"])
             options = schema_info.get("options") or []
-            is_combobox = f["role"] == "combobox" or (
-                schema_info.get("type") in ("multi_value_single_select", "multi_value_multi_select") and f["type"] != "checkbox"
+            is_combobox = f["tag"] != "select" and (
+                f["role"] == "combobox"
+                or "select" in (f["id"] or "").lower()
+                or "select" in (f.get("className") or "").lower()
+                or (
+                    schema_info.get("type") in ("multi_value_single_select", "multi_value_multi_select") and f["type"] != "checkbox"
+                )
             )
 
             # Propagate parent question context for "If yes, please explain..." follow-ups
@@ -706,13 +711,18 @@ class AutoApplierEngine:
             is_followup = raw_low.startswith(("if yes", "if so", "please explain", "please describe", "please elaborate"))
             effective_label = raw_label
             if is_followup and prev_filled:
+                prev_lbl_low = str(prev_filled.get("label") or "").strip().lower()
                 prev_val = str(prev_filled.get("value") or "").strip().lower()
+                is_basic_contact_prev = prev_lbl_low in (
+                    "first name", "last name", "full name", "email", "phone", "resume/cv",
+                    "linkedin profile", "website", "personal website", "github", "portfolio",
+                )
                 if prev_val.startswith("no") and raw_low.startswith(("if yes", "if so")):
                     if not required:
                         report["fields_skipped"].append({"field": fid or fname, "label": raw_label, "required": required})
                         continue
                     effective_label = f"{raw_label} (Not applicable)"
-                else:
+                elif not is_basic_contact_prev:
                     effective_label = f"{prev_filled.get('label', '')} — {raw_label}"
 
             answer = self.qe.answer_question(
@@ -778,16 +788,49 @@ class AutoApplierEngine:
                     report["errors"].append(f"Combobox failed for '{raw_label}': {chosen}")
             elif f["tag"] == "select":
                 try:
-                    page.locator(selector).first.select_option(label=answer, timeout=3000)
-                    report["fields_filled"].append({"field": fid or fname, "label": raw_label, "value": answer, "type": "select"})
+                    sel_loc = page.locator(selector).first
+                    dom_opts = page.evaluate("""(sel) => {
+                        const el = document.querySelector(sel);
+                        if (!el || !el.options) return [];
+                        return Array.from(el.options)
+                            .map(o => (o.text || '').trim())
+                            .filter(t => t && !['select', 'select...', 'select one', 'select an option', '--', 'choose one'].includes(t.toLowerCase()));
+                    }""", selector)
+                    target_opt = answer
+                    if dom_opts:
+                        re_ans = self.qe.answer_question(
+                            label=effective_label,
+                            field_type="select",
+                            options=dom_opts,
+                            company=company,
+                            job_title=job_title,
+                            required=required,
+                            field_name=fname,
+                            description=desc_clean,
+                        )
+                        cand_ans = re_ans or answer
+                        matched_s = cand_ans if cand_ans in dom_opts else self.qe.match_option(cand_ans, dom_opts)
+                        if not matched_s or matched_s not in dom_opts:
+                            b_idx = self.healer._pick_best_option_index(dom_opts, cand_ans)
+                            if b_idx is not None and 0 <= b_idx < len(dom_opts):
+                                matched_s = dom_opts[b_idx]
+                        if matched_s and matched_s in dom_opts:
+                            target_opt = matched_s
+                    sel_loc.select_option(label=target_opt, timeout=3000)
+                    report["fields_filled"].append({"field": fid or fname, "label": raw_label, "value": target_opt, "type": "select"})
+                    self.qe.record_learned_answer(raw_label, target_opt, company, "select")
                 except Exception as e:
                     report["errors"].append(f"Select failed for '{raw_label}': {e}")
             elif f["type"] == "checkbox":
                 cb_opt_txt = (f["label"] or "").strip().lower()
                 ans_low = str(answer).strip().lower()
+                if len(ans_low) <= 4:
+                    cb_match = (cb_opt_txt == ans_low) or bool(re.search(rf"\b{re.escape(ans_low)}\b", cb_opt_txt))
+                else:
+                    cb_match = (cb_opt_txt == ans_low) or (ans_low in cb_opt_txt)
                 should_check = (
                     (not options and ans_low in ("yes", "true", "checked", "i agree", "1"))
-                    or (cb_opt_txt and (cb_opt_txt == ans_low or ans_low in cb_opt_txt))
+                    or (bool(cb_opt_txt) and cb_match)
                 )
                 if should_check:
                     try:

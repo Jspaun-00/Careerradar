@@ -21,6 +21,20 @@ def _clean_url_for_ledger(url: str) -> str:
     return u.rstrip("/")
 
 
+def _extract_workday_req_key(url: str) -> str:
+    u = _clean_url_for_ledger(url)
+    if not u or "myworkday" not in u.lower():
+        return ""
+    try:
+        host = u.split("/")[2].lower()
+    except IndexError:
+        return ""
+    m = re.search(r"_([A-Z0-9-]+?)(?:/apply(?:/.*)?)?$", u, re.I)
+    if m:
+        return f"wd_req::{host}::{m.group(1).lower()}"
+    return ""
+
+
 def _make_norm_job_key(company: str, title: str) -> str:
     comp_clean = re.sub(r"(?i)\s+(industries|llc|inc\.?|corp\.?|corporation|group|international)\b", "", (company or "")).strip().lower()
     comp_clean = re.sub(r"\s*\(.*?\)", "", comp_clean).strip()
@@ -83,7 +97,7 @@ def record_job_in_persistent_ledger(
             "reason": reason or existing.get("reason", ""),
             "updated_at": now_iso,
         }
-    for candidate_u in (u_clean, u_orig_clean):
+    for candidate_u in (u_clean, u_orig_clean, _extract_workday_req_key(u_clean), _extract_workday_req_key(u_orig_clean)):
         if candidate_u and status in ("APPLIED", "HIDDEN"):
             if ledger["by_url"].get(candidate_u) != "APPLIED":
                 ledger["by_url"][candidate_u] = status
@@ -156,10 +170,12 @@ def sync_persistent_applied_ledger() -> dict:
                         uc = _clean_url_for_ledger(u)
                         if uc:
                             ledger["by_url"][uc] = "APPLIED"
-                            # Also index base job URL without /apply/applyManually
                             ubase = re.sub(r"/apply(?:/.*)?$", "", uc)
                             if ubase:
                                 ledger["by_url"][ubase] = "APPLIED"
+                            wreq = _extract_workday_req_key(uc)
+                            if wreq:
+                                ledger["by_url"][wreq] = "APPLIED"
             for k, info in wd.items():
                 if k != "tenants_by_host" and isinstance(info, dict):
                     for u in info.get("applied_job_urls") or []:
@@ -169,6 +185,9 @@ def sync_persistent_applied_ledger() -> dict:
                             ubase = re.sub(r"/apply(?:/.*)?$", "", uc)
                             if ubase:
                                 ledger["by_url"][ubase] = "APPLIED"
+                            wreq = _extract_workday_req_key(uc)
+                            if wreq:
+                                ledger["by_url"][wreq] = "APPLIED"
         except Exception:
             pass
 
@@ -184,6 +203,7 @@ def sync_persistent_applied_ledger() -> dict:
                     nk = _make_norm_job_key(comp or "", tit or "")
                     uc = _clean_url_for_ledger(url or "")
                     u_orig_c = _clean_url_for_ledger(orig_url or "")
+                    wreq = _extract_workday_req_key(uc) or _extract_workday_req_key(u_orig_c)
                     if st in ("APPLIED", "HIDDEN") or cat == 1:
                         existing = ledger["by_norm_key"].get(nk, {})
                         final_st = "APPLIED" if (st == "APPLIED" or existing.get("status") == "APPLIED") else (
@@ -199,7 +219,7 @@ def sync_persistent_applied_ledger() -> dict:
                                 "resume_catered": 1 if (cat or existing.get("resume_catered") or final_st == "APPLIED") else 0,
                                 "updated_at": now_iso,
                             }
-                        for candidate_u in (uc, u_orig_c):
+                        for candidate_u in (uc, u_orig_c, wreq):
                             if candidate_u and final_st in ("APPLIED", "HIDDEN") and ledger["by_url"].get(candidate_u) != "APPLIED":
                                 ledger["by_url"][candidate_u] = final_st
 
@@ -208,11 +228,10 @@ def sync_persistent_applied_ledger() -> dict:
                     nk = _make_norm_job_key(comp or "", tit or "")
                     uc = _clean_url_for_ledger(url or "")
                     u_orig_c = _clean_url_for_ledger(orig_url or "")
+                    wreq = _extract_workday_req_key(uc) or _extract_workday_req_key(u_orig_c)
                     led_entry = ledger["by_norm_key"].get(nk)
-                    url_st = (
-                        "APPLIED" if (ledger["by_url"].get(uc) == "APPLIED" or ledger["by_url"].get(u_orig_c) == "APPLIED")
-                        else ("HIDDEN" if (ledger["by_url"].get(uc) == "HIDDEN" or ledger["by_url"].get(u_orig_c) == "HIDDEN") else None)
-                    )
+                    url_statuses = {ledger["by_url"].get(k) for k in (uc, u_orig_c, wreq) if k}
+                    url_st = "APPLIED" if "APPLIED" in url_statuses else ("HIDDEN" if "HIDDEN" in url_statuses else None)
                     target_st = None
                     if (led_entry and led_entry.get("status") == "APPLIED") or url_st == "APPLIED":
                         target_st = "APPLIED"
@@ -225,31 +244,71 @@ def sync_persistent_applied_ledger() -> dict:
                             "UPDATE jobs SET status = ?, resume_catered = ? WHERE dedup_key = ?",
                             (target_st or st, target_cat, dk)
                         )
+                        if target_st == "APPLIED" and nk and nk not in ledger["by_norm_key"]:
+                            ledger["by_norm_key"][nk] = {
+                                "company": comp,
+                                "title": tit,
+                                "url": uc,
+                                "original_url": u_orig_c,
+                                "status": "APPLIED",
+                                "resume_catered": 1,
+                                "reason": "workday_req_id_match",
+                                "updated_at": now_iso,
+                            }
 
-                # Deduplicate cross-hub rows that share the exact same URL or (company, normalized_title) so a job NEVER fires twice!
-                all_rows = conn.execute("SELECT dedup_key, company, title, url, status, coalesce(resume_catered, 0), ats FROM jobs").fetchall()
-                by_identity = {}
-                for dk, comp, tit, url, st, cat, ats in all_rows:
-                    uc = _clean_url_for_ledger(url or "")
-                    nk = _make_norm_job_key(comp or "", tit or "")
-                    ident_key = uc if (uc and _is_direct_ats(ats or "")) else (nk or uc or dk)
-                    by_identity.setdefault(ident_key, []).append((dk, comp, tit, url, st, cat, ats))
+                # Deduplicate cross-hub rows that share the same URL or (company, normalized_title) so a job NEVER fires twice!
+                # Priority: APPLIED > HIDDEN > SAVED > NEW, while preserving upgraded direct/unwrapped URLs and ATS labels.
+                st_rank = {"APPLIED": 4, "HIDDEN": 3, "SAVED": 2, "NEW": 1}
+                for pass_mode in ("by_url", "by_norm_key"):
+                    all_rows = conn.execute(
+                        "SELECT dedup_key, company, title, url, status, coalesce(resume_catered, 0), ats, coalesce(original_url, ''), coalesce(description, '') FROM jobs"
+                    ).fetchall()
+                    groups = {}
+                    for r_tup in all_rows:
+                        dk, comp, tit, url, st, cat, ats, orig_u, desc = r_tup
+                        uc = _clean_url_for_ledger(url or "")
+                        nk = _make_norm_job_key(comp or "", tit or "")
+                        wreq = _extract_workday_req_key(uc) or _extract_workday_req_key(orig_u or "")
+                        if pass_mode == "by_url":
+                            g_key = wreq or uc or dk
+                        else:
+                            g_key = nk or uc or dk
+                        groups.setdefault(g_key, []).append(r_tup)
 
-                for ident_key, grp in by_identity.items():
-                    if len(grp) > 1:
-                        # Pick winner: APPLIED > SAVED > HIDDEN > NEW, then direct ATS, then resume_catered
-                        st_rank = {"APPLIED": 4, "SAVED": 3, "HIDDEN": 2, "NEW": 1}
-                        grp_sorted = sorted(
-                            grp,
-                            key=lambda x: (st_rank.get(x[4], 0), 1 if _is_direct_ats(x[6] or "") else 0, x[5]),
-                            reverse=True
-                        )
-                        winner_dk = grp_sorted[0][0]
-                        best_st = grp_sorted[0][4]
-                        best_cat = 1 if any(x[5] == 1 for x in grp) else 0
-                        for loser in grp_sorted[1:]:
-                            conn.execute("DELETE FROM jobs WHERE dedup_key = ?", (loser[0],))
-                        conn.execute("UPDATE jobs SET status = ?, resume_catered = ? WHERE dedup_key = ?", (best_st, best_cat, winner_dk))
+                    for g_key, grp in groups.items():
+                        if len(grp) > 1:
+                            # Sort for winner row by: direct/unwrapped ATS first, then status rank, then resume_catered
+                            def _row_prio(item):
+                                a_str = (item[6] or "").lower()
+                                is_unwrapped_or_direct = 2 if ("easy apply" in a_str or (item[7] and item[7] != item[3])) else (1 if _is_direct_ats(item[6] or "") else 0)
+                                return (st_rank.get(item[4], 0), is_unwrapped_or_direct, item[5], len(item[8] or ""))
+
+                            grp_sorted = sorted(grp, key=_row_prio, reverse=True)
+                            winner = grp_sorted[0]
+                            winner_dk = winner[0]
+                            best_st = max((x[4] for x in grp), key=lambda s: st_rank.get(s, 0))
+                            best_cat = 1 if (best_st == "APPLIED" or any(x[5] == 1 for x in grp)) else 0
+
+                            # Ensure winner inherits any unwrapped/direct URL & ATS from a sibling if winner had an aggregator ATS
+                            best_url = winner[3]
+                            best_ats = winner[6]
+                            best_orig_url = winner[7]
+                            best_desc = winner[8]
+                            for sib in grp:
+                                sib_a = (sib[6] or "").lower()
+                                if ("easy apply" in sib_a or _is_direct_ats(sib[6] or "")) and not ("easy apply" in (best_ats or "").lower() or _is_direct_ats(best_ats or "")):
+                                    best_url = sib[3]
+                                    best_ats = sib[6]
+                                    best_orig_url = sib[7] or best_orig_url
+                                if len(sib[8] or "") > len(best_desc or ""):
+                                    best_desc = sib[8]
+
+                            for loser in grp_sorted[1:]:
+                                conn.execute("DELETE FROM jobs WHERE dedup_key = ?", (loser[0],))
+                            conn.execute(
+                                "UPDATE jobs SET status = ?, resume_catered = ?, url = ?, ats = ?, original_url = ?, description = ? WHERE dedup_key = ?",
+                                (best_st, best_cat, best_url, best_ats, best_orig_url, best_desc, winner_dk)
+                            )
                 conn.commit()
         except Exception:
             pass
@@ -476,11 +535,10 @@ def upsert_jobs(jobs: list) -> int:
             nk = _make_norm_job_key(comp_str, tit_str)
             uc = _clean_url_for_ledger(url_str)
             u_orig_c = _clean_url_for_ledger(j.get("original_url") or "")
+            wreq = _extract_workday_req_key(uc) or _extract_workday_req_key(u_orig_c)
             led_entry = ledger["by_norm_key"].get(nk)
-            url_st = (
-                "APPLIED" if (ledger["by_url"].get(uc) == "APPLIED" or ledger["by_url"].get(u_orig_c) == "APPLIED")
-                else ("HIDDEN" if (ledger["by_url"].get(uc) == "HIDDEN" or ledger["by_url"].get(u_orig_c) == "HIDDEN") else None)
-            )
+            url_statuses = {ledger["by_url"].get(k) for k in (uc, u_orig_c, wreq) if k}
+            url_st = "APPLIED" if "APPLIED" in url_statuses else ("HIDDEN" if "HIDDEN" in url_statuses else None)
             initial_status = "NEW"
             initial_catered = 0
             if (led_entry and led_entry.get("status") == "APPLIED") or url_st == "APPLIED":
@@ -539,7 +597,9 @@ def upsert_jobs(jobs: list) -> int:
                                     ats = coalesce(?, ats),
                                     salary_min = case when ? then ? else salary_min end,
                                     salary_max = case when ? then ? else salary_max end,
-                                    salary_display = case when ? then ? else salary_display end
+                                    salary_display = case when ? then ? else salary_display end,
+                                    status = case when ? in ('APPLIED', 'HIDDEN') then ? else status end,
+                                    resume_catered = case when ? = 1 then 1 else resume_catered end
                     WHERE dedup_key = ?
                 """, (
                     j.get("posted_at"), j.get("posted_display"), 1 if j.get("has_exact_time") else 0,
@@ -548,8 +608,12 @@ def upsert_jobs(jobs: list) -> int:
                     should_upgrade_salary, new_sal_min,
                     should_upgrade_salary, new_sal_max,
                     should_upgrade_salary, j.get("salary_display"),
+                    initial_status, initial_status,
+                    initial_catered,
                     dedup_key
                 ))
+        conn.commit()
+    sync_persistent_applied_ledger()
     return new_count
 
 def list_jobs() -> list:
@@ -577,12 +641,25 @@ def update_job_status(dedup_key: str, status: str):
         row = conn.execute("SELECT company, title, url, coalesce(resume_catered, 0), coalesce(original_url, '') FROM jobs WHERE dedup_key = ?", (dedup_key,)).fetchone()
         conn.execute("UPDATE jobs SET status = ? WHERE dedup_key = ?", (status, dedup_key))
         if row:
-            if row[2]:
-                conn.execute("UPDATE jobs SET status = ? WHERE url = ? OR original_url = ?", (status, row[2], row[2]))
-            if row[4]:
-                conn.execute("UPDATE jobs SET status = ? WHERE url = ? OR original_url = ?", (status, row[4], row[4]))
-            if row[0] and row[1]:
-                conn.execute("UPDATE jobs SET status = ? WHERE LOWER(company) = LOWER(?) AND LOWER(title) = LOWER(?)", (status, row[0], row[1]))
+            target_nk = _make_norm_job_key(row[0] or "", row[1] or "")
+            target_uc = _clean_url_for_ledger(row[2] or "")
+            target_orig = _clean_url_for_ledger(row[4] or "")
+            target_wreq = _extract_workday_req_key(target_uc) or _extract_workday_req_key(target_orig)
+            all_rows = conn.execute("SELECT dedup_key, company, title, url, coalesce(original_url, '') FROM jobs").fetchall()
+            for r_dk, r_comp, r_tit, r_url, r_orig in all_rows:
+                if r_dk == dedup_key:
+                    continue
+                r_nk = _make_norm_job_key(r_comp or "", r_tit or "")
+                r_uc = _clean_url_for_ledger(r_url or "")
+                r_orig_c = _clean_url_for_ledger(r_orig or "")
+                r_wreq = _extract_workday_req_key(r_uc) or _extract_workday_req_key(r_orig_c)
+                if (
+                    (target_nk and r_nk == target_nk)
+                    or (target_uc and r_uc in (target_uc, target_orig))
+                    or (target_orig and r_orig_c in (target_uc, target_orig))
+                    or (target_wreq and r_wreq == target_wreq)
+                ):
+                    conn.execute("UPDATE jobs SET status = ? WHERE dedup_key = ?", (status, r_dk))
         if row and status in ("APPLIED", "HIDDEN"):
             record_job_in_persistent_ledger(
                 company=row[0] or "",

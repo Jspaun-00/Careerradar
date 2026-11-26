@@ -216,13 +216,19 @@ class SelfHealer:
             if len(clean) == 1:
                 return clean[0][0]
 
-        # 2f. Race/Ethnicity drawer fallback: if target is 'white' or 'not hispanic' and options only list 'Hispanic or Latino' vs 'Not Hispanic or Latino'
+        # 2f. Race/Ethnicity drawer fallback: prefer the exact single-race option over mixed options, or 'Not Hispanic or Latino'
         if "white" in t_low or "not hispanic" in t_low:
             for i, raw, low in clean:
-                if "white" in low:
+                if low == "white" or (low.startswith("white") and not any(m in low for m in ("mixed", "two or more", "multiple"))):
                     return i
             for i, raw, low in clean:
-                if "not hispanic" in low or "not latino" in low:
+                if "white" in low and not any(m in low for m in ("mixed", "two or more", "multiple", "black", "asian")):
+                    return i
+            for i, raw, low in clean:
+                if "not hispanic" in low or "non-hispanic" in low or "not latino" in low or "non-latino" in low:
+                    return i
+            for i, raw, low in clean:
+                if "white" in low:
                     return i
 
         # 3. Starts-with match (avoids "Accelerated Master's" or "Partial Master's" when looking for "Master's")
@@ -316,6 +322,7 @@ class SelfHealer:
 
             # Step A: Check if target option is ALREADY in the open static menu
             match_idx = self._pick_best_option_index(options_data, target_text)
+            is_fallback_choice = False
             if match_idx is None and options_data and field_label:
                 # Re-evaluate deterministic QuestionEngine WITH the newly discovered live options_data from the open drawer!
                 try:
@@ -334,7 +341,8 @@ class SelfHealer:
                         match_idx = self._pick_best_option_index(options_data, det_re_ans)
                 except Exception:
                     pass
-            if match_idx is None and options_data:
+            is_country_drawer = bool(options_data and options_data[0].strip().lower() == "afghanistan")
+            if match_idx is None and options_data and not is_country_drawer:
                 # Live Drawer Fallback: If the static dropdown drawer is open on screen with options_data,
                 # ask local Ollama (qwen2.5:3b) to pick the best option directly from the open drawer!
                 try:
@@ -349,6 +357,7 @@ class SelfHealer:
                 )
                 if ol_choice:
                     match_idx = self._pick_best_option_index(options_data, ol_choice)
+                    is_fallback_choice = True
             if match_idx is not None:
                 chosen_text = options_data[match_idx]
                 # Tag the visible option element at match_idx and click it with real Playwright mouse!
@@ -396,13 +405,13 @@ class SelfHealer:
 
                 f_idx = self._pick_best_option_index(filtered_opts, target_text)
                 if f_idx is None and filtered_opts:
-                    # Never blindly pick index 0 ('Afghanistan') if the dropdown is an unfiltered 195-country list!
-                    if len(filtered_opts) > 30 and filtered_opts[0].strip().lower() == "afghanistan":
+                    # Never blindly pick 'Afghanistan' if the dropdown is a country list!
+                    if filtered_opts[0].strip().lower() == "afghanistan":
                         for i_c, opt_c in enumerate(filtered_opts):
-                            if opt_c.strip().lower() in ("n/a", "not applicable", "united states", "united states of america"):
+                            if opt_c.strip().lower() in ("n/a", "not applicable", "none", "united states", "united states of america", "us", "usa"):
                                 f_idx = i_c
                                 break
-                    if f_idx is None:
+                    else:
                         f_idx = 0
 
                 if f_idx is not None and f_idx < len(filtered_opts):

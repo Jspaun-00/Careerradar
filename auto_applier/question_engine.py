@@ -579,6 +579,33 @@ class QuestionEngine:
             return curr["title"]
 
         # --- 5. Visa Sponsorship, Work Authorization & Export Control Ontology ---
+        # Step 4.9: Sanctioned / Embargoed Countries & Dual Citizenship MUST be checked BEFORE generic 'export control'
+        # (e.g. Asana: 'complying with U.S. export control laws... Are you a citizen or legal permanent resident of Cuba, Iran, North Korea, Syria or Ukraine (Crimea region)?' -> MUST be 'No'!)
+        if (
+            any(sc in low for sc in ("cuba", "iran", "north korea", "dprk", "syria", "crimea", "sudan", "belarus", "sanctioned", "embargoed", "ofac"))
+            or "additional citizenship" in low
+            or "dual citizenship" in low
+            or "dual nationality" in low
+            or "second citizenship" in low
+            or "other citizenship" in low
+            or "foreign citizenship" in low
+            or "citizen of another" in low
+            or "citizen of any other" in low
+            or "citizenship in any other" in low
+            or "hold citizenship in" in low
+            or "nationality other than" in low
+        ):
+            if options:
+                for opt in options:
+                    ol = opt.strip().lower()
+                    if ol in ("no", "none", "not applicable", "n/a"):
+                        return opt
+                for opt in options:
+                    ol = opt.strip().lower()
+                    if ol.startswith("no,") or ol.startswith("no ") or "do not" in ol or "not a citizen" in ol or "not applicable" in ol:
+                        return opt
+            return self.match_option("No", options) if options else "No"
+
         # Step 5.0: Option-Aware Ontology Cross-Referencing (inspect the actual option strings FIRST so truncated/varied question titles never misfire!)
         if options:
             opts_lower_joined = " | ".join(o.strip().lower() for o in options if o)
@@ -1378,6 +1405,11 @@ class QuestionEngine:
         if fname == "hispanic_ethnicity" or "hispanic" in fname or "hispanic" in short_low or "latino" in short_low:
             return self.match_option(eeo["hispanic_ethnicity"], options) if options else eeo["hispanic_ethnicity"]
         if fname in ("race", "eeo[race]") or "ethnicity" in fname or "race" in short_low or "ethnic" in short_low:
+            if options and "ethnic" in short_low and "race" not in short_low:
+                for opt in options:
+                    ol = opt.strip().lower()
+                    if "not hispanic" in ol or "not latino" in ol or ol == "no":
+                        return opt
             return self.match_option(eeo["race"], options) if options else eeo["race"]
         if ("spouse" in low or "family" in low or "dependent" in low or "domestic partner" in low) and ("veteran" in low or "military" in low or "armed forces" in low or "served" in low):
             return self.match_option("No", options) if options else "No"

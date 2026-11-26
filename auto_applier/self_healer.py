@@ -216,6 +216,15 @@ class SelfHealer:
             if len(clean) == 1:
                 return clean[0][0]
 
+        # 2f. Race/Ethnicity drawer fallback: if target is 'white' or 'not hispanic' and options only list 'Hispanic or Latino' vs 'Not Hispanic or Latino'
+        if "white" in t_low or "not hispanic" in t_low:
+            for i, raw, low in clean:
+                if "white" in low:
+                    return i
+            for i, raw, low in clean:
+                if "not hispanic" in low or "not latino" in low:
+                    return i
+
         # 3. Starts-with match (avoids "Accelerated Master's" or "Partial Master's" when looking for "Master's")
         for i, raw, low in clean:
             if low.startswith(t_low):

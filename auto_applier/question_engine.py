@@ -1024,19 +1024,56 @@ class QuestionEngine:
         if "school location" in low:
             return "Main Campus, LA"
 
+        # Conditional 'If no, please identify your most recent country of citizenship... If yes, select N/A' (e.g. CoreWeave)
+        if (
+            ("select 'n/a'" in low or 'select "n/a"' in low or "select n/a" in low)
+            or (
+                ("if no" in short_low or "if not" in short_low)
+                and any(c_k in low for c_k in ("country of citizenship", "permanent residency", "citizenship", "nationality"))
+            )
+        ):
+            if options:
+                for opt in options:
+                    ol = opt.strip().lower()
+                    if ol in ("n/a", "not applicable", "none", "united states", "united states of america"):
+                        return opt
+            return "N/A"
+
+        # Dual Citizenship / Other Citizenship / Sanctioned or Embargoed Countries (Iran, Cuba, Syria, North Korea, Crimea, Sudan, Belarus, Afghanistan, etc.)
         if (
             "additional citizenship" in low
             or "dual citizenship" in low
+            or "dual nationality" in low
+            or "second citizenship" in low
+            or "other citizenship" in low
+            or "foreign citizenship" in low
             or "citizen of another" in low
+            or "citizen of any other" in low
+            or "citizenship in any other" in low
+            or "hold citizenship in" in low
+            or "nationality other than" in low
             or "in which country did you obtain citizenship" in low
-            or "iran, cuba" in low
+            or "iran" in low
+            or "cuba" in low
+            or "syria" in low
             or "north korea" in low
+            or "dprk" in low
+            or "crimea" in low
+            or "sudan" in low
+            or "belarus" in low
+            or "sanctioned" in low
+            or "embargoed" in low
+            or "ofac" in low
             or "exports software and technology internationally" in low
         ):
             if options:
                 for opt in options:
                     ol = opt.strip().lower()
-                    if ol in ("no", "none", "not applicable", "n/a", "other", "united states", "united states of america"):
+                    if ol in ("no", "none", "not applicable", "n/a", "united states", "united states of america", "other"):
+                        return opt
+                for opt in options:
+                    ol = opt.strip().lower()
+                    if ol.startswith("no,") or ol.startswith("no ") or "do not" in ol or "not applicable" in ol:
                         return opt
             if "in which country" in low and not options:
                 return "United States"
@@ -1080,6 +1117,7 @@ class QuestionEngine:
             or "ever worked at" in low
             or "worked at " in low
             or "former employee" in low
+            or bool(re.search(r"\bformer\b.*\b(?:employee|worker|contractor|intern)\b", low))
             or "worked as an employee or contractor" in low
             or "working as a contractor" in low
             or "worked as a contractor" in low

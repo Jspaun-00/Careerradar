@@ -1,11 +1,221 @@
 import sqlite3
 import json
 import hashlib
+import os
 import re
 from datetime import datetime, timezone
 from taxonomy import DEFAULT_CONFIG
 
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = "career_radar_v4.db"
+LEDGER_JSON_PATH = os.path.join(BASE_DIR, "auto_applier", "applied_jobs_ledger.json")
+RUN_HISTORY_JSON_PATH = os.path.join(BASE_DIR, "auto_applier", "logs", "run_history.json")
+WORKDAY_ACCOUNTS_JSON_PATH = os.path.join(BASE_DIR, "auto_applier", "workday_accounts.json")
+
+
+def _clean_url_for_ledger(url: str) -> str:
+    u = (url or "").strip()
+    if not u:
+        return ""
+    u = re.sub(r"#.*$", "", u)
+    return u.rstrip("/")
+
+
+def _make_norm_job_key(company: str, title: str) -> str:
+    comp_clean = re.sub(r"(?i)\s+(industries|llc|inc\.?|corp\.?|corporation|group|international)\b", "", (company or "")).strip().lower()
+    comp_clean = re.sub(r"\s*\(.*?\)", "", comp_clean).strip()
+    norm_t = _normalize_title_for_dedup(title or "")
+    if not comp_clean and not norm_t:
+        return ""
+    return f"{comp_clean}::{norm_t}"
+
+
+def load_applied_ledger() -> dict:
+    if os.path.exists(LEDGER_JSON_PATH):
+        try:
+            with open(LEDGER_JSON_PATH, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                if isinstance(data, dict) and "by_norm_key" in data and "by_url" in data:
+                    return data
+        except Exception:
+            pass
+    return {"by_norm_key": {}, "by_url": {}}
+
+
+def save_applied_ledger(ledger: dict) -> None:
+    try:
+        os.makedirs(os.path.dirname(LEDGER_JSON_PATH), exist_ok=True)
+        with open(LEDGER_JSON_PATH, "w", encoding="utf-8") as f:
+            json.dump(ledger, f, indent=2)
+    except Exception:
+        pass
+
+
+def record_job_in_persistent_ledger(
+    company: str,
+    title: str,
+    url: str,
+    status: str,
+    resume_catered: int = 1,
+    reason: str = ""
+) -> None:
+    if status not in ("APPLIED", "HIDDEN") and not resume_catered:
+        return
+    ledger = load_applied_ledger()
+    nk = _make_norm_job_key(company, title)
+    u_clean = _clean_url_for_ledger(url)
+    now_iso = datetime.now(timezone.utc).isoformat()
+    if nk:
+        existing = ledger["by_norm_key"].get(nk, {})
+        # Never downgrade APPLIED to HIDDEN or NEW
+        final_status = "APPLIED" if (existing.get("status") == "APPLIED" or status == "APPLIED") else (
+            "HIDDEN" if (existing.get("status") == "HIDDEN" or status == "HIDDEN") else existing.get("status", status)
+        )
+        ledger["by_norm_key"][nk] = {
+            "company": company or existing.get("company", ""),
+            "title": title or existing.get("title", ""),
+            "url": u_clean or existing.get("url", ""),
+            "status": final_status,
+            "resume_catered": 1 if (resume_catered or existing.get("resume_catered") or final_status == "APPLIED") else 0,
+            "reason": reason or existing.get("reason", ""),
+            "updated_at": now_iso,
+        }
+    if u_clean and status in ("APPLIED", "HIDDEN"):
+        if ledger["by_url"].get(u_clean) != "APPLIED":
+            ledger["by_url"][u_clean] = status
+    save_applied_ledger(ledger)
+
+
+def sync_persistent_applied_ledger() -> dict:
+    """
+    Reconciles auto_applier/applied_jobs_ledger.json with:
+    1. auto_applier/logs/run_history.json (all submitted, already_applied, closed_or_expired, rate_limited, skipped_cover_letter_required runs)
+    2. auto_applier/workday_accounts.json (all 52+ historical applied_job_urls)
+    3. Current career_radar_v4.db rows where status IN ('APPLIED', 'HIDDEN') or resume_catered = 1
+    And immediately updates career_radar_v4.db so any matching job is permanently marked APPLIED / HIDDEN!
+    """
+    ledger = load_applied_ledger()
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    # 1. Backfill from run_history.json
+    if os.path.exists(RUN_HISTORY_JSON_PATH):
+        try:
+            with open(RUN_HISTORY_JSON_PATH, "r", encoding="utf-8") as f:
+                runs = json.load(f)
+            for r in runs:
+                comp = (r.get("company") or "").strip()
+                tit = (r.get("job_title") or "").strip()
+                u_orig = _clean_url_for_ledger(r.get("original_url") or "")
+                u_fin = _clean_url_for_ledger(r.get("final_url") or "")
+                st = r.get("status") or ""
+                ts = r.get("timestamp") or now_iso
+                nk = _make_norm_job_key(comp, tit)
+                if st in ("submitted", "already_applied"):
+                    if nk:
+                        ledger["by_norm_key"][nk] = {
+                            "company": comp,
+                            "title": tit,
+                            "url": u_orig or u_fin,
+                            "status": "APPLIED",
+                            "resume_catered": 1,
+                            "reason": st,
+                            "updated_at": ts,
+                        }
+                    for u in (u_orig, u_fin):
+                        if u:
+                            ledger["by_url"][u] = "APPLIED"
+                elif st in ("closed_or_expired", "rate_limited", "skipped_cover_letter_required"):
+                    if nk and ledger["by_norm_key"].get(nk, {}).get("status") != "APPLIED":
+                        ledger["by_norm_key"][nk] = {
+                            "company": comp,
+                            "title": tit,
+                            "url": u_orig or u_fin,
+                            "status": "HIDDEN",
+                            "resume_catered": 1 if r.get("resume_pdf") else 0,
+                            "reason": st,
+                            "updated_at": ts,
+                        }
+                    if u_orig and ledger["by_url"].get(u_orig) != "APPLIED":
+                        ledger["by_url"][u_orig] = "HIDDEN"
+        except Exception:
+            pass
+
+    # 2. Backfill from workday_accounts.json
+    if os.path.exists(WORKDAY_ACCOUNTS_JSON_PATH):
+        try:
+            with open(WORKDAY_ACCOUNTS_JSON_PATH, "r", encoding="utf-8") as f:
+                wd = json.load(f)
+            for host, info in (wd.get("tenants_by_host") or {}).items():
+                if isinstance(info, dict):
+                    for u in info.get("applied_job_urls") or []:
+                        uc = _clean_url_for_ledger(u)
+                        if uc:
+                            ledger["by_url"][uc] = "APPLIED"
+                            # Also index base job URL without /apply/applyManually
+                            ubase = re.sub(r"/apply(?:/.*)?$", "", uc)
+                            if ubase:
+                                ledger["by_url"][ubase] = "APPLIED"
+            for k, info in wd.items():
+                if k != "tenants_by_host" and isinstance(info, dict):
+                    for u in info.get("applied_job_urls") or []:
+                        uc = _clean_url_for_ledger(u)
+                        if uc:
+                            ledger["by_url"][uc] = "APPLIED"
+                            ubase = re.sub(r"/apply(?:/.*)?$", "", uc)
+                            if ubase:
+                                ledger["by_url"][ubase] = "APPLIED"
+        except Exception:
+            pass
+
+    # 3. Sync with career_radar_v4.db (both directions: DB -> Ledger and Ledger -> DB)
+    if os.path.exists(DB_PATH):
+        try:
+            with sqlite3.connect(DB_PATH) as conn:
+                rows = conn.execute("SELECT dedup_key, company, title, url, status, coalesce(resume_catered, 0) FROM jobs").fetchall()
+                for dk, comp, tit, url, st, cat in rows:
+                    nk = _make_norm_job_key(comp or "", tit or "")
+                    uc = _clean_url_for_ledger(url or "")
+                    if st in ("APPLIED", "HIDDEN") or cat == 1:
+                        existing = ledger["by_norm_key"].get(nk, {})
+                        final_st = "APPLIED" if (st == "APPLIED" or existing.get("status") == "APPLIED") else (
+                            "HIDDEN" if (st == "HIDDEN" or existing.get("status") == "HIDDEN") else existing.get("status", st)
+                        )
+                        if nk and final_st in ("APPLIED", "HIDDEN"):
+                            ledger["by_norm_key"][nk] = {
+                                "company": comp,
+                                "title": tit,
+                                "url": uc,
+                                "status": final_st,
+                                "resume_catered": 1 if (cat or existing.get("resume_catered") or final_st == "APPLIED") else 0,
+                                "updated_at": now_iso,
+                            }
+                        if uc and final_st in ("APPLIED", "HIDDEN") and ledger["by_url"].get(uc) != "APPLIED":
+                            ledger["by_url"][uc] = final_st
+
+                # Now apply Ledger -> DB so any reset/re-scraped jobs in DB are immediately marked APPLIED / HIDDEN
+                for dk, comp, tit, url, st, cat in rows:
+                    nk = _make_norm_job_key(comp or "", tit or "")
+                    uc = _clean_url_for_ledger(url or "")
+                    led_entry = ledger["by_norm_key"].get(nk)
+                    url_st = ledger["by_url"].get(uc)
+                    target_st = None
+                    if (led_entry and led_entry.get("status") == "APPLIED") or url_st == "APPLIED":
+                        target_st = "APPLIED"
+                    elif (led_entry and led_entry.get("status") == "HIDDEN") or url_st == "HIDDEN":
+                        if st != "APPLIED":
+                            target_st = "HIDDEN"
+                    target_cat = 1 if (cat == 1 or target_st == "APPLIED" or (led_entry and led_entry.get("resume_catered"))) else 0
+                    if (target_st and target_st != st) or (target_cat != cat):
+                        conn.execute(
+                            "UPDATE jobs SET status = ?, resume_catered = ? WHERE dedup_key = ?",
+                            (target_st or st, target_cat, dk)
+                        )
+                conn.commit()
+        except Exception:
+            pass
+
+    save_applied_ledger(ledger)
+    return ledger
 
 def init_db():
     with sqlite3.connect(DB_PATH) as conn:
@@ -138,6 +348,7 @@ def init_db():
                 from evaluator import parse_posted_date
                 iso, disp, has_time = parse_posted_date(pat)
                 conn.execute("UPDATE jobs SET posted_at = ?, posted_display = ?, has_exact_time = ? WHERE dedup_key = ?", (iso, disp, 1 if has_time else 0, k))
+    sync_persistent_applied_ledger()
 
 def get_config() -> dict:
     with sqlite3.connect(DB_PATH) as conn:
@@ -209,11 +420,30 @@ def _is_direct_ats(ats: str) -> bool:
 def upsert_jobs(jobs: list) -> int:
     new_count = 0
     now_iso = datetime.now(timezone.utc).isoformat()
+    ledger = sync_persistent_applied_ledger()
     with sqlite3.connect(DB_PATH) as conn:
         for j in jobs:
-            norm_title = _normalize_title_for_dedup(j.get("title", ""))
-            raw_id = f"{j.get('profile_id')}_{j.get('company')}_{norm_title}".lower()
+            comp_str = j.get("company") or ""
+            tit_str = j.get("title") or ""
+            url_str = j.get("url") or ""
+            norm_title = _normalize_title_for_dedup(tit_str)
+            raw_id = f"{j.get('profile_id')}_{comp_str}_{norm_title}".lower()
             dedup_key = hashlib.sha256(raw_id.encode()).hexdigest()[:24]
+
+            # Check persistent applied_jobs_ledger.json so previously applied or hidden roles NEVER re-appear as 'NEW'!
+            nk = _make_norm_job_key(comp_str, tit_str)
+            uc = _clean_url_for_ledger(url_str)
+            led_entry = ledger["by_norm_key"].get(nk)
+            url_st = ledger["by_url"].get(uc)
+            initial_status = "NEW"
+            initial_catered = 0
+            if (led_entry and led_entry.get("status") == "APPLIED") or url_st == "APPLIED":
+                initial_status = "APPLIED"
+                initial_catered = 1
+            elif (led_entry and led_entry.get("status") == "HIDDEN") or url_st == "HIDDEN":
+                initial_status = "HIDDEN"
+                initial_catered = 1 if (led_entry and led_entry.get("resume_catered")) else 0
+
             existing = conn.execute(
                 "SELECT ats, url, description, salary_min, salary_max, salary_display, status FROM jobs WHERE dedup_key = ?",
                 (dedup_key,)
@@ -224,18 +454,19 @@ def upsert_jobs(jobs: list) -> int:
                         dedup_key, profile_id, profile_name, company, sub_brand, tier, title,
                         role_track, seniority, work_mode, location, salary_min, salary_max,
                         salary_display, fit_score, matched_skills, url, ats, status, first_seen,
-                        posted_at, posted_display, has_exact_time, description
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'NEW', ?, ?, ?, ?, ?)
+                        posted_at, posted_display, has_exact_time, description, resume_catered
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, (
-                    dedup_key, j.get("profile_id"), j.get("profile_name"), j.get("company"),
-                    j.get("sub_brand", ""), j.get("tier"), j.get("title"), j.get("role_track"),
+                    dedup_key, j.get("profile_id"), j.get("profile_name"), comp_str,
+                    j.get("sub_brand", ""), j.get("tier"), tit_str, j.get("role_track"),
                     j.get("seniority"), j.get("work_mode"), j.get("location"), j.get("salary_min", 0),
                     j.get("salary_max", 0), j.get("salary_display"), j.get("fit_score", 50),
-                    j.get("matched_skills", ""), j.get("url"), j.get("ats"), now_iso,
+                    j.get("matched_skills", ""), url_str, j.get("ats"), initial_status, now_iso,
                     j.get("posted_at", now_iso), j.get("posted_display", f"Today, {datetime.now().strftime('%I:%M %p').lstrip('0')}"),
-                    1 if j.get("has_exact_time") else 0, j.get("description", "")
+                    1 if j.get("has_exact_time") else 0, j.get("description", ""), initial_catered
                 ))
-                new_count += 1
+                if initial_status == "NEW":
+                    new_count += 1
             else:
                 old_ats = existing[0] or ""
                 # Upgrade to direct ATS if old record was from an aggregator (LinkedIn/Indeed/JobSpy)
@@ -273,6 +504,7 @@ def upsert_jobs(jobs: list) -> int:
 
 def list_jobs() -> list:
     from evaluator import parse_posted_date
+    sync_persistent_applied_ledger()
     with sqlite3.connect(DB_PATH) as conn:
         conn.row_factory = sqlite3.Row
         # Order by posted_at DESC (most recent first) by default
@@ -289,23 +521,37 @@ def list_jobs() -> list:
 
 def update_job_status(dedup_key: str, status: str):
     with sqlite3.connect(DB_PATH) as conn:
-        row = conn.execute("SELECT url FROM jobs WHERE dedup_key = ?", (dedup_key,)).fetchone()
+        row = conn.execute("SELECT company, title, url, coalesce(resume_catered, 0) FROM jobs WHERE dedup_key = ?", (dedup_key,)).fetchone()
         conn.execute("UPDATE jobs SET status = ? WHERE dedup_key = ?", (status, dedup_key))
-        if row and row[0] and status in ("APPLIED", "HIDDEN"):
-            conn.execute("UPDATE jobs SET status = ? WHERE url = ?", (status, row[0]))
+        if row and row[2] and status in ("APPLIED", "HIDDEN"):
+            conn.execute("UPDATE jobs SET status = ? WHERE url = ?", (status, row[2]))
+        if row and status in ("APPLIED", "HIDDEN"):
+            record_job_in_persistent_ledger(
+                company=row[0] or "",
+                title=row[1] or "",
+                url=row[2] or "",
+                status=status,
+                resume_catered=1 if status == "APPLIED" else int(row[3] or 0),
+            )
 
 def update_resume_catered(dedup_key: str):
     now_iso = datetime.now(timezone.utc).isoformat()
     with sqlite3.connect(DB_PATH) as conn:
         conn.execute("UPDATE jobs SET resume_catered = 1, resume_catered_at = ? WHERE dedup_key = ?", (now_iso, dedup_key))
+        row = conn.execute("SELECT company, title, url, status FROM jobs WHERE dedup_key = ?", (dedup_key,)).fetchone()
+        if row and row[3] == "APPLIED":
+            record_job_in_persistent_ledger(row[0] or "", row[1] or "", row[2] or "", "APPLIED", resume_catered=1)
 
 def clear_jobs_db(keep_saved: bool = True) -> dict:
+    # Always persist all APPLIED and HIDDEN jobs to auto_applier/applied_jobs_ledger.json BEFORE clearing SQLite!
+    sync_persistent_applied_ledger()
     with sqlite3.connect(DB_PATH) as conn:
         cursor = conn.cursor()
         if keep_saved:
             cursor.execute("DELETE FROM jobs WHERE (status NOT IN ('SAVED', 'APPLIED')) AND coalesce(resume_catered, 0) = 0")
         else:
-            cursor.execute("DELETE FROM jobs")
+            # Even on a full reset, preserve APPLIED rows (or let sync_persistent_applied_ledger restore them on next scan)
+            cursor.execute("DELETE FROM jobs WHERE status != 'APPLIED'")
         deleted_count = cursor.rowcount
         conn.commit()
         remaining_count = conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]

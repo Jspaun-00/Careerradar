@@ -499,6 +499,22 @@ class AutoApplierEngine:
                             return True
         except Exception:
             pass
+        try:
+            ledger_path = os.path.join(BASE_DIR, "applied_jobs_ledger.json")
+            if os.path.exists(ledger_path):
+                with open(ledger_path, "r", encoding="utf-8") as lf:
+                    led = json.load(lf)
+                u_norm = re.sub(r"#.*$", "", u_clean).rstrip("/")
+                if u_norm and led.get("by_url", {}).get(u_norm) == "APPLIED":
+                    return True
+                for _, entry in (led.get("by_norm_key") or {}).items():
+                    if entry.get("status") == "APPLIED":
+                        ec = (entry.get("company") or "").strip().lower()
+                        et = (entry.get("title") or "").strip().lower()
+                        if co_clean and ti_clean and ec == co_clean and et == ti_clean:
+                            return True
+        except Exception:
+            pass
         return False
 
     @staticmethod

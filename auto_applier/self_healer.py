@@ -172,6 +172,15 @@ class SelfHealer:
 
         # 2e. Explicit Yes / No / Agreement priority BEFORE generic substring matching
         # (prevents t_low='no' from matching 'not', 'know', 'acknowledge', or 'technology' inside a 'Yes' option!)
+        if t_low in ("n/a", "not applicable", "none"):
+            for i, raw, low in clean:
+                if low in ("n/a", "not applicable", "none", "not applicable (u.s. citizen)"):
+                    return i
+            for i, raw, low in clean:
+                if "not applicable" in low or low.startswith("n/a") or low in ("united states", "united states of america"):
+                    return i
+            return None
+
         if t_low in ("no", "false"):
             for i, raw, low in clean:
                 if low == "no":
@@ -378,7 +387,14 @@ class SelfHealer:
 
                 f_idx = self._pick_best_option_index(filtered_opts, target_text)
                 if f_idx is None and filtered_opts:
-                    f_idx = 0
+                    # Never blindly pick index 0 ('Afghanistan') if the dropdown is an unfiltered 195-country list!
+                    if len(filtered_opts) > 30 and filtered_opts[0].strip().lower() == "afghanistan":
+                        for i_c, opt_c in enumerate(filtered_opts):
+                            if opt_c.strip().lower() in ("n/a", "not applicable", "united states", "united states of america"):
+                                f_idx = i_c
+                                break
+                    if f_idx is None:
+                        f_idx = 0
 
                 if f_idx is not None and f_idx < len(filtered_opts):
                     chosen_text = filtered_opts[f_idx]

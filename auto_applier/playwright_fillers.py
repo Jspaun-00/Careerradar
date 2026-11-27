@@ -674,6 +674,20 @@ class AutoApplierEngine:
                         if (lbl) label = lbl.innerText.trim();
                     }
                 }
+                let sectionContext = '';
+                const empAnc = el.closest('#employment_section, [id*="employment" i], [class*="employment" i], [id*="work-experience" i], [class*="work-experience" i], [data-section*="employment" i]');
+                const eduAnc = el.closest('#education_section, [id*="education" i], [class*="education" i], [data-section*="education" i]');
+                if (empAnc) sectionContext = 'employment';
+                else if (eduAnc) sectionContext = 'education';
+                else {
+                    const sec = el.closest('fieldset, section, [class*="section" i], [class*="group" i]');
+                    if (sec) {
+                        const h = sec.querySelector('h1, h2, h3, h4, legend, [class*="heading" i], [class*="title" i]');
+                        const hTxt = (h ? h.innerText : '').toLowerCase();
+                        if (hTxt.includes('employment') || hTxt.includes('work experience') || hTxt.includes('professional experience')) sectionContext = 'employment';
+                        else if (hTxt.includes('education') || hTxt.includes('academic')) sectionContext = 'education';
+                    }
+                }
                 return {
                     tag: el.tagName.toLowerCase(),
                     type: el.getAttribute('type') || '',
@@ -681,11 +695,13 @@ class AutoApplierEngine:
                     name: el.getAttribute('name') || '',
                     role: el.getAttribute('role') || '',
                     required: el.required || el.getAttribute('aria-required') === 'true' || label.includes('*'),
-                    label: label.replace(/\\s+/g, ' ').trim()
+                    label: label.replace(/\\s+/g, ' ').trim(),
+                    sectionContext: sectionContext
                 };
             }).filter(Boolean);
         }""")
 
+        active_gh_section = ("", 0)
         for f in dom_fields:
             fid = f["id"]
             fname = f["name"] or fid
@@ -705,9 +721,33 @@ class AutoApplierEngine:
                 )
             )
 
-            # Propagate parent question context for "If yes, please explain..." follow-ups
-            prev_filled = report["fields_filled"][-1] if report["fields_filled"] else None
+            # Scope Greenhouse Employment vs. Education repeaters by DOM container + repeater index
+            f_low_id = (fid or fname or "").lower()
             raw_low = raw_label.strip().lower()
+            idx_m = re.search(r"(?:--|[-_\[\]])(\d+)\b", f_low_id)
+            f_rep_idx = int(idx_m.group(1)) if idx_m else None
+            sec_ctx = f.get("sectionContext") or ""
+            if f_low_id.startswith(("company-name", "company_name", "employer", "title-", "current-role", "start-date-", "end-date-")) or raw_low in ("company name", "company name*", "employer", "employer*"):
+                sec_ctx = "employment"
+                active_gh_section = ("employment", f_rep_idx if f_rep_idx is not None else 0)
+            elif f_low_id.startswith(("school", "degree", "discipline", "start-month--", "end-month--", "start-year--", "end-year--")) or raw_low in ("school", "school*", "degree", "degree*", "discipline", "discipline*"):
+                sec_ctx = "education"
+                active_gh_section = ("education", f_rep_idx if f_rep_idx is not None else 0)
+            elif not sec_ctx and raw_low in ("start date month", "start date month*", "start date year", "start date year*", "end date month", "end date month*", "end date year", "end date year*"):
+                sec_ctx = active_gh_section[0]
+                if f_rep_idx is None:
+                    f_rep_idx = active_gh_section[1]
+
+            prev_filled = report["fields_filled"][-1] if report["fields_filled"] else None
+            scoped_fname = fname
+            if raw_low in ("title", "title*") and sec_ctx != "employment" and active_gh_section[0] != "employment" and not f_low_id.startswith("title"):
+                if is_combobox or f["tag"] == "select" or (prev_filled and prev_filled.get("field") in ("first_name", "last_name")):
+                    scoped_fname = f"name_prefix__{fname}"
+            elif sec_ctx in ("employment", "education"):
+                use_idx = f_rep_idx if f_rep_idx is not None else active_gh_section[1]
+                scoped_fname = f"{sec_ctx}__{use_idx}__{fname}"
+
+            # Propagate parent question context for "If yes, please explain..." follow-ups
             is_followup = raw_low.startswith(("if yes", "if so", "please explain", "please describe", "please elaborate"))
             effective_label = raw_label
             if is_followup and prev_filled:
@@ -727,12 +767,12 @@ class AutoApplierEngine:
 
             answer = self.qe.answer_question(
                 label=effective_label,
-                field_type="select" if is_combobox else f["type"],
+                field_type="select" if is_combobox else (f["type"] or f["tag"]),
                 options=options,
                 company=company,
                 job_title=job_title,
                 required=required,
-                field_name=fname,
+                field_name=scoped_fname,
                 description=desc_clean
             )
 
@@ -763,7 +803,7 @@ class AutoApplierEngine:
                         "value": chosen,
                         "type": "combobox"
                     })
-                    self.qe.record_learned_answer(raw_label, chosen, company, "combobox")
+                    self.qe.record_learned_answer(raw_label, chosen, company, "combobox", job_title=job_title)
 
                     # Dynamic Greenhouse EEO cascade: selecting Hispanic/Latino = 'No' dynamically mounts #race!
                     if fid == "hispanic_ethnicity" or "hispanic" in raw_label.lower():
@@ -818,7 +858,7 @@ class AutoApplierEngine:
                             target_opt = matched_s
                     sel_loc.select_option(label=target_opt, timeout=3000)
                     report["fields_filled"].append({"field": fid or fname, "label": raw_label, "value": target_opt, "type": "select"})
-                    self.qe.record_learned_answer(raw_label, target_opt, company, "select")
+                    self.qe.record_learned_answer(raw_label, target_opt, company, "select", job_title=job_title)
                 except Exception as e:
                     report["errors"].append(f"Select failed for '{raw_label}': {e}")
             elif f["type"] == "checkbox":
@@ -851,7 +891,7 @@ class AutoApplierEngine:
                     loc.scroll_into_view_if_needed(timeout=3000)
                     self._human_type(page, loc, answer)
                     report["fields_filled"].append({"field": fid or fname, "label": raw_label, "value": answer[:120], "type": f["tag"]})
-                    self.qe.record_learned_answer(raw_label, answer, company, f["tag"])
+                    self.qe.record_learned_answer(raw_label, answer, company, f["tag"], job_title=job_title)
                 except Exception:
                     ok = self.healer.force_react_input_value(page, selector, answer, "greenhouse", company, raw_label)
                     if ok:

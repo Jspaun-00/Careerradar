@@ -3,7 +3,7 @@ import os
 import random
 import re
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -55,6 +55,7 @@ class QuestionEngine:
                 self.star_stories = []
         self._used_essay_keys_by_company: Dict[str, List[str]] = {}
         self._used_story_ids_global: List[str] = []
+        self._last_repeater_context: Tuple[str, int] = ("", 0)
 
     def save_memory(self) -> None:
         with open(self.memory_path, "w", encoding="utf-8") as f:
@@ -67,6 +68,7 @@ class QuestionEngine:
         company: str = "",
         field_type: str = "",
         is_fallback: bool = False,
+        job_title: str = "",
     ) -> None:
         if is_fallback:
             return
@@ -79,6 +81,25 @@ class QuestionEngine:
             "select", "select...", "select one", "select an option", "choose", "choose one", "--",
             "afghanistan", "asexual", "60 or older", "under 18",
         ):
+            return
+        # Hard-block repeatable work/education sub-field labels and target job company/title leaks
+        repeatable_subfields = {
+            "company", "company name", "employer", "employer name", "organization",
+            "title", "job title", "position title", "role title", "role", "current role",
+            "school", "school or university", "university", "institution", "college",
+            "degree", "field of study", "discipline", "major",
+            "start date", "end date", "start date month", "start date year",
+            "end date month", "end date year", "start month", "start year",
+            "end month", "end year",
+        }
+        if (
+            norm_key in repeatable_subfields
+            or norm_key.startswith(("start date", "end date", "company name", "job title", "school", "degree", "field of study", "discipline"))
+        ):
+            return
+        if company and ans_low in (company.strip().lower(), self._normalize_label(company)):
+            return
+        if job_title and ans_low in (job_title.strip().lower(), self._normalize_label(job_title)):
             return
         # Block conditional follow-ups, PII, security codes, passwords, and company-specific or EEO/compliance guesses from polluting qa_memory.json
         if norm_key.startswith(("if yes", "if no", "if not", "if so", "if you ", "if applicable", "if other", "[optional, if")):
@@ -255,6 +276,9 @@ class QuestionEngine:
                     or "none of the above" in low
                     or "do not apply to me" in low
                     or "does not apply" in low
+                    or "not applicable" in low
+                    or low == "n/a"
+                    or "neither" in low
                 ):
                     return raw
 
@@ -430,8 +454,31 @@ class QuestionEngine:
 
         # --- 0b. Early Conditional Follow-Up Guard ('If no... select N/A' & 'If you answered yes to the previous question...') ---
         # Must run BEFORE Section 1/2/3/4 so words like 'country', 'location', 'title', or 'website' inside conditional prompts never misfire!
-        if (
-            any(na_p in low for na_p in ("select 'n/a'", 'select "n/a"', "select n/a", "enter n/a", "enter 'n/a'", 'enter "n/a"', "type n/a", "type 'n/a'", "put n/a", "write n/a"))
+        # Strictly scoped so positive experience/qualification follow-up textareas (e.g. Equip 'If yes... If no, please put N/A') NEVER get 'N/A' after answering 'Yes'!
+        is_neg_conditional_domain = any(
+            neg_k in low
+            for neg_k in (
+                "country of citizenship", "permanent residency", "citizenship", "nationality",
+                "person / vendor", "person or vendor", "relationship / association", "relationship or association",
+                "government entity", "u.s. government", "us government", "foreign government", "government official",
+                "dates of employment", "most recent title, location", "employee id", "eid",
+                "former employee", "previously employed", "previously worked", "conflict of interest", "outside business",
+                "relatives", "family member", "sponsorship", "visa", "non-compete", "restrictive covenant",
+                "prior invention", "if referred", "referred by",
+            )
+        )
+        is_positive_exp_followup = (
+            field_type == "textarea"
+            or "— if yes" in low
+            or short_low.startswith(("if yes", "if so", "do you have ", "have you "))
+        ) and not is_neg_conditional_domain and "(not applicable)" not in low
+
+        if not is_positive_exp_followup and (
+            "(not applicable)" in low
+            or (
+                any(na_p in low for na_p in ("select 'n/a'", 'select "n/a"', "select n/a", "enter n/a", "enter 'n/a'", 'enter "n/a"', "type n/a", "type 'n/a'", "put n/a", "write n/a"))
+                and (bool(options) or is_neg_conditional_domain or ("if no" in short_low and "if yes" not in short_low))
+            )
             or (
                 ("if no" in short_low or "if not" in short_low or "if you answered no" in short_low)
                 and any(c_k in low for c_k in ("country of citizenship", "permanent residency", "citizenship", "nationality", "not applicable"))
@@ -442,22 +489,14 @@ class QuestionEngine:
                     for opt in options:
                         if opt.strip().lower() == na_target:
                             return opt
-            return "N/A"
+            return "N/A" if required else ""
 
         if (
             short_low.startswith(("if yes", "if so", "if you answered yes", 'if you answered "yes"', "if you answered “yes"))
             and not any(pos_k in low for pos_k in ("sponsorship", "sponsor", "visa", "authorized to work", "work authorization"))
             and (
                 "(not applicable)" in low
-                or any(
-                    fu_k in low
-                    for fu_k in (
-                        "previous question", "above question", "person / vendor", "person or vendor",
-                        "relationship / association", "relationship or association", "government entity",
-                        "dates of employment", "most recent title, location", "employee id", "eid",
-                        "former employee", "previously employed", "conflict of interest", "outside business",
-                    )
-                )
+                or is_neg_conditional_domain
             )
         ):
             if options:
@@ -648,11 +687,81 @@ class QuestionEngine:
         if "website" in short_low or "portfolio" in short_low or "personal site" in short_low:
             return links["portfolio"]
 
-        # --- 4. Current Company / Title ---
-        if fname == "org" or "current company" in low or "current employer" in low or "most recent company" in low:
+        # --- 4. Current Company / Title & Context-Scoped Work History Repeaters ---
+        rep_idx_m = re.search(r"(?:__|---|--|[-_\[\]])(\d+)\b", fname)
+        rep_idx = int(rep_idx_m.group(1)) if rep_idx_m else None
+        if (
+            fname.startswith(("employment__", "work_experience__", "company-name", "company_name", "employer", "title-", "current-role", "start-date-", "end-date-"))
+            or "employment" in fname
+            or "work_experience" in fname
+        ):
+            rep_sec = "employment"
+        elif (
+            fname.startswith(("education__", "school", "degree", "discipline", "start-month--", "end-month--", "start-year--", "end-year--"))
+            or "education" in fname
+        ):
+            rep_sec = "education"
+        else:
+            rep_sec = ""
+
+        work_history = self.profile.get("chronological_history") or [curr]
+        role_idx = rep_idx if (rep_idx is not None and 0 <= rep_idx < len(work_history)) else (
+            self._last_repeater_context[1] if self._last_repeater_context[0] == "employment" and rep_idx is None else 0
+        )
+        target_role = work_history[min(role_idx, len(work_history) - 1)]
+
+        # Honorific / Prefix Guard: Never map 'Title' to Job Title when options have Mr./Ms./Dr. or field is a name prefix
+        has_honorific_opts = bool(options) and any(
+            re.sub(r"[\.\s]+$", "", o.strip().lower()) in ("mr", "ms", "mrs", "miss", "dr", "mx", "prof", "rev")
+            for o in options if o
+        )
+        is_honorific_field = (
+            has_honorific_opts
+            or any(hk in low for hk in ("prefix", "salutation", "honorific", "mr.", "ms.", "mrs.", "title/prefix", "name prefix"))
+            or any(hk in fname for hk in ("prefix", "salutation", "honorific", "name_prefix"))
+        )
+        if is_honorific_field and any(tk in short_low for tk in ("title", "prefix", "salutation", "honorific")):
+            if options:
+                return self.match_option("Mr.", options) or (options[0] if required else "")
+            return "Mr." if required else ""
+
+        is_polar_prefix = short_low.startswith(("do you ", "have you ", "are you ", "will you ", "did you ", "were you "))
+        if not is_polar_prefix and not options and (
+            fname in ("org", "company", "company_name", "employer")
+            or fname.startswith(("company-name", "company_name", "employer"))
+            or fname.endswith(("__company-name", "__company_name", "__company", "__employer"))
+            or short_low in ("company", "company*", "company name", "company name*", "employer", "employer*", "employer name", "current company", "current employer", "most recent company", "most recent employer")
+            or "current company" in low
+            or "current employer" in low
+            or "most recent company" in low
+            or "most recent employer" in low
+            or "current or previous employer" in low
+        ):
+            self._last_repeater_context = ("employment", role_idx if rep_idx is not None else 0)
+            if rep_idx is not None and 0 <= rep_idx < len(work_history):
+                return work_history[rep_idx].get("company") or curr["company"]
             return curr["company"]
-        if "current title" in low or "current job title" in low or "most recent title" in low:
-            return curr["title"]
+
+        if not is_polar_prefix and not is_honorific_field and not options and (
+            "current title" in low
+            or "current job title" in low
+            or "most recent title" in low
+            or "current or previous job title" in low
+            or short_low in ("job title", "job title*", "position title", "role title", "current title", "current job title", "most recent title")
+            or fname.startswith(("job_title", "job-title", "title-", "title--"))
+            or re.search(r"(?:^|__)title(?:-\d+|--\d+)?$", fname)
+            or (
+                short_low in ("title", "title*")
+                and (rep_sec == "employment" or self._last_repeater_context[0] == "employment" or field_type in ("input", "text", ""))
+            )
+        ):
+            self._last_repeater_context = ("employment", role_idx)
+            return target_role.get("title") or curr["title"]
+
+        if fname.startswith("current-role") or "current-role" in fname or short_low in ("current role", "i currently work here", "currently work here"):
+            is_curr_role = bool(target_role.get("is_current", role_idx == 0))
+            ans_cr = "Yes" if is_curr_role else "No"
+            return self.match_option(ans_cr, options) if options else ans_cr
 
         # --- 5. Visa Sponsorship, Work Authorization & Export Control Ontology ---
         # Step 4.9: Sanctioned / Embargoed Countries & Dual Citizenship MUST be checked BEFORE generic 'export control'
@@ -975,8 +1084,7 @@ class QuestionEngine:
             or "drug test" in low
             or "drug screen" in low
             or is_essential_functions_q
-            or "driver's license" in low
-            or "drivers license" in low
+            or (("driver's license" in low or "drivers license" in low) and "commercial" not in low)
             or "bachelor's degree or" in low
             or "high school diploma" in low
         ):
@@ -1045,30 +1153,83 @@ class QuestionEngine:
         if "travel" in low and ("willing" in low or "open" in low or "able" in low or "%" in low):
             return self.match_option("Yes", options) if options else "Yes"
 
-        # --- 6b. Education Section Fields (Greenhouse school--0, degree--0, discipline--0, start-month--0, end-month--0, start-year--0, end-year--0) ---
-        if fname.startswith("school") or short_low in ("school", "school*", "university", "institution"):
+        # --- 6b. Education vs. Employment Repeater Section Fields ---
+        edu_list = self.profile.get("education") or []
+        edu_idx = rep_idx if (rep_idx is not None and 0 <= rep_idx < max(1, len(edu_list))) else 0
+        if "school" in fname or short_low in ("school", "school*", "university", "institution", "school or university"):
+            self._last_repeater_context = ("education", edu_idx)
+            if edu_idx > 0 and edu_idx < len(edu_list):
+                return edu_list[edu_idx].get("school") or "State University - Main Campus"
             return "State University - Main Campus"
-        if fname.startswith("degree") or short_low in ("degree", "degree*"):
+        if "degree" in fname or short_low in ("degree", "degree*"):
+            self._last_repeater_context = ("education", edu_idx)
+            if edu_idx > 0 and edu_idx < len(edu_list):
+                b_deg = edu_list[edu_idx].get("degree") or "Bachelor's Degree"
+                return self.match_option(b_deg, options) if options else b_deg
             if options:
                 for kw in ("master of business administration", "m.b.a.", "mba", "master's degree", "masters"):
                     for opt in options:
                         if kw in opt.lower():
                             return opt
             return "Master of Business Administration (M.B.A.)"
-        if fname.startswith("discipline") or short_low in ("discipline", "discipline*", "major", "field of study"):
+        if "discipline" in fname or short_low in ("discipline", "discipline*", "major", "field of study"):
+            self._last_repeater_context = ("education", edu_idx)
+            if edu_idx > 0 and edu_idx < len(edu_list):
+                b_disc = edu_list[edu_idx].get("discipline") or "Business Administration"
+                return self.match_option(b_disc, options) if options else b_disc
             if options:
                 for kw in ("business", "management", "operations", "other"):
                     for opt in options:
                         if kw in opt.lower():
                             return opt
             return "Business Administration"
-        if "start-month" in fname or "start date month" in short_low:
-            return "August"
-        if "end-month" in fname or "end date month" in short_low:
-            return "May"
-        if "start-year" in fname or "start date year" in short_low:
+
+        is_emp_date_ctx = (
+            rep_sec == "employment"
+            or (rep_sec != "education" and self._last_repeater_context[0] == "employment")
+        )
+        month_num_to_name = {
+            "01": "January", "1": "January", "02": "February", "2": "February",
+            "03": "March", "3": "March", "04": "April", "4": "April",
+            "05": "May", "5": "May", "06": "June", "6": "June",
+            "07": "July", "7": "July", "08": "August", "8": "August",
+            "09": "September", "9": "September", "10": "October",
+            "11": "November", "12": "December",
+        }
+        if "start-month" in fname or "start-date-month" in fname or "start date month" in short_low:
+            if is_emp_date_ctx:
+                raw_sm = str(target_role.get("start_month") or "").strip()
+                sm_name = month_num_to_name.get(raw_sm) or str(target_role.get("start_date") or "April 2025").split()[0]
+                return self.match_option(sm_name, options) if options else sm_name
+            return self.match_option("August", options) if options else "August"
+        if "end-month" in fname or "end-date-month" in fname or "end date month" in short_low:
+            if is_emp_date_ctx:
+                if target_role.get("is_current", role_idx == 0):
+                    if not required:
+                        return ""
+                    now_m = datetime.now().strftime("%B")
+                    return self.match_option(now_m, options) if options else now_m
+                raw_em = str(target_role.get("end_month") or "").strip()
+                em_name = month_num_to_name.get(raw_em) or str(target_role.get("end_date") or "April 2025").split()[0]
+                return self.match_option(em_name, options) if options else em_name
+            return self.match_option("May", options) if options else "May"
+        if "start-year" in fname or "start-date-year" in fname or "start date year" in short_low:
+            if is_emp_date_ctx:
+                sy = str(target_role.get("start_year") or "").strip()
+                if not sy:
+                    ym = re.search(r"\b(20\d{2}|19\d{2})\b", str(target_role.get("start_date") or "2025"))
+                    sy = ym.group(1) if ym else "2025"
+                return sy
             return "2020"
-        if "end-year" in fname or "end date year" in short_low:
+        if "end-year" in fname or "end-date-year" in fname or "end date year" in short_low:
+            if is_emp_date_ctx:
+                if target_role.get("is_current", role_idx == 0):
+                    return str(datetime.now().year) if required else ""
+                ey = str(target_role.get("end_year") or "").strip()
+                if not ey:
+                    ym = re.search(r"\b(20\d{2}|19\d{2})\b", str(target_role.get("end_date") or "2025"))
+                    ey = ym.group(1) if ym else "2025"
+                return ey
             return "2022"
 
         # --- 7. Start Date / Timeline / Notice Period (Simplified, Direct, Non-Robotic) ---
@@ -1090,17 +1251,15 @@ class QuestionEngine:
             or "start date" in short_low
             or "date available" in low
         ):
-            import calendar
             now_dt = datetime.now()
-            yr, mo = now_dt.year, now_dt.month
-            last_day = calendar.monthrange(yr, mo)[1]
-            if last_day - now_dt.day < 7:
-                mo = 1 if mo == 12 else mo + 1
-                yr = yr + 1 if mo == 1 else yr
-                last_day = calendar.monthrange(yr, mo)[1]
+            future_dt = now_dt + timedelta(days=14)
+            if future_dt.weekday() == 5:
+                future_dt += timedelta(days=2)
+            elif future_dt.weekday() == 6:
+                future_dt += timedelta(days=1)
             if field_type == "date":
-                return f"{yr:04d}-{mo:02d}-{last_day:02d}"
-            return f"{mo:02d}/{last_day:02d}/{yr:04d}"
+                return future_dt.strftime("%Y-%m-%d")
+            return future_dt.strftime("%m/%d/%Y")
 
         if "deadline" in low or "timeline consideration" in low:
             return "No deadlines, available two weeks after offer."
@@ -1164,8 +1323,12 @@ class QuestionEngine:
             return "Main Campus, LA"
 
         # Conditional 'If no, please identify your most recent country of citizenship... If yes, select N/A' (e.g. CoreWeave)
-        if (
-            any(na_p in low for na_p in ("select 'n/a'", 'select "n/a"', "select n/a", "enter n/a", "enter 'n/a'", 'enter "n/a"', "type n/a", "put n/a", "write n/a"))
+        if not is_positive_exp_followup and (
+            "(not applicable)" in low
+            or (
+                any(na_p in low for na_p in ("select 'n/a'", 'select "n/a"', "select n/a", "enter n/a", "enter 'n/a'", 'enter "n/a"', "type n/a", "put n/a", "write n/a"))
+                and (bool(options) or is_neg_conditional_domain or ("if no" in short_low and "if yes" not in short_low))
+            )
             or (
                 ("if no" in short_low or "if not" in short_low or "if you answered no" in short_low)
                 and any(c_k in low for c_k in ("country of citizenship", "permanent residency", "citizenship", "nationality", "not applicable"))
@@ -1176,7 +1339,7 @@ class QuestionEngine:
                     for opt in options:
                         if opt.strip().lower() == na_target:
                             return opt
-            return "N/A"
+            return "N/A" if required else ""
 
         # Dual Citizenship / Other Citizenship / Sanctioned or Embargoed Countries (Iran, Cuba, Syria, North Korea, Crimea, Sudan, Belarus, Afghanistan, etc.)
         if (
@@ -1226,7 +1389,7 @@ class QuestionEngine:
                         return opt
             return self.match_option("Yes", options) if options else "Yes"
 
-        # --- 8a. Prior Company Employment ("Have you ever worked for / been employed by [Company] / Alphabet?") ---
+        # --- 8a. Current & Prior Company Employment ("Do you currently work at [Company]?" / "Have you ever worked for [Company]?") ---
         is_gov_or_coi_employment_q = any(
             gk in low
             for gk in (
@@ -1238,6 +1401,32 @@ class QuestionEngine:
                 "healthcare professional", "active license"
             )
         )
+        # Current Employee Guard (strictly scoped to current internal employment phrasing; never bare 'affiliate' or 'subsidiary')
+        is_current_emp_only_q = bool(
+            re.search(
+                r"\bcurrently\s+(?:work|employed|working)\s+(?:at|for|by|with)\b"
+                r"|\bcurrent\s+(?:employee|colleague|team member|worker)\b"
+                r"|\bactive\s+employee\b"
+                r"|\binternal\s+(?:candidate|applicant)\b",
+                low,
+            )
+        ) and not any(past_k in low for past_k in ("ever been", "ever worked", "previously", "former", "in the past"))
+        if not is_gov_or_coi_employment_q and is_current_emp_only_q:
+            comp_low = (company or "").strip().lower()
+            named_non_amazon = any(
+                other_co in low
+                for other_co in (
+                    "cvs", "aetna", "minuteclinic", "oak street", "signify", "miter",
+                    "alphabet", "google", "capital one", "deloitte", "pwc", "kpmg", "ernst",
+                    "deutsche telekom", "softbank", "authorized dealer", "northrop", "expedia",
+                    "anduril", "crowdstrike", "visa", "amgen", "adyen", "thomson reuters", "cushman", "t-mobile",
+                )
+            )
+            is_current_contractor_q = "current contractor" in low or "currently working as a contractor" in low
+            is_amazon_target = (not named_non_amazon) and (not is_current_contractor_q) and any(emp in comp_low for emp in ("amazon", "aws"))
+            ans = "Yes" if is_amazon_target else "No"
+            return self.match_option(ans, options) if options else ans
+
         if not is_gov_or_coi_employment_q and (
             "ever been employed" in low
             or "been employed by" in low
@@ -1264,8 +1453,10 @@ class QuestionEngine:
             or "current contractor" in low
             or "contingent worker" in low
             or "performed services" in low
-            or "affiliates in any capacity" in low
-            or "subsidiaries or affiliates" in low
+            or (
+                ("affiliates in any capacity" in low or "subsidiaries or affiliates" in low)
+                and any(emp_w in low for emp_w in ("employed", "worked", "employee", "worker", "contractor", "intern", "services"))
+            )
         ):
             comp_low = (company or "").strip().lower()
             named_other = any(other_co in low for other_co in ("alphabet", "google", "capital one", "deloitte", "pwc", "kpmg", "ernst", "deutsche telekom", "softbank", "authorized dealer", "northrop", "expedia", "anduril", "crowdstrike", "visa", "amgen", "adyen", "thomson reuters", "cushman", "t-mobile"))
@@ -1274,13 +1465,27 @@ class QuestionEngine:
             ans = "Yes" if is_prior_employer else "No"
             return self.match_option(ans, options) if options else ans
 
-        # --- 8a2. Healthcare / Clinical Professional License Questions (Regeneron) ---
-        if (
+        # --- 8a2. Explicit Regulated License / Clinical Professional Guard (No Short State/Driver Collisions) ---
+        is_non_commercial_driver_lic = ("driver's license" in low or "drivers license" in low or "driver license" in low) and "commercial" not in low
+        if not is_non_commercial_driver_lic and (
             "healthcare professional" in low
             or "active license" in low
             or "credential/license number" in low
             or "if licensed in us" in low
-            or ("state in which you are licensed" in low)
+            or "state in which you are licensed" in low
+            or "pharmacist" in low
+            or "pharmacy intern" in low
+            or "hours towards licensure" in low
+            or "hours towards licens" in low
+            or "board of pharmacy" in low
+            or "registered nurse" in low
+            or "nursing license" in low
+            or "doctor of medicine" in low
+            or "licensed physician" in low
+            or "active bar admission" in low
+            or "certified public accountant" in low
+            or "commercial driver's license" in low
+            or "commercial drivers license" in low
         ):
             if options:
                 for opt in options:
@@ -1289,7 +1494,10 @@ class QuestionEngine:
                         return opt
                 if "choose the profession" in low:
                     return ""
-            return ("Not applicable" if required else "") if not options else (self.match_option("No", options) or "")
+                return self.match_option("No", options) or "No"
+            if field_type in ("select", "combobox", "radio", "checkbox", "button_pair") or short_low.startswith(("are you ", "do you ", "have you ")):
+                return "No"
+            return "Not applicable" if required else ""
 
         # --- 8b. Non-Compete, Restrictive Covenants, Conflict of Interest, Relatives, Known Employees & External Auditors ---
         if (
@@ -1472,12 +1680,32 @@ class QuestionEngine:
             return target_sal_str
 
         # --- 11. Years of Experience & Education ---
+        # Range-Safe Experience Minimum Guard: only on binary Yes/No experience questions (excluding age or recency windows)
+        is_exp_years_q = (
+            "years" in low
+            and any(ek in low for ek in ("experience", "exp.", "leadership", "working"))
+            and not any(age_k in low for age_k in ("years of age", "years old", "within the last", "in the last", "over the last", "past "))
+        )
+        if is_exp_years_q and (
+            is_binary_yn_opts
+            or (not options and field_type in ("select", "combobox", "radio", "checkbox", "button_pair"))
+            or (not options and short_low.startswith(("do you ", "have you ", "are you ")))
+        ):
+            rng_m = re.search(r"\b(\d{1,2})\s*(?:[-–—]|to)\s*(\d{1,2})\+?\s*years\b", low)
+            if rng_m:
+                min_req_yrs = int(rng_m.group(1))
+            else:
+                single_m = re.search(r"\b(\d{1,2})\s*(?:\+|\s+or\s+more|\s+or\s+greater|\s+plus)?\s*years\b", low)
+                min_req_yrs = int(single_m.group(1)) if single_m else 0
+            target_yn = "No" if min_req_yrs >= 13 else "Yes"
+            return self.match_option(target_yn, options) if options else target_yn
+
         if "years of experience" in low or "how many years" in low or ("do you have" in low and "years of" in low and options):
             if options:
                 yn_match = self.match_option("Yes", options)
                 if yn_match and any(o.strip().lower().startswith("yes") for o in options):
                     return yn_match
-                for pref in ("10+", "8+", "7+", "5+", "6-10", "8-10", "5-7"):
+                for pref in ("10+", "9+", "8+", "7+", "5+", "6-10", "8-10", "5-7"):
                     for opt in options:
                         if pref in opt:
                             return opt
@@ -1653,6 +1881,8 @@ class QuestionEngine:
 
         # --- 14. Multi-Pass Semantic Question Understanding Engine (Strictly for open-ended text/textarea fields, NEVER combobox/select/radio) ---
         if not is_discrete_field:
+            if not required and field_type == "textarea":
+                return ""
             essay_ans = self.run_three_pass_question_engine(
                 label=clean_label,
                 description=clean_desc,
@@ -1663,6 +1893,8 @@ class QuestionEngine:
             )
             if essay_ans is not None:
                 return essay_ans
+            if not required and (field_type == "textarea" or is_positive_exp_followup):
+                return ""
 
         # --- 15. Check Learned Memory Only for Short Factual Dropdown/Radio/Input Fields ---
         learned_map = self.memory.get("learned_answers", {})

@@ -2132,15 +2132,12 @@ class WorkdayFiller:
         """
         Handles Step 3 (Application Questions), Step 4 (Voluntary Disclosures), and Step 5 (Self Identify).
         """
-        import calendar
         today = datetime.now()
-        yr, mo = today.year, today.month
-        last_day = calendar.monthrange(yr, mo)[1]
-        if last_day - today.day < 7:
-            mo = 1 if mo == 12 else mo + 1
-            yr = yr + 1 if mo == 1 else yr
-            last_day = calendar.monthrange(yr, mo)[1]
-        future_start = datetime(yr, mo, last_day)
+        future_start = today + timedelta(days=14)
+        if future_start.weekday() == 5:
+            future_start += timedelta(days=2)
+        elif future_start.weekday() == 6:
+            future_start += timedelta(days=1)
 
         for _pass in range(2):
             containers = page.evaluate("""() => {

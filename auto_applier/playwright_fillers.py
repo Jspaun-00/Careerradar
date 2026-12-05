@@ -2053,32 +2053,7 @@ class AutoApplierEngine:
         report["final_url"] = page.url
 
         # 1. Upload Resume PDF to first non-cover-letter file input (and NEVER upload to Cover Letter; skip if Cover Letter is required!)
-        has_required_cover_letter = False
-        try:
-            file_inps = page.locator("input[type='file']")
-            for idx in range(file_inps.count()):
-                fi = file_inps.nth(idx)
-                fid = (fi.get_attribute("id") or "") + " " + (fi.get_attribute("name") or "") + " " + (fi.get_attribute("data-ui") or "") + " " + (fi.get_attribute("data-testid") or "")
-                if "avatar" in fid.lower() or "photo" in fid.lower():
-                    continue
-                if "cover" in fid.lower():
-                    is_req_cov = page.evaluate("""(el) => {
-                        const w = el.closest('[data-testid="field"], .field, label');
-                        return w ? (w.innerText || '').includes('*') : false;
-                    }""", fi.element_handle())
-                    if is_req_cov:
-                        has_required_cover_letter = True
-                    continue
-                self._human_upload_file(page, fi, resume_path)
-                page.wait_for_timeout(2000)
-                report["fields_filled"].append({
-                    "field": "resume",
-                    "label": "Resume/CV",
-                    "value": os.path.basename(resume_path),
-                    "type": "file"
-                })
-        except Exception:
-            pass
+        has_required_cover_letter = self._upload_resume_once(page, resume_path, report)
 
         if has_required_cover_letter:
             report["status"] = "skipped_cover_letter_required"
@@ -2758,6 +2733,41 @@ class AutoApplierEngine:
             }""")
         except Exception:
             pass
+
+    def _upload_resume_once(self, page: Page, resume_path: str, report: Dict[str, Any]) -> bool:
+        """Upload the resume to the first eligible file input only (never to cover letter, avatar or
+        extra-document slots). Returns True if a required cover-letter upload was found."""
+        has_required_cover_letter = False
+        resume_uploaded = False
+        try:
+            file_inps = page.locator("input[type='file']")
+            for idx in range(file_inps.count()):
+                fi = file_inps.nth(idx)
+                fid = (fi.get_attribute("id") or "") + " " + (fi.get_attribute("name") or "") + " " + (fi.get_attribute("data-ui") or "") + " " + (fi.get_attribute("data-testid") or "")
+                if "avatar" in fid.lower() or "photo" in fid.lower():
+                    continue
+                if "cover" in fid.lower():
+                    is_req_cov = page.evaluate("""(el) => {
+                        const w = el.closest('[data-testid="field"], .field, label');
+                        return w ? (w.innerText || '').includes('*') : false;
+                    }""", fi.element_handle())
+                    if is_req_cov:
+                        has_required_cover_letter = True
+                    continue
+                if resume_uploaded:
+                    continue  # keep scanning for a required cover letter, but upload the resume only once
+                self._human_upload_file(page, fi, resume_path)
+                page.wait_for_timeout(2000)
+                resume_uploaded = True
+                report["fields_filled"].append({
+                    "field": "resume",
+                    "label": "Resume/CV",
+                    "value": os.path.basename(resume_path),
+                    "type": "file"
+                })
+        except Exception:
+            pass
+        return has_required_cover_letter
 
     @staticmethod
     def _append_run_history(report: Dict[str, Any]) -> None:

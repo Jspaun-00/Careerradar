@@ -564,6 +564,45 @@ class TestGoldenQAAndPlumbing(unittest.TestCase):
                 self.assertEqual(loc.inner_text().strip(), ans)
             finally:
                 browser.close()
+    # --- 17. A9: the resume goes to the first eligible file input only; a later required cover letter is still seen ---
+    def test_resume_uploaded_once_and_required_cover_letter_detected(self):
+        class _FileInput:
+            def __init__(self, ident, required_cover=False):
+                self.ident, self.required_cover = ident, required_cover
+            def get_attribute(self, name):
+                return self.ident if name == "id" else None
+            def element_handle(self):
+                return self
+
+        class _Inputs:
+            def __init__(self, items):
+                self.items = items
+            def count(self):
+                return len(self.items)
+            def nth(self, i):
+                return self.items[i]
+
+        class _UploadPage:
+            def __init__(self, items):
+                self.items = items
+            def locator(self, sel):
+                return _Inputs(self.items)
+            def evaluate(self, js, el):
+                return el.required_cover
+            def wait_for_timeout(self, ms):
+                pass
+
+        eng = AutoApplierEngine.__new__(AutoApplierEngine)
+        uploaded = []
+        inputs = [_FileInput("avatar_upload"), _FileInput("resume"), _FileInput("additional_documents"),
+                  _FileInput("cover_letter", required_cover=True), _FileInput("transcript")]
+        report = {"fields_filled": []}
+        with patch.object(AutoApplierEngine, "_human_upload_file", staticmethod(lambda page, fi, path: uploaded.append(fi.ident))):
+            needs_cover = eng._upload_resume_once(_UploadPage(inputs), "/tmp/resume.pdf", report)
+        self.assertEqual(uploaded, ["resume"])
+        self.assertEqual(len([f for f in report["fields_filled"] if f["field"] == "resume"]), 1)
+        self.assertTrue(needs_cover)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -24,6 +24,9 @@ for _p in (REPO_ROOT, APPLIER_DIR):
 
 import database as db
 import discovered_targets
+import apply_events
+import correspondence
+import metrics
 import ollama_helper
 from question_engine import QuestionEngine
 from playwright_fillers import AutoApplierEngine
@@ -131,6 +134,7 @@ class TestGoldenQAAndPlumbing(unittest.TestCase):
             patch.object(db, "RUN_HISTORY_JSON_PATH", os.path.join(tmp, "run_history.json")),
             patch.object(db, "WORKDAY_ACCOUNTS_JSON_PATH", os.path.join(tmp, "workday_accounts.json")),
             patch.object(discovered_targets, "PATH", os.path.join(tmp, "discovered_targets.json")),
+            patch.object(apply_events, "PATH", os.path.join(tmp, "apply_events.jsonl")),
             patch.object(__import__("question_engine"), "LEDGER_PATH", os.path.join(tmp, "applied_jobs_ledger.json")),
         ]
         for p in cls._patchers:
@@ -1008,6 +1012,63 @@ class TestGoldenQAAndPlumbing(unittest.TestCase):
         self.assertEqual(discovered_targets.direct_ats_label("https://grnh.se/abc", "Indeed"), "Greenhouse Direct")
         self.assertEqual(discovered_targets.direct_ats_label("https://wd1.myworkdaysite.com/en-US/recruiting/x/X/job/1", "Indeed"), "Workday Direct")
         self.assertEqual(discovered_targets.direct_ats_label("https://www.indeed.com/viewjob?jk=1", "Indeed"), "Indeed")
+
+    # --- 35. Reply classification: rejection wording, receipt boilerplate is not an interview, ads are not hiring mail ---
+    def test_correspondence_classify_and_cycles(self):
+        cl = correspondence.classify
+        self.assertEqual(cl("Update on your application", "however we received other applicants who more closely match our needs")[0], "rejected")
+        self.assertEqual(cl("Thank you for applying to Acme", "if your background matches we will reach out to schedule an interview")[0], "received")
+        self.assertEqual(cl("Interview Confirmed", "")[0], "interview")
+        self.assertEqual(cl("Security code for your application to Acme", "")[0], "account")
+        self.assertEqual(cl("Your footprint report", "")[0], "other")
+        self.assertEqual(cl("Status", "Unfortunately our office is closed Monday.")[0], "other")
+        self.assertEqual(cl("A Task Awaits You: Acknowledge Policy", "")[0], "action")
+        self.assertIsNone(correspondence._HIRING_RX.search("This is your path to 5,000 points! Apply now"))
+        apps = [{"company": "Acme Corp", "title": "Program Manager", "norm": correspondence.norm_company("Acme Corp")}]
+        hit = correspondence.match_application("Acme Recruiting", "greenhouse-mail.io", "Your Program Manager application", apps)
+        self.assertTrue(hit and hit["title_named"])
+        self.assertIsNone(correspondence.match_application("Globex", "globex.com", "Hello", apps))
+        store = os.path.join(self._tmp.name, "corr_35.json")
+        msg = lambda d, cat: {"date": d, "company": "Acme Corp", "title": "", "category": cat, "subject": cat, "cue": ""}
+        atomic_write_json(store, {"messages": {"1": msg("2026-10-01T00:00:00+00:00", "received"), "2": msg("2026-10-05T00:00:00+00:00", "rejected"),
+                                               "3": msg("2026-11-01T00:00:00+00:00", "received"), "4": msg("2026-11-09T00:00:00+00:00", "interview")}})
+        s = correspondence.summarize(store)
+        self.assertEqual(s["status_counts"]["rejected"], 1)   # the old cycle is kept
+        self.assertEqual(s["status_counts"]["interview"], 1)  # the new cycle reached an interview
+        self.assertEqual(s["heard_back"], 2)
+
+    # --- 36. Metrics: totals, auto vs by hand, undated, this week vs last week ---
+    def test_metrics_compute(self):
+        from datetime import date
+        tmp = self._tmp.name
+        led = os.path.join(tmp, "ledger_36.json")
+        atomic_write_json(led, {"by_norm_key": {
+            "a": {"company": "Acme", "title": "PM", "status": "APPLIED"},
+            "b": {"company": "Globex", "title": "TPM", "status": "APPLIED"},
+            "c": {"company": "Initech", "title": "Ops", "status": "APPLIED"},
+            "h": {"company": "Hidden", "title": "X", "status": "HIDDEN"}}, "by_url": {}})
+        evs = [{"kind": "run", "ts": "2026-12-01T10:00:00", "company": "Acme", "title": "PM", "status": "submitted", "mode": "LIVE_SUBMIT", "ats": "Greenhouse Direct"},
+               {"kind": "run", "ts": "2026-12-01T10:00:00", "company": "Acme", "title": "PM", "status": "submitted", "mode": "LIVE_SUBMIT", "ats": "Greenhouse Direct"},
+               {"kind": "run", "ts": "2026-11-25T09:00:00", "company": "Zeta", "title": "PM", "status": "validation_blocked", "mode": "LIVE_SUBMIT"},
+               {"kind": "marked_applied", "ts": "2026-11-26T09:00:00-06:00", "company": "Globex", "title": "TPM"}]
+        m = metrics.compute(today=date(2026, 12, 5), window_days=14, ledger_path=led, events=evs,
+                            resume_dir=os.path.join(tmp, "no_resumes"), db_path=os.path.join(tmp, "none.db"),
+                            correspondence={"status_counts": {"rejected": 1}, "heard_back": 1, "ever_interviewed": 0})
+        k = m["kpis"]
+        self.assertEqual((k["applications"], k["auto_submitted"], k["manual"], k["undated_applications"]), (3, 1, 2, 1))
+        self.assertEqual((k["this_week"], k["last_week"]), (1, 1))  # Mon 11/30 to Sat 12/5 vs the week before
+        self.assertEqual(k["auto_runs"], 2)
+        self.assertAlmostEqual(k["response_rate"], round(1 / 3, 3))
+        self.assertEqual(sum(m["daily"]["auto"]), 1)
+
+    # --- 37. Run history appends a dated event to the (patched) event log ---
+    def test_run_history_appends_event(self):
+        before = len(apply_events.load())
+        import playwright_fillers
+        with patch.object(playwright_fillers, "LOGS_DIR", self._tmp.name):
+            AutoApplierEngine._append_run_history({"company": "Acme", "job_title": "PM", "status": "submitted", "timestamp": "2026-12-05T10:00:00"})
+        self.assertEqual(len(apply_events.load()), before + 1)
+        self.assertTrue(apply_events.PATH.startswith(self._tmp.name))
 
 if __name__ == "__main__":
     unittest.main()

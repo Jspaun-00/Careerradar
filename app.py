@@ -54,6 +54,13 @@ async def execute_snapshot(trigger_source: str = "Scheduled 10:00 AM", profile_i
     }
     save_meta(meta)
 
+    # Check the mailbox for replies to applications (read-only, background, at most every hour)
+    try:
+        import correspondence
+        correspondence.scan_if_stale(max_age_hours=1.0)
+    except Exception:
+        pass
+
     # Automatically pop open the user's browser on scheduled morning runs
     if "Scheduled" in trigger_source and cfg.get("auto_open_browser", True):
         webbrowser.open(f"http://127.0.0.1:{PORT}")
@@ -590,6 +597,33 @@ def api_submit_security_code(payload: dict = Body(...)):
         f.write(code)
     return {"ok": True, "code": code}
 
+
+@app.get("/metrics")
+def serve_metrics_page():
+    return FileResponse("static/metrics.html")
+
+def _applier_path():
+    import sys
+    applier_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "auto_applier")
+    if applier_dir not in sys.path:
+        sys.path.insert(0, applier_dir)
+
+@app.get("/api/metrics")
+def api_metrics(window_days: int = 30):
+    import importlib
+    _applier_path()
+    import correspondence  # not reloaded: its lock must stay the same object while a background scan runs
+    import metrics
+    importlib.reload(metrics)
+    correspondence.scan_if_stale(max_age_hours=6.0)  # refresh mail in the background when the page opens
+    return metrics.compute(window_days=max(7, min(int(window_days), 120)))
+
+@app.post("/api/correspondence/scan")
+async def api_correspondence_scan():
+    import asyncio
+    _applier_path()
+    import correspondence
+    return await asyncio.to_thread(correspondence.scan)
 
 @app.post("/api/organize-ats-inbox")
 def api_organize_ats_inbox():

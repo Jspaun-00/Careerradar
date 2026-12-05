@@ -2943,6 +2943,13 @@ class AutoApplierEngine:
             history = []
         history.append(report)
         atomic_write_json(history_path, history[-200:])
+        try:
+            import apply_events
+            apply_events.record("run", ts=report.get("timestamp"), company=report.get("company"), title=report.get("job_title"),
+                                ats=report.get("ats"), status=report.get("status"), mode=report.get("mode"),
+                                url=report.get("original_url"))
+        except Exception:
+            pass
 
 
 def CSS_escape_py(val: str) -> str:

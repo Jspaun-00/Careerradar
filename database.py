@@ -965,6 +965,16 @@ def update_job_status(dedup_key: str, status: str):
                 same_norm_no_conflict = bool(target_nk and r_nk == target_nk and not _norm_key_conflicts_on_req(target_primary, r_url or r_orig or ""))
                 if same_url_or_req or same_norm_no_conflict:
                     conn.execute("UPDATE jobs SET status = ? WHERE dedup_key = ?", (status, r_dk))
+        if row and status == "APPLIED" and row[5] != "APPLIED":
+            try:
+                import sys as _sys
+                _aa = os.path.join(os.path.dirname(os.path.abspath(__file__)), "auto_applier")
+                if _aa not in _sys.path:
+                    _sys.path.insert(0, _aa)
+                import apply_events  # same module object the applier uses (one log, one lock)
+                apply_events.record("marked_applied", company=row[0], title=row[1], url=row[2] or row[4])
+            except Exception:
+                pass
         if row and status in ("APPLIED", "HIDDEN"):
             record_job_in_persistent_ledger(
                 company=row[0] or "",

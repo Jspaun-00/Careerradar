@@ -1,0 +1,510 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Career Radar · Metrics</title>
+  <style>
+    /* Dashboard themes (copied from index.html so both pages look the same) */
+    :root, [data-theme="dark"] {
+      --bg: #121417;
+      --panel: #181b20;
+      --panel-secondary: #1e2228;
+      --border: #282d36;
+      --border-focus: #10b981;
+      --text: #f0f2f5;
+      --muted: #8c96a5;
+      --emerald: #10b981;
+      --blue: #3b82f6;
+      --amber: #f59e0b;
+      --purple: #a855f7;
+      --th-bg: #14171c;
+      --input-bg: #13161a;
+      --btn-bg: #1c2026;
+      --btn-hover: #262c35;
+      --card-hover: rgba(255, 255, 255, 0.035);
+      --link-color: #34d399;
+      --comp-color: #fde68a;
+      --badge-bg: #1e2228;
+      --badge-text: #e2e8f0;
+      --kpi-bg: #181b20;
+      --radius: 2px;
+    }
+    
+    /* 2. Executive Light (Clean Paper & Subtle Slate) */
+    [data-theme="light"] {
+      --bg: #f5f6f8;
+      --panel: #ffffff;
+      --panel-secondary: #f0f2f5;
+      --border: #e1e4ea;
+      --border-focus: #2563eb;
+      --text: #0f172a;
+      --muted: #64748b;
+      --emerald: #059669;
+      --blue: #2563eb;
+      --amber: #d97706;
+      --purple: #7c3aed;
+      --th-bg: #f0f2f5;
+      --input-bg: #ffffff;
+      --btn-bg: #f8fafc;
+      --btn-hover: #e2e8f0;
+      --card-hover: rgba(0, 0, 0, 0.02);
+      --link-color: #047857;
+      --comp-color: #b45309;
+      --badge-bg: #f1f5f9;
+      --badge-text: #1e293b;
+      --kpi-bg: #ffffff;
+      --radius: 2px;
+    }
+    
+    /* 3. Minimal Gray / Cool Modern */
+    [data-theme="minimal-gray"] {
+      --bg: #e6e8eb;
+      --panel: #fbfcfd;
+      --panel-secondary: #f0f2f5;
+      --border: #cbd0d8;
+      --border-focus: #0284c7;
+      --text: #111827;
+      --muted: #4b5563;
+      --emerald: #0d9488;
+      --blue: #0284c7;
+      --amber: #ea580c;
+      --purple: #6366f1;
+      --th-bg: #e3e6ea;
+      --input-bg: #ffffff;
+      --btn-bg: #e5e8ec;
+      --btn-hover: #d2d7de;
+      --card-hover: rgba(0, 0, 0, 0.03);
+      --link-color: #0f766e;
+      --comp-color: #c2410c;
+      --badge-bg: #f0f2f5;
+      --badge-text: #1f2937;
+      --kpi-bg: #fbfcfd;
+      --radius: 2px;
+    }
+    
+    /* 4. Cyberpunk Neon (Vivid Retro-Futuristic) */
+    [data-theme="cyberpunk"] {
+      --bg: #07040d;
+      --panel: #110722;
+      --panel-secondary: #1a0833;
+      --border: rgba(255, 0, 127, 0.45);
+      --border-focus: #00f0ff;
+      --text: #00f0ff;
+      --muted: #f472b6;
+      --emerald: #00ff9d;
+      --blue: #00f0ff;
+      --amber: #ffe600;
+      --purple: #ff007f;
+      --th-bg: #1c0836;
+      --input-bg: #0b0217;
+      --btn-bg: #270d47;
+      --btn-hover: #3d146e;
+      --card-hover: rgba(255, 0, 127, 0.09);
+      --link-color: #00ff9d;
+      --comp-color: #ffe600;
+      --badge-bg: #1a0833;
+      --badge-text: #00f0ff;
+      --kpi-bg: #1a0833;
+      --radius: 2px;
+    }
+
+    /* Chart roles. Series hues: reference palette slots 1, 2, 7 (light / dark steps). */
+    :root, [data-theme="dark"], [data-theme="cyberpunk"] {
+      --series-1: #338ced; --series-2: #e76624; --series-3: #9887ef;
+      --grid: rgba(255, 255, 255, 0.08); --tip-bg: #0d0f12;
+    }
+    [data-theme="light"], [data-theme="minimal-gray"] {
+      --series-1: #257de0; --series-2: #f47230; --series-3: #6a4ce2;
+      --grid: rgba(0, 0, 0, 0.08); --tip-bg: #ffffff;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { background: var(--bg); color: var(--text); font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.45; }
+    .container { max-width: 1280px; margin: 0 auto; padding: 16px; display: grid; gap: 12px; }
+    .card { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px 16px; }
+    .row-between { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+    h1 { font-size: 16px; letter-spacing: 0.06em; font-weight: 800; }
+    h2 { font-size: 13px; font-weight: 700; margin-bottom: 2px; }
+    .sub { color: var(--muted); font-size: 12px; }
+    a { color: var(--link-color); text-decoration: none; }
+    button, select { background: var(--btn-bg); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius); padding: 6px 10px; font: inherit; cursor: pointer; }
+    button:hover { background: var(--btn-hover); }
+    button:disabled { opacity: 0.6; cursor: progress; }
+    .btn-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    .tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+    @media (max-width: 760px) { .tiles { grid-template-columns: repeat(2, 1fr); } }
+    .tile { background: var(--kpi-bg); border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 12px; }
+    .tile .label { color: var(--muted); font-size: 11.5px; }
+    .tile .value { font-size: 24px; font-weight: 700; font-variant-numeric: tabular-nums; margin-top: 2px; }
+    .tile .note { color: var(--muted); font-size: 11.5px; margin-top: 2px; }
+    .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    @media (max-width: 900px) { .grid2 { grid-template-columns: 1fr; } }
+    .chart { position: relative; margin-top: 8px; }
+    .chart svg { display: block; width: 100%; overflow: visible; }
+    .axis { fill: var(--muted); font-size: 10.5px; font-variant-numeric: tabular-nums; }
+    .bar-label { fill: var(--text); font-size: 11px; font-variant-numeric: tabular-nums; }
+    .cat-label { fill: var(--text); font-size: 11.5px; }
+    .gridline { stroke: var(--grid); stroke-width: 1; }
+    .hit { fill: transparent; cursor: default; }
+    .hit:focus { outline: none; }
+    g.col:focus .hit, g.col:hover .hit, g.hrow:focus .hit, g.hrow:hover .hit { fill: var(--card-hover); }
+    .legend { display: flex; gap: 14px; color: var(--muted); font-size: 11.5px; margin-top: 4px; }
+    .legend span { display: inline-flex; align-items: center; gap: 6px; }
+    .legend i { width: 14px; height: 3px; border-radius: 2px; display: inline-block; }
+    .tip { position: absolute; pointer-events: none; background: var(--tip-bg); border: 1px solid var(--border); border-radius: 4px; padding: 6px 8px; font-size: 11.5px; box-shadow: 0 4px 14px rgba(0,0,0,.25); display: none; z-index: 5; min-width: 120px; }
+    .tip .t { color: var(--muted); margin-bottom: 3px; }
+    .tip .r { display: flex; align-items: center; gap: 6px; }
+    .tip .r b { font-variant-numeric: tabular-nums; }
+    .tip .r i { width: 10px; height: 2px; border-radius: 1px; display: inline-block; }
+    details { margin-top: 8px; }
+    summary { color: var(--muted); cursor: pointer; font-size: 12px; }
+    table { width: 100%; border-collapse: collapse; margin-top: 6px; font-size: 12px; }
+    th { text-align: left; background: var(--th-bg); color: var(--muted); font-weight: 600; padding: 5px 8px; }
+    td { padding: 5px 8px; border-top: 1px solid var(--border); vertical-align: top; }
+    td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+    .pill { display: inline-block; padding: 0 6px; border: 1px solid var(--border); border-radius: 10px; font-size: 11px; white-space: nowrap; }
+    .notes li { color: var(--muted); font-size: 11.5px; margin-left: 16px; }
+    .err { color: #ef4444; }
+    .scroll { max-height: 420px; overflow: auto; }
+  </style>
+</head>
+<body>
+<div class="container">
+  <div class="card row-between">
+    <div>
+      <h1>CAREER RADAR · METRICS</h1>
+      <p class="sub" id="genText">Loading…</p>
+    </div>
+    <div class="btn-row">
+      <a href="/">← Job scanner</a>
+      <select id="windowSel" aria-label="Chart window">
+        <option value="14">Last 14 days</option>
+        <option value="30" selected>Last 30 days</option>
+        <option value="60">Last 60 days</option>
+        <option value="90">Last 90 days</option>
+      </select>
+      <button id="mailBtn" title="Read-only check of your inbox for replies to applications">✉ Check email now</button>
+      <button id="reloadBtn">↻ Refresh</button>
+    </div>
+  </div>
+
+  <div class="tiles" id="tiles"></div>
+
+  <div class="card">
+    <h2>Applications per day</h2>
+    <p class="sub">Auto-submitted by the applier vs. marked Applied by hand. Dated from <span id="firstDay">—</span>.</p>
+    <div class="legend"><span><i style="background:var(--series-1)"></i>Auto-submitted</span><span><i style="background:var(--series-2)"></i>Marked applied by hand</span></div>
+    <div class="chart" id="dailyChart"></div>
+    <details><summary>Table view</summary><div class="scroll"><table id="dailyTable"></table></div></details>
+  </div>
+
+  <div class="grid2">
+    <div class="card">
+      <h2>Resumes built per day</h2>
+      <p class="sub">Tailored resume PDFs, by the day each was last built.</p>
+      <div class="chart" id="resumeChart"></div>
+    </div>
+    <div class="card">
+      <h2>Replies</h2>
+      <p class="sub" id="mailSub">From your inbox (read-only).</p>
+      <div class="chart" id="funnelChart"></div>
+    </div>
+  </div>
+
+  <div class="grid2">
+    <div class="card">
+      <h2>Applications by ATS</h2>
+      <p class="sub">Where every application on record went. "Unknown" = applied before the job left the database.</p>
+      <div class="chart" id="atsChart"></div>
+    </div>
+    <div class="card">
+      <h2>Auto-apply success by ATS</h2>
+      <p class="sub">Share of live runs that submitted (submitted / runs).</p>
+      <div class="chart" id="successChart"></div>
+    </div>
+  </div>
+
+  <div class="grid2">
+    <div class="card">
+      <h2>Top companies</h2>
+      <p class="sub" id="companySub">Applications per company.</p>
+      <div class="chart" id="companyChart"></div>
+    </div>
+    <div class="card">
+      <h2>Auto-apply run outcomes</h2>
+      <p class="sub">Every live run, by how it ended.</p>
+      <div class="chart" id="outcomeChart"></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Replies by application</h2>
+    <p class="sub">Latest stage per application. "Why" is the phrase in the email that decided it, so you can check it.</p>
+    <div class="scroll"><table id="replyTable"></table></div>
+  </div>
+
+  <div class="card">
+    <h2>Needs your action</h2>
+    <p class="sub">Requests from employers: tasks, forms, surveys (most recent first).</p>
+    <div class="scroll"><table id="actionTable"></table></div>
+  </div>
+
+  <div class="card">
+    <h2>How these numbers are counted</h2>
+    <ul class="notes" id="notes"></ul>
+  </div>
+</div>
+
+<script>
+  "use strict";
+  // Theme follows the main dashboard's choice.
+  const theme = localStorage.getItem("careerScannerTheme") || "dark";
+  document.documentElement.setAttribute("data-theme", theme);
+
+  const SVGNS = "http://www.w3.org/2000/svg";
+  const $ = (id) => document.getElementById(id);
+  const el = (tag, attrs = {}, text) => {
+    const n = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+    if (text !== undefined && text !== null) n.textContent = String(text);
+    return n;
+  };
+  const sv = (tag, attrs = {}, text) => {
+    const n = document.createElementNS(SVGNS, tag);
+    for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+    if (text !== undefined && text !== null) n.textContent = String(text);
+    return n;
+  };
+  const fmt = (n) => (n === null || n === undefined) ? "—" : Number(n).toLocaleString();
+  const pct = (x) => (x === null || x === undefined) ? "—" : `${Math.round(x * 100)}%`;
+  const shortDay = (iso) => { const [, m, d] = iso.split("-"); return `${Number(m)}/${Number(d)}`; };
+  const longDay = (iso) => new Date(iso + "T12:00:00").toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
+
+  function niceMax(v) {
+    if (v <= 4) return Math.max(1, v);
+    const p = Math.pow(10, Math.floor(Math.log10(v)));
+    for (const m of [1, 2, 2.5, 5, 10]) if (m * p >= v) return m * p;
+    return 10 * p;
+  }
+
+  // Tooltip: one per chart container, filled with textContent only.
+  function tooltip(container) {
+    const tip = el("div", { class: "tip", role: "tooltip" });
+    container.appendChild(tip);
+    return {
+      show(evtOrEl, title, rows) {
+        tip.replaceChildren(el("div", { class: "t" }, title));
+        for (const [color, value, label] of rows) {
+          const r = el("div", { class: "r" });
+          if (color) { const i = el("i"); i.style.background = color; r.appendChild(i); }
+          r.appendChild(el("b", {}, value));
+          r.appendChild(el("span", {}, label));
+          tip.appendChild(r);
+        }
+        tip.style.display = "block";
+        const box = container.getBoundingClientRect();
+        let x, y;
+        if (evtOrEl.clientX !== undefined) { x = evtOrEl.clientX - box.left; y = evtOrEl.clientY - box.top; }
+        else { const b = evtOrEl.getBoundingClientRect(); x = b.left - box.left + b.width / 2; y = b.top - box.top; }
+        const w = tip.offsetWidth, h = tip.offsetHeight;
+        tip.style.left = Math.min(Math.max(0, x + 12), box.width - w) + "px";
+        tip.style.top = Math.max(0, y - h - 10) + "px";
+      },
+      hide() { tip.style.display = "none"; },
+    };
+  }
+
+  // Vertical columns over days; series stacked bottom-up with a 2px surface gap.
+  function columnChart(container, days, series, height = 200) {
+    container.replaceChildren();
+    const W = container.clientWidth || 800, H = height, padL = 32, padR = 8, padT = 10, padB = 22;
+    const totals = days.map((_, i) => series.reduce((s, se) => s + se.values[i], 0));
+    const max = niceMax(Math.max(1, ...totals));
+    const plotW = W - padL - padR, plotH = H - padT - padB;
+    const band = plotW / days.length, barW = Math.min(24, Math.max(3, band * 0.62));
+    const svg = sv("svg", { viewBox: `0 0 ${W} ${H}`, height: H, role: "img", "aria-label": series.map(s => s.name).join(" and ") + " per day" });
+    const ticks = max <= 5 ? max : [5, 4, 3, 2].find(t => max % t === 0 && (max / t) % 1 === 0) || 4;  // whole-number steps
+    for (let t = 0; t <= ticks; t++) {
+      const v = max * t / ticks, y = padT + plotH - (v / max) * plotH;
+      svg.appendChild(sv("line", { class: "gridline", x1: padL, x2: W - padR, y1: y, y2: y }));
+      svg.appendChild(sv("text", { class: "axis", x: padL - 6, y: y + 3.5, "text-anchor": "end" }, fmt(Math.round(v * 10) / 10)));
+    }
+    const every = Math.ceil(days.length / Math.max(1, Math.floor(plotW / 46)));
+    const tip = tooltip(container);
+    days.forEach((d, i) => {
+      const cx = padL + band * i + band / 2;
+      if (i % every === 0 || i === days.length - 1) svg.appendChild(sv("text", { class: "axis", x: cx, y: H - 6, "text-anchor": "middle" }, shortDay(d)));
+      const g = sv("g", { class: "col", tabindex: 0, "aria-label": `${longDay(d)}: ` + series.map(s => `${s.values[i]} ${s.name}`).join(", ") });
+      g.appendChild(sv("rect", { class: "hit", x: padL + band * i, y: padT, width: band, height: plotH }));
+      let base = padT + plotH;
+      const visible = series.filter(s => s.values[i] > 0);
+      visible.forEach((s, si) => {
+        const h = (s.values[i] / max) * plotH;
+        const top = si === visible.length - 1;
+        const gap = si > 0 ? 2 : 0;
+        const y = base - h, hh = Math.max(0, h - gap);
+        const x = cx - barW / 2;
+        if (hh > 0) {
+          const r = top ? Math.min(4, hh / 2, barW / 2) : 0;
+          // rounded data-end on the top segment only, square at the baseline
+          const path = `M${x},${base - gap} L${x},${y + r} Q${x},${y} ${x + r},${y} L${x + barW - r},${y} Q${x + barW},${y} ${x + barW},${y + r} L${x + barW},${base - gap} Z`;
+          g.appendChild(sv("path", { d: path, fill: s.color }));
+        }
+        base = y;
+      });
+      const show = (e) => tip.show(e, longDay(d), series.map(s => [s.color, fmt(s.values[i]), s.name]).concat(series.length > 1 ? [[null, fmt(totals[i]), "total"]] : []));
+      g.addEventListener("pointermove", show);
+      g.addEventListener("focus", () => show(g));
+      g.addEventListener("pointerleave", tip.hide);
+      g.addEventListener("blur", tip.hide);
+      svg.appendChild(g);
+    });
+    container.appendChild(svg);
+  }
+
+  // Horizontal bars, one series; label left, one value at the bar end, detail in the tooltip.
+  function hbarChart(container, rows, color, opts = {}) {
+    container.replaceChildren();
+    if (!rows.length) { container.appendChild(el("p", { class: "sub" }, opts.empty || "No data yet.")); return; }
+    const W = container.clientWidth || 560, rowH = 26, labelW = Math.min(170, W * 0.38), valW = 64;
+    const H = rows.length * rowH + 4;
+    const max = opts.max || Math.max(1, ...rows.map(r => r.value));
+    const plotW = W - labelW - valW;
+    const svg = sv("svg", { viewBox: `0 0 ${W} ${H}`, height: H, role: "img", "aria-label": opts.aria || "bar chart" });
+    const tip = tooltip(container);
+    rows.forEach((r, i) => {
+      const y = i * rowH + 2, bh = Math.min(18, rowH - 8), by = y + (rowH - bh) / 2;
+      const g = sv("g", { class: "hrow", tabindex: 0, "aria-label": `${r.label}: ${r.display ?? fmt(r.value)}` });
+      g.appendChild(sv("rect", { class: "hit", x: 0, y, width: W, height: rowH }));
+      const lbl = r.label.length > 26 ? r.label.slice(0, 25) + "…" : r.label;
+      g.appendChild(sv("text", { class: "cat-label", x: labelW - 8, y: y + rowH / 2 + 4, "text-anchor": "end" }, lbl));
+      const w = Math.max(r.value > 0 ? 2 : 0, (r.value / max) * plotW);
+      if (w > 0) {
+        const rr = Math.min(4, w / 2, bh / 2);
+        const x0 = labelW;
+        g.appendChild(sv("path", { d: `M${x0},${by} L${x0 + w - rr},${by} Q${x0 + w},${by} ${x0 + w},${by + rr} L${x0 + w},${by + bh - rr} Q${x0 + w},${by + bh} ${x0 + w - rr},${by + bh} L${x0},${by + bh} Z`, fill: color }));
+      }
+      g.appendChild(sv("text", { class: "bar-label", x: labelW + w + 6, y: y + rowH / 2 + 4 }, r.display ?? fmt(r.value)));
+      const show = (e) => tip.show(e, r.label, [[color, r.display ?? fmt(r.value), r.unit || ""]].concat(r.extra ? [[null, "", r.extra]] : []));
+      g.addEventListener("pointermove", show);
+      g.addEventListener("focus", () => show(g));
+      g.addEventListener("pointerleave", tip.hide);
+      g.addEventListener("blur", tip.hide);
+      svg.appendChild(g);
+    });
+    container.appendChild(svg);
+  }
+
+  function tile(label, value, note) {
+    const t = el("div", { class: "tile" });
+    t.appendChild(el("div", { class: "label" }, label));
+    t.appendChild(el("div", { class: "value" }, value));
+    if (note) t.appendChild(el("div", { class: "note" }, note));
+    return t;
+  }
+
+  function table(tableEl, headers, rows, numericCols = []) {
+    tableEl.replaceChildren();
+    const thead = el("thead"), tr = el("tr");
+    headers.forEach((h, i) => tr.appendChild(el("th", numericCols.includes(i) ? { class: "num" } : {}, h)));
+    thead.appendChild(tr);
+    const tbody = el("tbody");
+    if (!rows.length) {
+      const r = el("tr"); const td = el("td", { colspan: headers.length, class: "sub" }, "Nothing yet."); r.appendChild(td); tbody.appendChild(r);
+    }
+    for (const row of rows) {
+      const r = el("tr");
+      row.forEach((c, i) => {
+        const td = el("td", numericCols.includes(i) ? { class: "num" } : {});
+        if (c instanceof Node) td.appendChild(c); else td.textContent = c ?? "";
+        r.appendChild(td);
+      });
+      tbody.appendChild(r);
+    }
+    tableEl.append(thead, tbody);
+  }
+
+  const STAGE_LABEL = { offer: "Offer", interview: "Interview", assessment: "Assessment", rejected: "Rejected", received: "Received (awaiting)" };
+  let DATA = null;
+
+  function render() {
+    const m = DATA, k = m.kpis, css = getComputedStyle(document.documentElement);
+    const c1 = css.getPropertyValue("--series-1").trim(), c2 = css.getPropertyValue("--series-2").trim(), c3 = css.getPropertyValue("--series-3").trim();
+    const c = m.correspondence || {};
+    $("genText").textContent = `Updated ${new Date(m.generated).toLocaleString()} · email checked ${c.last_scan ? new Date(c.last_scan).toLocaleString() : "never"}`;
+    $("firstDay").textContent = k.first_dated_day ? longDay(k.first_dated_day) : "—";
+
+    const wk = k.this_week - k.last_week;
+    $("tiles").replaceChildren(
+      tile("Applications", fmt(k.applications), `${fmt(k.auto_submitted)} auto · ${fmt(k.manual)} by hand`),
+      tile("Avg per day (14 days)", fmt(k.avg_per_day_14d), `${fmt(k.avg_per_active_day)} on days you applied`),
+      tile("This week", fmt(k.this_week), `${wk >= 0 ? "+" : ""}${wk} vs last week (${fmt(k.last_week)})`),
+      tile("Resumes built", fmt(k.resumes_generated), `${fmt(k.resumes_this_week)} this week`),
+      tile("Auto-apply success", pct(k.run_success_rate), `${fmt(k.auto_runs)} live runs`),
+      tile("Heard back", fmt(k.heard_back), `${pct(k.response_rate)} of applications`),
+      tile("Interviews", fmt(k.interviews), `${fmt(k.assessments)} assessment${k.assessments === 1 ? "" : "s"} · ${fmt(k.offers)} offers`),
+      tile("Rejections", fmt(k.rejections), `${fmt(k.awaiting)} receipts, no answer yet`),
+    );
+
+    const d = m.daily;
+    columnChart($("dailyChart"), d.days, [{ name: "auto-submitted", color: c1, values: d.auto }, { name: "marked by hand", color: c2, values: d.manual }]);
+    table($("dailyTable"), ["Day", "Auto-submitted", "By hand", "Resumes built"],
+      d.days.map((day, i) => [longDay(day), d.auto[i], d.manual[i], d.resumes[i]]).reverse(), [1, 2, 3]);
+    columnChart($("resumeChart"), d.days, [{ name: "resumes built", color: c3, values: d.resumes }], 170);
+
+    const sc = c.status_counts || {};
+    $("mailSub").textContent = c.error ? `Email summary unavailable: ${c.error}` :
+      `Furthest stage per application, from ${fmt(c.messages_considered || 0)} emails (read-only).`;
+    hbarChart($("funnelChart"), [
+      { label: "Applications", value: k.applications },
+      { label: "Heard back", value: k.heard_back, extra: pct(k.response_rate) + " of applications" },
+      { label: "Rejected", value: sc.rejected || 0 },
+      { label: "Assessment", value: sc.assessment || 0 },
+      { label: "Interview", value: k.interviews, extra: "reached an interview, including any later rejected" },
+      { label: "Offer", value: sc.offer || 0 },
+    ], c1, { aria: "Replies funnel" });
+
+    hbarChart($("atsChart"), m.by_ats.map(([a, n]) => ({ label: a, value: n, unit: "applications" })), c1, { aria: "Applications by ATS" });
+    hbarChart($("successChart"), m.run_success_by_ats.map(([a, s, r]) => ({ label: a, value: r ? s / r : 0, display: `${Math.round(100 * s / r)}%`, extra: `${s} submitted of ${r} runs` })), c1, { max: 1, aria: "Auto-apply success by ATS" });
+    $("companySub").textContent = `Applications per company (top 15 of ${fmt(m.companies_total)}).`;
+    hbarChart($("companyChart"), m.by_company.map(([co, n]) => ({ label: co, value: n, unit: "applications" })), c1, { aria: "Top companies" });
+    hbarChart($("outcomeChart"), m.run_outcomes.map(([s, n]) => ({ label: s.replace(/_/g, " "), value: n, unit: "runs" })), c1, { aria: "Run outcomes" });
+
+    table($("replyTable"), ["Date", "Company", "Role", "Stage", "Email subject", "Why"],
+      (c.applications || []).map(a => [a.date ? new Date(a.date).toLocaleDateString() : "", a.company, a.title || "(role not named in email)",
+        el("span", { class: "pill" }, STAGE_LABEL[a.status] || a.status), a.subject, a.cue ? `“${a.cue}”` : ""]));
+    table($("actionTable"), ["Date", "Company", "Request"],
+      (c.actions || []).map(a => [a.date ? new Date(a.date).toLocaleDateString() : "", a.company, a.subject]));
+
+    const notes = $("notes"); notes.replaceChildren();
+    (m.notes || []).concat((c.errors || []).map(e => "Email check error: " + e)).forEach(n => notes.appendChild(el("li", {}, n)));
+  }
+
+  async function load() {
+    try {
+      const r = await fetch(`/api/metrics?window_days=${$("windowSel").value}`);
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      DATA = await r.json();
+      render();
+    } catch (e) {
+      $("genText").replaceChildren(el("span", { class: "err" }, "Could not load metrics: " + e.message));
+    }
+  }
+
+  $("reloadBtn").addEventListener("click", load);
+  $("windowSel").addEventListener("change", load);
+  $("mailBtn").addEventListener("click", async () => {
+    const b = $("mailBtn"); b.disabled = true; b.textContent = "✉ Checking…";
+    try {
+      const r = await fetch("/api/correspondence/scan", { method: "POST" });
+      const j = await r.json();
+      b.textContent = j.ok ? `✉ ${j.added} new` : "✉ " + (j.error || "check failed");
+    } catch (e) { b.textContent = "✉ check failed"; }
+    finally { setTimeout(() => { b.disabled = false; b.textContent = "✉ Check email now"; }, 2500); load(); }
+  });
+  let rt; window.addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(() => DATA && render(), 150); });
+  load();
+</script>
+</body>
+</html>

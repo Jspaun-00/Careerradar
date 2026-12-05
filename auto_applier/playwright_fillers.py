@@ -90,10 +90,15 @@ def parse_greenhouse_slug_and_id(url: str, company: str = "") -> Tuple[Optional[
     - https://grnh.se/6l0r4c4s7us (follows redirect to resolve slug & gh_jid)
     """
     target_url = url or ""
+    seen_urls = [target_url]
     if "grnh.se/" in target_url.lower():
         try:
+            class _Record(urllib.request.HTTPRedirectHandler):
+                def redirect_request(self, req, fp, code, msg, headers, newurl):
+                    seen_urls.append(newurl)
+                    return super().redirect_request(req, fp, code, msg, headers, newurl)
             req = urllib.request.Request(target_url, headers={"User-Agent": "Mozilla/5.0"})
-            with urllib.request.urlopen(req, timeout=8) as resp:
+            with urllib.request.build_opener(_Record).open(req, timeout=8) as resp:
                 target_url = resp.url or target_url
         except Exception:
             pass
@@ -130,9 +135,50 @@ def parse_greenhouse_slug_and_id(url: str, company: str = "") -> Tuple[Optional[
             "catonetworks": "catonetworks",
             "cockroachlabs": "cockroachlabs",
         }
-        return domain_map.get(slug_guess, slug_guess or None), jid
+        if slug_guess in domain_map:
+            return domain_map[slug_guess], jid
+        found = _probe_greenhouse_board(_greenhouse_slug_candidates(slug_guess, seen_urls + [target_url]), jid)
+        return found or slug_guess or None, jid
 
     return None, None
+
+
+_HOST_NOISE = {"www", "careers", "career", "jobs", "job", "apply", "com", "io", "co", "ai", "net", "org", "us", "inc", "hq"}
+
+
+def _greenhouse_slug_candidates(slug_guess: str, urls) -> List[str]:
+    """Board-name guesses for a corporate ?gh_jid= page: company name, then every host the link passed through
+    (fiber.google.com -> googlefiber / fibergoogle)."""
+    cands: List[str] = []
+    def add(c):
+        c = re.sub(r"[^a-z0-9]", "", (c or "").lower())
+        if c and c not in cands:
+            cands.append(c)
+    add(slug_guess)
+    for u in urls:
+        host = urllib.parse.urlparse(u or "").netloc.lower().split(":")[0]
+        parts = [p for p in host.split(".") if p and p not in _HOST_NOISE]
+        if parts:
+            add("".join(reversed(parts)))
+            add("".join(parts))
+            for p in parts:
+                add(p)
+    if slug_guess:
+        add(slug_guess + "inc")
+    return cands[:8]
+
+
+def _probe_greenhouse_board(candidates: List[str], job_id: str) -> Optional[str]:
+    """First board slug whose public Job Board API knows this job id (a few quick GETs, only when the guess is unknown)."""
+    for slug in candidates:
+        try:
+            req = urllib.request.Request(f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs/{job_id}", headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                if resp.status == 200:
+                    return slug
+        except Exception:
+            continue
+    return None
 
 
 def fetch_greenhouse_api_schema(board_slug: str, job_id: str) -> Tuple[bool, Dict[str, Dict[str, Any]], str]:

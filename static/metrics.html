@@ -187,9 +187,9 @@
           <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M3 13V8M8 13V3M13 13V6"/></svg>
           Metrics &amp; replies
         </a>
-        <a class="nav-item" href="/auto-applier/staged_review_dashboard.html" target="_blank" rel="noopener">
+        <a class="nav-item" href="/staged">
           <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M2.5 9.5 4 3h8l1.5 6.5V13h-11z"/><path d="M2.5 9.5h3.2l.8 1.5h3l.8-1.5h3.2"/></svg>
-          Staged applications <span class="ext">↗</span>
+          Staged applications
         </a>
       </nav>
 
@@ -236,38 +236,25 @@
 
   <div class="grid2">
     <div class="card">
-      <h2>Resumes built per day</h2>
-      <p class="sub">Tailored resume PDFs, by the day each was last built.</p>
-      <div class="chart" id="resumeChart"></div>
+      <h2>How fast rejections come</h2>
+      <p class="sub" id="rejSub">Time from the auto-submit to the company&rsquo;s rejection email.</p>
+      <div class="chart" id="rejChart"></div>
     </div>
     <div class="card">
-      <h2>Replies</h2>
-      <p class="sub" id="mailSub">From your inbox (read-only).</p>
-      <div class="chart" id="funnelChart"></div>
+      <h2>Still waiting</h2>
+      <p class="sub" id="waitSub">Auto-submitted applications with no rejection or next step yet, by how long ago they went in.</p>
+      <div class="chart" id="waitChart"></div>
     </div>
   </div>
 
   <div class="grid2">
-    <div class="card">
-      <h2>Applications by ATS</h2>
-      <p class="sub">Where every application on record went. "Unknown" = applied before the job left the database.</p>
-      <div class="chart" id="atsChart"></div>
-    </div>
     <div class="card">
       <h2>Auto-apply success by ATS</h2>
       <p class="sub">Share of jobs the applier submitted. A job that failed, was retried and then went through counts once, as a success.</p>
       <div class="chart" id="successChart"></div>
     </div>
-  </div>
-
-  <div class="grid2">
     <div class="card">
-      <h2>Top companies</h2>
-      <p class="sub" id="companySub">Applications per company.</p>
-      <div class="chart" id="companyChart"></div>
-    </div>
-    <div class="card">
-      <h2>Auto-apply run outcomes</h2>
+      <h2>What stopped the applier</h2>
       <p class="sub">Every attempt, retries included, by how it ended.</p>
       <div class="chart" id="outcomeChart"></div>
     </div>
@@ -321,6 +308,7 @@
     if (text !== undefined && text !== null) n.textContent = String(text);
     return n;
   };
+  const days = (h) => h < 48 ? `${Math.round(h)} hours` : `${(h / 24).toFixed(1)} days`;
   const fmt = (n) => (n === null || n === undefined) ? "—" : Number(n).toLocaleString();
   const pct = (x) => (x === null || x === undefined) ? "—" : `${Math.round(x * 100)}%`;
   const shortDay = (iso) => { const [, m, d] = iso.split("-"); return `${Number(m)}/${Number(d)}`; };
@@ -477,41 +465,37 @@
     $("firstDay").textContent = k.first_dated_day ? longDay(k.first_dated_day) : "—";
 
     const wk = k.this_week - k.last_week;
+    const tm = m.timing || null, rj = tm && tm.rejection;
     $("tiles").replaceChildren(
       tile("Applications", fmt(k.applications), `${fmt(k.auto_submitted)} auto · ${fmt(k.manual)} by hand`),
-      tile("Avg per day (14 days)", fmt(k.avg_per_day_14d), `${fmt(k.avg_per_active_day)} on days you applied`),
       tile("This week", fmt(k.this_week), `${wk >= 0 ? "+" : ""}${wk} vs last week (${fmt(k.last_week)})`),
-      tile("Resumes built", fmt(k.resumes_generated), `${fmt(k.resumes_this_week)} this week`),
+      tile("Avg per day (14 days)", fmt(k.avg_per_day_14d), `${fmt(k.avg_per_active_day)} on days you applied`),
       tile("Auto-apply success", pct(k.job_success_rate ?? k.run_success_rate),
         k.jobs_attempted != null ? `${fmt(k.jobs_submitted)} of ${fmt(k.jobs_attempted)} jobs submitted` : `${fmt(k.auto_runs)} live runs`,
         k.email_confirmed != null ? `${fmt(k.email_confirmed)} confirmed by email · ${pct(k.run_success_rate)} per attempt` : null),
       tile("Heard back", fmt(k.heard_back), `${pct(k.response_rate)} of applications`),
+      tile("Rejections", fmt(k.rejections), rj && rj.n ? `${fmt(rj.within_24h)} of ${fmt(rj.n)} timed came within 24 hours` : `${fmt(k.awaiting)} receipts, no answer yet`),
+      tile("Typical time to rejection", rj && rj.median_hours != null ? days(rj.median_hours) : "—", rj && rj.n ? `median of ${fmt(rj.n)} timed rejections` : "no timed rejections yet"),
       tile("Interviews", fmt(k.interviews), `${fmt(k.assessments)} assessment${k.assessments === 1 ? "" : "s"} · ${fmt(k.offers)} offers`),
-      tile("Rejections", fmt(k.rejections), `${fmt(k.awaiting)} receipts, no answer yet`),
     );
 
     const d = m.daily;
     columnChart($("dailyChart"), d.days, [{ name: "auto-submitted", color: c1, values: d.auto }, { name: "marked by hand", color: c2, values: d.manual }]);
-    table($("dailyTable"), ["Day", "Auto-submitted", "By hand", "Resumes built"],
-      d.days.map((day, i) => [longDay(day), d.auto[i], d.manual[i], d.resumes[i]]).reverse(), [1, 2, 3]);
-    columnChart($("resumeChart"), d.days, [{ name: "resumes built", color: c3, values: d.resumes }], 170);
+    table($("dailyTable"), ["Day", "Auto-submitted", "By hand"],
+      d.days.map((day, i) => [longDay(day), d.auto[i], d.manual[i]]).reverse(), [1, 2]);
+    if (tm) {
+      const rcpt = tm.receipt;
+      $("rejSub").textContent = `Time from the auto-submit to the company's rejection email (${fmt(rj.n)} timed). ` +
+        `Receipts are near-instant: ${fmt(rcpt.within_1h)} of ${fmt(rcpt.n)} arrived within an hour.`;
+      hbarChart($("rejChart"), rj.buckets.map(([b, n]) => ({ label: b, value: n, unit: "rejections" })), c2, { aria: "Time to rejection", empty: "No timed rejections yet." });
+      const totalWait = tm.waiting.reduce((a, [, n]) => a + n, 0);
+      $("waitSub").textContent = `${fmt(totalWait)} of ${fmt(tm.timed_submissions)} auto-submitted applications have no rejection or next step yet, by how long ago they went in.`;
+      hbarChart($("waitChart"), tm.waiting.map(([b, n]) => ({ label: b, value: n, unit: "applications" })), c1, { aria: "Applications still waiting" });
+    } else {
+      ["rejChart", "waitChart"].forEach(id => $(id).replaceChildren(el("p", { class: "sub" }, "Needs the email check (Check email now).")));
+    }
 
-    const sc = c.status_counts || {};
-    $("mailSub").textContent = c.error ? `Email summary unavailable: ${c.error}` :
-      `Furthest stage per application, from ${fmt(c.messages_considered || 0)} emails (read-only).`;
-    hbarChart($("funnelChart"), [
-      { label: "Applications", value: k.applications },
-      { label: "Heard back", value: k.heard_back, extra: pct(k.response_rate) + " of applications" },
-      { label: "Rejected", value: sc.rejected || 0 },
-      { label: "Assessment", value: sc.assessment || 0 },
-      { label: "Interview", value: k.interviews, extra: "reached an interview, including any later rejected" },
-      { label: "Offer", value: sc.offer || 0 },
-    ], c1, { aria: "Replies funnel" });
-
-    hbarChart($("atsChart"), m.by_ats.map(([a, n]) => ({ label: a, value: n, unit: "applications" })), c1, { aria: "Applications by ATS" });
     hbarChart($("successChart"), m.run_success_by_ats.map(([a, s, r]) => ({ label: a, value: r ? s / r : 0, display: `${Math.round(100 * s / r)}% · ${s}/${r}`, extra: `${s} of ${r} jobs submitted` })), c1, { max: 1, track: true, valW: 92, aria: "Auto-apply success by ATS" });
-    $("companySub").textContent = `Applications per company (top 15 of ${fmt(m.companies_total)}).`;
-    hbarChart($("companyChart"), m.by_company.map(([co, n]) => ({ label: co, value: n, unit: "applications" })), c1, { aria: "Top companies" });
     hbarChart($("outcomeChart"), m.run_outcomes.map(([s, n]) => ({ label: OUTCOME_LABEL[s] || s.replace(/_/g, " "), value: n, unit: "attempts",
       color: s === "submitted" ? c1 : c2 })), c1, { aria: "Run outcomes" });
 

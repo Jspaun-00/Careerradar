@@ -84,6 +84,67 @@ def _resume_days(resume_dir: str) -> List[date]:
     return days
 
 
+def _aware(ts: Any) -> Optional[datetime]:
+    try:
+        dt = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+    except Exception:
+        return None
+    return dt if dt.tzinfo else dt.astimezone()
+
+
+REPLY_BUCKETS = [("Under 24 hours", 24), ("1-3 days", 72), ("3-7 days", 168), ("1-2 weeks", 336), ("2+ weeks", None)]
+WAIT_BUCKETS = [("Under 1 week", 7), ("1-2 weeks", 14), ("2-4 weeks", 28), ("4+ weeks", None)]
+
+
+def _bucket(value: float, buckets) -> str:
+    for name, limit in buckets:
+        if limit is None or value < limit:
+            return name
+    return buckets[-1][0]
+
+
+def _reply_timing(job_runs: Dict[str, List[Dict[str, Any]]], mail_messages: List[Dict[str, Any]], now: datetime) -> Dict[str, Any]:
+    """Hours from an auto-submit to the company's first receipt / rejection / next step, matched by company:
+    each email goes to that company's latest submission before it. Hand-marked applications have no time, so they
+    are left out. Also how long the submissions with no answer yet have been waiting."""
+    from correspondence import norm_company
+    subs = []  # (company, submitted_at, job key)
+    for k, rs in job_runs.items():
+        sub = sorted((x for x in rs if x.get("status") == SUBMITTED), key=lambda x: str(x.get("ts")))
+        at = _aware(sub[0].get("ts")) if sub else None
+        if at:
+            subs.append((norm_company(sub[0].get("company") or ""), at, k))
+    by_co: Dict[str, List[Tuple[datetime, str]]] = defaultdict(list)
+    for co, at, k in subs:
+        by_co[co].append((at, k))
+    first: Dict[Tuple[str, str], float] = {}  # (job key, kind) -> hours to the first such email
+    for m in mail_messages:
+        cat = m.get("category")
+        kind = {"received": "receipt", "rejected": "rejection", "interview": "next_step", "assessment": "next_step", "offer": "next_step"}.get(cat)
+        md = _aware(m.get("date"))
+        if not kind or not md:
+            continue
+        prior = [(at, k) for at, k in by_co.get(norm_company(m.get("company") or ""), []) if at <= md]
+        if not prior:
+            continue
+        at, k = max(prior)
+        h = (md - at).total_seconds() / 3600
+        first[(k, kind)] = min(h, first.get((k, kind), h))
+    def stats(kind: str) -> Dict[str, Any]:
+        hrs = sorted(h for (k, kd), h in first.items() if kd == kind)
+        mid = (hrs[len(hrs) // 2] if len(hrs) % 2 else (hrs[len(hrs) // 2 - 1] + hrs[len(hrs) // 2]) / 2) if hrs else None
+        return {"n": len(hrs), "median_hours": round(mid, 1) if mid is not None else None,
+                "within_24h": sum(h < 24 for h in hrs), "within_1h": sum(h < 1 for h in hrs),
+                "buckets": [[name, sum(1 for h in hrs if _bucket(h, REPLY_BUCKETS) == name)] for name, _ in REPLY_BUCKETS]}
+    answered = {k for (k, kd) in first if kd in ("rejection", "next_step")}
+    waiting = Counter()
+    for co, at, k in subs:
+        if k not in answered:
+            waiting[_bucket((now - at).total_seconds() / 86400, WAIT_BUCKETS)] += 1
+    return {"receipt": stats("receipt"), "rejection": stats("rejection"), "next_step": stats("next_step"),
+            "waiting": [[name, waiting.get(name, 0)] for name, _ in WAIT_BUCKETS], "timed_submissions": len(subs)}
+
+
 def _series(counter: Counter, days: List[date]) -> List[int]:
     return [int(counter.get(d, 0)) for d in days]
 
@@ -140,8 +201,7 @@ def compute(today: Optional[date] = None, window_days: int = 30, ledger_path: st
     dated_apps = auto_by_day + manual_by_day
     first_dated = min(dated_apps) if dated_apps else today
     # the chart starts when dated logging began: earlier days are unknown, not zero (at least 7 days shown)
-    first_any = min([first_dated] + [d for d in resume_days if d <= today])
-    start = max(today - timedelta(days=window_days - 1), min(first_any, today - timedelta(days=6)))
+    start = max(today - timedelta(days=window_days - 1), min(first_dated, today - timedelta(days=6)))
     days = [start + timedelta(days=i) for i in range((today - start).days + 1)]
     span = max(1, (today - first_dated).days + 1)
     last14 = window_sum(dated_apps, today - timedelta(days=13), today)
@@ -206,6 +266,8 @@ def compute(today: Optional[date] = None, window_days: int = 30, ledger_path: st
                 email_confirmed += int(any(d >= day for d in mail_days.get(norm_company(sub[0].get("company") or ""), [])))
     heard = correspondence.get("heard_back") or 0
 
+    timing = _reply_timing(job_runs, mail_messages, datetime.now().astimezone()) if mail_messages is not None else None
+
     return {
         "generated": datetime.now().astimezone().isoformat(timespec="seconds"),
         "kpis": {
@@ -237,6 +299,7 @@ def compute(today: Optional[date] = None, window_days: int = 30, ledger_path: st
         },
         "daily": {"days": [d.isoformat() for d in days], "auto": _series(auto_by_day, days),
                   "manual": _series(manual_by_day, days), "resumes": _series(resumes_by_day, days)},
+        "timing": timing,
         "by_company": by_company.most_common(15),
         "companies_total": len(by_company),
         "by_ats": by_ats.most_common(),
@@ -246,11 +309,12 @@ def compute(today: Optional[date] = None, window_days: int = 30, ledger_path: st
         "notes": [
             "Applications = every job marked Applied (ledger) plus every auto-submitted run.",
             f"{undated} applications were recorded before dated logging began and have no date, so they count in totals but not in the daily chart.",
-            "Resume dates are each PDF's last build; a rebuilt resume moves to its newest day.",
             "Auto-apply success counts each job once: a job that failed, was retried and then went through is a success. "
             "Per attempt (retries included) the rate is lower; the run-outcome chart shows every attempt.",
             "Confirmed by email = the company sent mail (receipt, rejection, interview, task) on or after the submit day. "
             "Some Workday sites send no receipt, so unconfirmed does not mean not submitted.",
+            "Reply times are measured from the auto-submit to the first email of each kind from that company (the latest "
+            "submission there before the email). Applications marked by hand have no submit time, so they are not timed.",
             "Auto-run history before 2026-12-05 comes from run_history.json, which keeps only the last 200 runs.",
         ],
     }

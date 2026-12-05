@@ -1,0 +1,408 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Career Radar · Staged applications</title>
+  <link rel="icon" href="/static/radar-mark.svg" type="image/svg+xml" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/themes.css" />
+  <style>
+
+    /* Chart roles: teal and orange for the stacked pair (a colorblind-safe cool/warm split), gold for the single series. */
+    :root, [data-theme="dark"], [data-theme="cyberpunk"] {
+      --series-1: #3fb6c6; --series-2: #f28c38; --series-3: #f2b630;
+      --grid: rgba(255, 255, 255, 0.08); --tip-bg: #0d0f12;
+    }
+    [data-theme="light"], [data-theme="minimal-gray"] {
+      --series-1: #0f7285; --series-2: #c2540a; --series-3: #d99a0b;
+      --grid: rgba(0, 0, 0, 0.08); --tip-bg: #ffffff;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; min-width: 0; }
+    body { background: var(--bg); color: var(--text); font: 13.5px/1.45 Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; font-feature-settings: "cv11", "ss01"; -webkit-font-smoothing: antialiased; overflow-x: clip; }
+    .hidden { display: none !important; }
+    /* Shell */
+    .shell { display: grid; grid-template-columns: 248px minmax(0, 1fr); min-height: 100vh; }
+    .sidebar {
+      position: sticky; top: 0; height: 100vh; overflow-y: auto;
+      background: var(--sidebar); border-right: 1px solid var(--border);
+      display: flex; flex-direction: column; gap: 20px; padding: 18px 14px 16px;
+    }
+    .main { padding: 20px 24px 40px; display: flex; flex-direction: column; gap: 14px; }
+
+    /* Brand */
+    .brand { display: flex; align-items: center; gap: 10px; padding: 0 6px; text-decoration: none; color: var(--text); }
+    .brand-mark { width: 32px; height: 32px; }
+    .brand-name { font-size: 15px; font-weight: 700; letter-spacing: -0.01em; line-height: 1.15; }
+    .brand-sub { font-size: 12px; color: var(--muted); font-weight: 500; }
+
+    /* Sidebar groups */
+    .nav-group { display: flex; flex-direction: column; gap: 2px; }
+    .nav-label { font-size: 12px; font-weight: 600; color: var(--muted); padding: 0 8px 6px; }
+    .nav-item {
+      display: flex; align-items: center; gap: 10px; width: 100%;
+      padding: 7px 8px; border-radius: var(--radius-sm); border: 1px solid transparent;
+      background: transparent; color: var(--text); font: inherit; font-weight: 500;
+      text-decoration: none; text-align: left; cursor: pointer; justify-content: flex-start; height: auto;
+    }
+    .nav-item svg { color: var(--muted); }
+    .nav-item:hover { background: var(--btn-hover); }
+    .nav-item.active, .nav-item[aria-pressed="true"] { background: var(--panel-secondary); border-color: var(--border); }
+    .nav-item.active svg, .nav-item[aria-pressed="true"] svg { color: var(--accent-fg); }
+    .nav-item .count { margin-left: auto; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .nav-item .ext { margin-left: auto; color: var(--muted); font-size: 12px; }
+    .nav-item.danger { color: var(--danger); }
+    .nav-item.danger svg { color: var(--danger); }
+    .scan-box { display: flex; flex-direction: column; gap: 8px; padding: 10px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel); }
+    .scan-box select { width: 100%; }
+    .hub-list { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
+    .hub-list button { justify-content: center; padding: 6px 4px; font-size: 12.5px; }
+    .hub-list button.wide { grid-column: 1 / -1; }
+    .sidebar-foot { margin-top: auto; display: flex; flex-direction: column; gap: 8px; padding-top: 12px; border-top: 1px solid var(--border); }
+    .sidebar-foot select { width: 100%; }
+
+    /* Controls */
+    button, .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      height: 32px; padding: 0 12px; cursor: pointer;
+      border: 1px solid var(--border-strong); background: var(--btn-bg); color: var(--text);
+      border-radius: var(--radius-sm); font: inherit; font-size: 13px; font-weight: 500; white-space: nowrap;
+      text-decoration: none; transition: background 0.12s, border-color 0.12s, color 0.12s;
+    }
+    button:hover, .btn:hover { background: var(--btn-hover); }
+    button:focus-visible, .btn:focus-visible, .nav-item:focus-visible, select:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 1px; }
+    button:disabled { opacity: 0.6; cursor: default; }
+    button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
+    button.primary:hover { filter: brightness(1.06); background: var(--accent); }
+    button.ghost, .btn.ghost { background: transparent; border-color: transparent; color: var(--muted); }
+    button.ghost:hover, .btn.ghost:hover { background: var(--btn-hover); color: var(--text); }
+    button.city-btn { background: var(--btn-bg); }
+    input, select, textarea {
+      background: var(--input-bg); border: 1px solid var(--border-strong); color: var(--text);
+      border-radius: var(--radius-sm); font: inherit; font-size: 13px; transition: border-color 0.12s;
+    }
+    input, select { height: 32px; padding: 0 10px; }
+    textarea { padding: 10px 12px; line-height: 1.5; }
+    select { padding-right: 28px; appearance: none; -webkit-appearance: none; cursor: pointer;
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%238a93a1' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+      background-repeat: no-repeat; background-position: right 10px center; }
+    input:focus, select:focus, textarea:focus { border-color: var(--border-focus); outline: none; }
+    input::placeholder, textarea::placeholder { color: var(--muted); }
+
+    .container { max-width: 1640px; width: 100%; display: grid; gap: 14px; }
+    .card { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px 18px; box-shadow: var(--shadow); }
+    .row-between { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+    .page-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+    h1 { font-size: 24px; letter-spacing: -0.02em; font-weight: 700; line-height: 1.15; }
+    h2 { font-size: 15px; font-weight: 600; margin-bottom: 2px; }
+    .sub { color: var(--muted); font-size: 12.5px; }
+    a { color: var(--link-color); text-decoration: none; }
+    button:disabled { cursor: progress; }
+    .btn-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    .tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); background: var(--kpi-bg); border: 1px solid var(--border);
+      border-radius: var(--radius); box-shadow: var(--shadow); overflow: hidden; }
+    @media (max-width: 760px) { .tiles { grid-template-columns: repeat(2, 1fr); } }
+    .tile { padding: 14px 16px; border-left: 1px solid var(--border); border-top: 1px solid var(--border); margin: 0 0 -1px -1px; }
+    .tile .label { color: var(--muted); font-size: 12px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; }
+    .tile .value { font-size: 28px; font-weight: 600; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; margin-top: 4px; line-height: 1.1; }
+    .tile .note { color: var(--muted); font-size: 12.5px; margin-top: 4px; }
+    .tile .note + .note { margin-top: 0; }
+    .grid2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; }
+    @media (max-width: 900px) { .grid2 { grid-template-columns: 1fr; } }
+    .chart { position: relative; margin-top: 8px; }
+    .chart svg { display: block; width: 100%; overflow: visible; }
+    .axis { fill: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+    .bar-label { fill: var(--text); font-size: 12px; font-variant-numeric: tabular-nums; }
+    .cat-label { fill: var(--text); font-size: 12.5px; }
+    .gridline { stroke: var(--grid); stroke-width: 1; stroke-dasharray: 2 3; }
+    .baseline { stroke: var(--border-strong); stroke-width: 1; }
+    .track { fill: var(--grid); }
+    .bar-label.dim { fill: var(--muted); }
+    .hit { fill: transparent; cursor: default; }
+    .hit:focus { outline: none; }
+    g.col:focus .hit, g.col:hover .hit, g.hrow:focus .hit, g.hrow:hover .hit { fill: var(--card-hover); }
+    .legend { display: flex; gap: 14px; color: var(--muted); font-size: 12.5px; margin-top: 6px; }
+    .legend span { display: inline-flex; align-items: center; gap: 6px; }
+    .legend i { width: 10px; height: 10px; border-radius: 1px; display: inline-block; }
+    .tip { position: absolute; pointer-events: none; background: var(--tip-bg); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 7px 9px; font-size: 12.5px; box-shadow: 0 4px 14px rgba(0,0,0,.25); display: none; z-index: 5; min-width: 120px; }
+    .tip .t { color: var(--muted); margin-bottom: 3px; }
+    .tip .r { display: flex; align-items: center; gap: 6px; }
+    .tip .r b { font-variant-numeric: tabular-nums; }
+    .tip .r i { width: 8px; height: 8px; border-radius: 1px; display: inline-block; }
+    details { margin-top: 8px; }
+    summary { color: var(--muted); cursor: pointer; font-size: 12px; }
+    table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 13px; }
+    th { text-align: left; background: var(--panel-secondary); color: var(--muted); font-weight: 500; font-size: 12px; padding: 8px 10px; white-space: nowrap; }
+    td { padding: 8px 10px; border-top: 1px solid var(--border); vertical-align: top; }
+    td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+    .stage { display: inline-flex; align-items: center; gap: 7px; font-size: 12.5px; white-space: nowrap; }
+    .stage::before { content: ""; width: 8px; height: 8px; border-radius: 1px; background: var(--muted); }
+    .stage.received::before { background: var(--accent-3); }
+    .stage.assessment::before, .stage.interview::before { background: var(--accent-2); }
+    .stage.offer::before { background: var(--accent); }
+    .stage.rejected { color: var(--muted); }
+    .stage.rejected::before { background: var(--danger); }
+    .notes li { color: var(--muted); font-size: 12.5px; margin-left: 16px; }
+    .err { color: var(--danger); }
+    @media (max-width: 1000px) {
+      .shell { grid-template-columns: minmax(0, 1fr); }
+      .sidebar { position: static; height: auto; border-right: none; border-bottom: 1px solid var(--border); flex-direction: row; flex-wrap: wrap; align-items: center; }
+      .sidebar .nav-group { flex-direction: row; flex-wrap: wrap; }
+      .sidebar-foot { margin: 0 0 0 auto; border: none; padding: 0; }
+      .main { padding: 16px; }
+    }
+    .scroll { max-height: 420px; overflow: auto; }
+    .topbar { position: sticky; top: 0; z-index: 60; margin: -20px -24px 0; padding: 10px 24px; display: flex; align-items: center; gap: 12px;
+      background: var(--topbar); border-bottom: 1px solid var(--border); color: var(--text); font-size: 13px; }
+    .tb-group { display: flex; align-items: center; gap: 8px; }
+    .tb-right { margin-left: auto; }
+    .tb-crumb { color: var(--muted); text-decoration: none; } .tb-crumb:hover { color: var(--text); }
+    .tb-sep { color: var(--muted); }
+    #themeSelect { width: 150px; height: 32px; }
+    @media (max-width: 1000px) { .topbar { margin: -16px -16px 0; padding: 10px 16px; position: static; } }
+
+    /* Staged applications */
+    .seg { display: inline-flex; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); overflow: hidden; }
+    .seg button { height: 30px; border: none; border-left: 1px solid var(--border-strong); border-radius: 0; font-size: 12.5px; }
+    .seg button:first-child { border-left: none; }
+    .seg button[aria-pressed="true"] { background: var(--panel-secondary); color: var(--text); box-shadow: inset 0 -2px 0 var(--accent); }
+    .seg .n { color: var(--muted); font-variant-numeric: tabular-nums; }
+    .app { padding: 0; }
+    .app-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px 16px; padding: 14px 18px; align-items: start; }
+    .app-title { font-size: 15px; font-weight: 600; line-height: 1.3; }
+    .app-title .co { color: var(--muted); font-weight: 500; }
+    .app-meta { display: flex; flex-wrap: wrap; gap: 4px 14px; color: var(--muted); font-size: 12.5px; margin-top: 4px; }
+    .app-meta b { color: var(--text); font-weight: 500; }
+    .st { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; }
+    .st::before { content: ""; width: 8px; height: 8px; border-radius: 1px; background: var(--accent-3); }
+    .st.stuck::before { background: var(--accent-2); }
+    .app-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+    .app-actions a.btn { height: 30px; font-size: 12.5px; }
+    .app-actions button { height: 30px; font-size: 12.5px; }
+    .errs { margin: 0 18px 12px; padding: 10px 12px; border-left: 2px solid var(--danger); background: color-mix(in srgb, var(--danger) 8%, transparent); font-size: 12.5px; }
+    .errs li { margin-left: 16px; color: var(--text); }
+    .app-body { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(220px, 0.5fr); border-top: 1px solid var(--border); }
+    .app-body.no-shot { grid-template-columns: 1fr; }
+    .fields { max-height: 360px; overflow: auto; }
+    .fields table { margin-top: 0; }
+    .fields th { position: sticky; top: 0; }
+    .fields td.v { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: var(--text); word-break: break-word; }
+    .fields td.t { color: var(--muted); font-size: 12px; white-space: nowrap; }
+    .shot { border-left: 1px solid var(--border); padding: 10px; max-height: 360px; overflow: auto; background: var(--panel-secondary); }
+    .shot img { width: 100%; display: block; border: 1px solid var(--border); cursor: zoom-in; }
+    .shot .cap { font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+    .empty { padding: 28px 18px; color: var(--muted); }
+    .lightbox { position: fixed; inset: 0; background: rgba(5, 7, 10, 0.82); z-index: 9999; overflow: auto; padding: 24px; display: flex; justify-content: center; align-items: flex-start; cursor: zoom-out; }
+    .lightbox img { max-width: min(1200px, 100%); border: 1px solid var(--border-strong); }
+    @media (max-width: 900px) { .app-body { grid-template-columns: 1fr; } .shot { border-left: none; border-top: 1px solid var(--border); } .app-head { grid-template-columns: 1fr; } .app-actions { justify-content: flex-start; } }
+  </style>
+</head>
+<body>
+<div class="shell">
+  <aside class="sidebar">
+      <a class="brand" href="/" title="Career Radar">
+        <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
+          <rect width="32" height="32" rx="2" fill="var(--accent)"/><circle cx="16" cy="16" r="10.5" fill="none" stroke="var(--accent-ink)" stroke-width="1.6" opacity="0.4"/><circle cx="16" cy="16" r="5.75" fill="none" stroke="var(--accent-ink)" stroke-width="1.6" opacity="0.65"/><path d="M16 16 L16 5.5 A10.5 10.5 0 0 1 23.42 8.58 Z" fill="var(--accent-ink)" opacity="0.28"/><path d="M16 16 L23.42 8.58" stroke="var(--accent-ink)" stroke-width="2" stroke-linecap="round"/><circle cx="16" cy="16" r="1.7" fill="var(--accent-ink)"/><circle cx="18.9" cy="8.6" r="1.9" fill="var(--accent-ink)"/>
+        </svg>
+        <span>
+          <span class="brand-name">Career Radar</span><br />
+          <span class="brand-sub">Direct ATS scanner</span>
+        </span>
+      </a>
+
+      <nav class="nav-group" aria-label="Pages">
+        <a class="nav-item" href="/">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M2 6h12M6 6v7.5"/></svg>
+          Jobs
+        </a>
+        <a class="nav-item" href="/metrics">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M3 13V8M8 13V3M13 13V6"/></svg>
+          Metrics &amp; replies
+        </a>
+        <a class="nav-item active" href="/staged" aria-current="page">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M2.5 9.5 4 3h8l1.5 6.5V13h-11z"/><path d="M2.5 9.5h3.2l.8 1.5h3l.8-1.5h3.2"/></svg>
+          Staged applications
+        </a>
+      </nav>
+
+  </aside>
+<main class="main">
+  <header class="topbar" aria-label="Display">
+    <div class="tb-group"><a class="tb-crumb" href="/">Jobs</a><span class="tb-sep">/</span><span>Staged applications</span></div>
+    <div class="tb-group tb-right">
+      <select id="themeSelect" title="Theme">
+        <option value="dark">Theme: Dark</option>
+        <option value="light">Theme: Light</option>
+        <option value="minimal-gray">Theme: Gray</option>
+        <option value="cyberpunk">Theme: Neon</option>
+      </select>
+    </div>
+  </header>
+<div class="container">
+  <header class="page-head">
+    <div>
+      <h1>Staged applications</h1>
+      <p class="sub" id="genText">Loading…</p>
+    </div>
+    <div class="btn-row">
+      <div class="seg" role="group" aria-label="Show">
+        <button data-g="ready" aria-pressed="true">Ready for review <span class="n" id="nReady">0</span></button>
+        <button data-g="stuck" aria-pressed="false">Stopped early <span class="n" id="nStuck">0</span></button>
+        <button data-g="all" aria-pressed="false">All</button>
+      </div>
+      <button id="reloadBtn" class="primary">Refresh</button>
+    </div>
+  </header>
+  <div id="list" style="display:grid; gap:14px;"></div>
+  <div class="card">
+    <h2>What is listed here</h2>
+    <ul class="notes">
+      <li><b>Ready for review</b>: the applier filled the form and stopped at the review page on purpose (Fill only / drafts). Nothing was submitted.</li>
+      <li><b>Stopped early</b>: a live run that did not finish (a question it could not answer, a sign-in or rate limit, an error) in the last <span id="stuckDays">21</span> days.</li>
+      <li>A job leaves this list once it is marked Applied or a later run submits it. Built from the applier&rsquo;s run history (last 200 runs).</li>
+    </ul>
+  </div>
+</div>
+</main>
+</div>
+
+<script>
+  "use strict";
+  const theme = localStorage.getItem("careerScannerTheme") || "dark";
+  document.documentElement.setAttribute("data-theme", theme);
+  const themeSel = document.getElementById("themeSelect");
+  themeSel.value = theme;
+  themeSel.addEventListener("change", () => {
+    document.documentElement.setAttribute("data-theme", themeSel.value);
+    localStorage.setItem("careerScannerTheme", themeSel.value);
+    localStorage.setItem("careerRadarTheme", themeSel.value);
+  });
+  const $ = (id) => document.getElementById(id);
+  const el = (tag, attrs = {}, text) => {
+    const n = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+    if (text !== undefined && text !== null) n.textContent = String(text);
+    return n;
+  };
+  const safeUrl = (u) => /^https?:\/\//i.test(u || "") ? u : "#";
+  const STATUS = { staged_ready: "Ready for review", validation_blocked: "Form question blocked", submit_attempted: "Submit not confirmed",
+    skipped_cover_letter_required: "Needs cover letter", auth_failed: "Sign-in failed", error: "Error", rate_limited: "Rate limited" };
+  const ATS = { greenhouse: "Greenhouse", workday: "Workday", ashby: "Ashby", lever: "Lever", smartrecruiters: "SmartRecruiters" };
+  let DATA = null, GROUP = sessionStorage.getItem("stagedGroup") || "ready";
+
+  function when(ts) {
+    if (!ts) return "";
+    const d = new Date(ts);
+    return d.toLocaleDateString(undefined, { month: "short", day: "numeric" }) + ", " + d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+  }
+
+  function card(it, idx) {
+    const c = el("article", { class: "card app" });
+    const head = el("div", { class: "app-head" });
+    const left = el("div");
+    const t = el("div", { class: "app-title" });
+    t.append(el("span", {}, it.title), el("span", { class: "co" }, ` · ${it.company}`));
+    const meta = el("div", { class: "app-meta" });
+    meta.append(el("span", { class: `st ${it.group}` }, STATUS[it.status] || it.status));
+    meta.append(el("span", {}, ATS[(it.ats || "").toLowerCase()] || it.ats || "Unknown ATS"));
+    meta.append(el("span", {}, when(it.timestamp)));
+    const f = el("span"); f.append(el("b", {}, String(it.fields.length)), document.createTextNode(" fields filled")); meta.append(f);
+    if (it.resume) { const r = el("span", { title: it.resume_source }); r.append(document.createTextNode("Resume "), el("b", {}, it.resume)); meta.append(r); }
+    left.append(t, meta);
+    const act = el("div", { class: "app-actions" });
+    const open = el("a", { class: "btn", href: safeUrl(it.url), target: "_blank", rel: "noopener" }, "Open portal ↗");
+    act.append(open);
+    if (it.group === "ready") {
+      const ext = el("a", { class: "btn", href: safeUrl(it.url) === "#" ? "#" : it.url + "#cr_auto=submit", target: "_blank", rel: "noopener",
+        title: "Opens the portal with the Chrome extension set to finish and submit" }, "Submit via extension ↗");
+      const go = el("button", { class: "primary", id: `approve_${idx}` }, "Approve & submit");
+      go.addEventListener("click", () => approve(it, go));
+      act.append(ext, go);
+    }
+    head.append(left, act);
+    c.append(head);
+    if (it.errors.length || it.skipped.length) {
+      const box = el("div", { class: "errs" });
+      box.append(el("b", {}, it.errors.length ? `${it.errors.length} issue${it.errors.length === 1 ? "" : "s"}` : `${it.skipped.length} field${it.skipped.length === 1 ? "" : "s"} skipped`));
+      const ul = el("ul");
+      it.errors.slice(0, 6).forEach(e => ul.append(el("li", {}, e)));
+      if (!it.errors.length) it.skipped.slice(0, 6).forEach(s => ul.append(el("li", {}, s)));
+      box.append(ul); c.append(box);
+    }
+    const body = el("div", { class: "app-body" + (it.screenshot ? "" : " no-shot") });
+    const fw = el("div", { class: "fields" });
+    const tbl = el("table"), th = el("thead"), tr = el("tr");
+    ["Question", "Answer", "Field"].forEach(h => tr.append(el("th", {}, h)));
+    th.append(tr); tbl.append(th);
+    const tb = el("tbody");
+    if (!it.fields.length) { const r = el("tr"); r.append(el("td", { colspan: 3, class: "t" }, "No fields recorded.")); tb.append(r); }
+    it.fields.forEach(fl => { const r = el("tr"); r.append(el("td", {}, fl.label || ""), el("td", { class: "v" }, fl.value ?? ""), el("td", { class: "t" }, fl.type || "")); tb.append(r); });
+    tbl.append(tb); fw.append(tbl); body.append(fw);
+    if (it.screenshot) {
+      const s = el("div", { class: "shot" });
+      s.append(el("div", { class: "cap" }, "Form as filled (click to enlarge)"));
+      const img = el("img", { src: it.screenshot, alt: `Filled form, ${it.company}`, loading: "lazy" });
+      img.addEventListener("click", () => lightbox(it.screenshot));
+      s.append(img); body.append(s);
+    }
+    c.append(body);
+    return c;
+  }
+
+  function lightbox(src) {
+    const lb = el("div", { class: "lightbox", role: "dialog", "aria-label": "Screenshot" });
+    lb.append(el("img", { src, alt: "" }));
+    const close = () => { lb.remove(); document.removeEventListener("keydown", esc); };
+    const esc = (e) => { if (e.key === "Escape") close(); };
+    lb.addEventListener("click", close); document.addEventListener("keydown", esc);
+    document.body.append(lb);
+  }
+
+  async function approve(it, btn) {
+    if (!confirm(`Submit the application for real?\n\n${it.company} · ${it.title}\n\nThe applier reopens the form, fills it and presses Submit.`)) return;
+    btn.disabled = true; btn.textContent = "Submitting…";
+    try {
+      const res = await fetch("/api/auto-apply-by-url", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url: it.original_url || it.url, company: it.company, title: it.title, submit_mode: "submit" }) });
+      const d = await res.json();
+      const st = (d.report && d.report.status) || d.status || "done";
+      btn.textContent = st === "submitted" ? "Submitted" : (STATUS[st] || st);
+      if (st === "submitted") setTimeout(load, 1500);
+    } catch (e) { btn.textContent = "Failed"; }
+    finally { btn.disabled = false; }
+  }
+
+  function render() {
+    const list = $("list"); list.replaceChildren();
+    document.querySelectorAll(".seg button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.g === GROUP)));
+    const items = DATA.items.filter(x => GROUP === "all" || x.group === GROUP);
+    if (!items.length) {
+      list.append(el("div", { class: "card empty" }, GROUP === "ready" ? "No drafts waiting. Use Fill only on a job to stage one." : "Nothing here."));
+      return;
+    }
+    items.forEach((it, i) => list.append(card(it, i)));
+  }
+
+  async function load() {
+    try {
+      const r = await fetch("/api/staged");
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      DATA = await r.json();
+      $("nReady").textContent = DATA.ready; $("nStuck").textContent = DATA.stuck; $("stuckDays").textContent = DATA.stuck_days;
+      $("genText").textContent = `${DATA.ready} ready for review · ${DATA.stuck} stopped early · updated ${new Date().toLocaleTimeString()}`;
+      render();
+    } catch (e) {
+      $("genText").replaceChildren(el("span", { class: "err" }, "Could not load: " + e.message));
+    }
+  }
+  document.querySelectorAll(".seg button").forEach(b => b.addEventListener("click", () => {
+    GROUP = b.dataset.g; sessionStorage.setItem("stagedGroup", GROUP); if (DATA) render();
+  }));
+  $("reloadBtn").addEventListener("click", load);
+  load();
+</script>
+</body>
+</html>

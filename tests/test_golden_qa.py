@@ -1084,6 +1084,23 @@ class TestGoldenQAAndPlumbing(unittest.TestCase):
         self.assertAlmostEqual(k["response_rate"], round(1 / 3, 3))
         self.assertEqual(sum(m["daily"]["auto"]), 1)
 
+    # --- 36b. Reply timing: each email goes to that company's latest earlier submit; unanswered ones age ---
+    def test_metrics_reply_timing(self):
+        from datetime import datetime, timezone
+        runs = {"acme::pm": [{"company": "Acme", "status": "submitted", "ts": "2026-12-01T10:00:00+00:00"}],
+                "globex::tpm": [{"company": "Globex", "status": "validation_blocked", "ts": "2026-12-01T09:00:00+00:00"},
+                                {"company": "Globex", "status": "submitted", "ts": "2026-12-01T10:00:00+00:00"}],
+                "initech::ops": [{"company": "Initech", "status": "submitted", "ts": "2026-11-10T10:00:00+00:00"}]}
+        mail = [{"company": "Acme", "category": "received", "date": "2026-12-01T10:05:00+00:00"},
+                {"company": "Acme", "category": "rejected", "date": "2026-12-01T22:00:00+00:00"},
+                {"company": "Acme", "category": "rejected", "date": "2026-12-03T22:00:00+00:00"},   # later copy: first one counts
+                {"company": "Globex", "category": "rejected", "date": "2026-11-30T10:00:00+00:00"},  # before the submit: ignored
+                {"company": "Globex", "category": "interview", "date": "2026-12-04T10:00:00+00:00"}]
+        t = metrics._reply_timing(runs, mail, datetime(2026, 12, 5, 10, tzinfo=timezone.utc))
+        self.assertEqual((t["rejection"]["n"], t["rejection"]["within_24h"], t["rejection"]["median_hours"]), (1, 1, 12.0))
+        self.assertEqual((t["receipt"]["within_1h"], t["next_step"]["n"]), (1, 1))
+        self.assertEqual(dict(t["waiting"]), {"Under 1 week": 0, "1-2 weeks": 0, "2-4 weeks": 1, "4+ weeks": 0})
+
     # --- 37. Run history appends a dated event to the (patched) event log ---
     def test_run_history_appends_event(self):
         before = len(apply_events.load())

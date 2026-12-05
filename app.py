@@ -6,7 +6,7 @@ from datetime import datetime
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Body
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 import config_env
@@ -120,7 +120,60 @@ app.mount("/auto-applier/staged_screenshots", StaticFiles(directory=_SCREENSHOTS
 
 @app.get("/auto-applier/staged_review_dashboard.html")
 def serve_review_dashboard():
-    return FileResponse(os.path.join(_APPLIER_DIR, "staged_review_dashboard.html"))
+    # the old generated file only ever showed the last test batch; the live page replaced it
+    return RedirectResponse("/staged")
+
+
+@app.get("/staged")
+def serve_staged():
+    return FileResponse("static/staged.html")
+
+
+_STAGED_OPEN = {"staged_ready"}
+_STAGED_STUCK = {"validation_blocked", "submit_attempted", "skipped_cover_letter_required", "auth_failed", "error", "rate_limited"}
+
+
+@app.get("/api/staged")
+def api_staged(stuck_days: int = 21):
+    """Applications the applier filled but did not submit, newest first: the latest run per job, minus anything
+    applied since. 'ready' = stopped at review on purpose (drafts); 'stuck' = a live run that stopped early."""
+    import json
+    from datetime import datetime, timedelta
+    import metrics
+    try:
+        with open(os.path.join(_APPLIER_DIR, "logs", "run_history.json"), "r", encoding="utf-8") as f:
+            history = json.load(f) or []
+    except Exception:
+        history = []
+    applied = {metrics._key(e.get("company"), e.get("title")) for e in metrics._ledger(metrics.LEDGER_PATH)}
+    latest = {}
+    for r in history:
+        latest[metrics._key(r.get("company"), r.get("job_title"))] = r
+    cutoff = (datetime.now() - timedelta(days=stuck_days)).isoformat()
+    out = []
+    for k, r in latest.items():
+        st = r.get("status") or ""
+        if k in applied or st not in _STAGED_OPEN | _STAGED_STUCK:
+            continue
+        if st in _STAGED_STUCK and str(r.get("timestamp") or "") < cutoff:
+            continue
+        shot = os.path.basename(r.get("screenshot_path") or "")
+        shot_ok = bool(shot) and os.path.exists(os.path.join(_SCREENSHOTS_DIR, shot))
+        out.append({
+            "group": "ready" if st in _STAGED_OPEN else "stuck",
+            "status": st, "timestamp": r.get("timestamp"), "company": r.get("company") or "", "title": r.get("job_title") or "",
+            "ats": r.get("ats") or "", "url": r.get("final_url") or r.get("original_url") or "",
+            "original_url": r.get("original_url") or "", "mode": r.get("mode") or "",
+            "resume": os.path.basename(r.get("resume_pdf") or ""), "resume_source": r.get("resume_source") or "",
+            "fields": [{k2: f.get(k2) for k2 in ("label", "value", "type")} for f in r.get("fields_filled") or []],
+            "skipped": [f.get("label") if isinstance(f, dict) else str(f) for f in r.get("fields_skipped") or []],
+            "errors": [str(e)[:300] for e in r.get("errors") or []],
+            "screenshot": f"/auto-applier/staged_screenshots/{shot}" if shot_ok else "",
+            "duration_sec": r.get("duration_sec"),
+        })
+    out.sort(key=lambda x: str(x["timestamp"] or ""), reverse=True)
+    return {"items": out, "ready": sum(x["group"] == "ready" for x in out), "stuck": sum(x["group"] == "stuck" for x in out),
+            "stuck_days": stuck_days}
 
 @app.get("/")
 def serve_dashboard():
@@ -479,7 +532,7 @@ async def api_auto_apply(payload: dict = Body(...)):
                     "errors": [],
                 },
                 "screenshot_url": "",
-                "dashboard_url": "/auto-applier/staged_review_dashboard.html",
+                "dashboard_url": "/staged",
             }
 
         # Guardrail: Per-Company Application Pacing Check
@@ -579,7 +632,7 @@ async def api_auto_apply(payload: dict = Body(...)):
         "pacing_hold_reason": pacing_hold_reason,
         "report": report,
         "screenshot_url": shot_url,
-        "dashboard_url": "/auto-applier/staged_review_dashboard.html"
+        "dashboard_url": "/staged"
     }
 
 

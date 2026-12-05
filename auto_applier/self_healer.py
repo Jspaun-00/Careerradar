@@ -274,7 +274,8 @@ class SelfHealer:
         target_text: str,
         ats: str = "greenhouse",
         company: str = "",
-        field_label: str = ""
+        field_label: str = "",
+        target_is_guess: bool = False,
     ) -> TupleResult:
         """
         Interacts with React-Select, Aria, and Shadow-DOM (SmartRecruiters <spl-select>/<spl-autocomplete>)
@@ -286,6 +287,9 @@ class SelfHealer:
            clicks it directly with Playwright's native mouse (or JS click fallback inside shadow roots).
         5. If the menu is an async search box (e.g. School*, Major*, Location), types a clean search query,
            waits for async options to load across Light + Shadow DOM, and clicks the matching option.
+
+        target_text is the caller's resolved value; pass target_is_guess=True when it is itself a guess.
+        A non-guess target_text always wins over a live-drawer QuestionEngine/Ollama guess.
 
         Sets self.last_pick_was_guess = True when the value came from a guess (Ollama pick, first
         non-negative option, first search result, or an unverified ArrowDown+Enter) so callers don't
@@ -328,7 +332,7 @@ class SelfHealer:
             const out = [];
             const seen = new Set();
             for (const el of els) {
-                const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+                const t = (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim();
                 if (!t || t.includes('✕') || t.includes('×') || el.closest('[class*="chip"], [class*="tag"], [class*="pill"], [class*="selected-value"]')) continue;
                 if (!seen.has(t)) {
                     seen.add(t);
@@ -367,7 +371,7 @@ class SelfHealer:
             const uniq = [];
             const seen = new Set();
             for (const el of els) {
-                const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+                const t = (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim();
                 if (!t || t.includes('✕') || t.includes('×') || el.closest('[class*="chip"], [class*="tag"], [class*="pill"], [class*="selected-value"]')) continue;
                 if (!seen.has(t)) {
                     seen.add(t);
@@ -377,7 +381,7 @@ class SelfHealer:
             let chosenEl = uniq[idx] || null;
             if (!chosenEl && targetText) {
                 const tLow = targetText.trim().toLowerCase();
-                chosenEl = uniq.find(e => (e.innerText || e.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase() === tLow) || null;
+                chosenEl = uniq.find(e => (e.innerText || e.textContent || '').replace(/\\s+/g, ' ').trim().toLowerCase() === tLow) || null;
             }
             if (!chosenEl) return null;
             chosenEl.setAttribute('data-agy-opt-target', '1');
@@ -491,16 +495,27 @@ class SelfHealer:
                         company=company,
                         required=True,
                     )
-                    if getattr(_live_qe, "_last_answer_source", "") in ("ollama_fallback", "fallback_guess"):
-                        self.last_pick_was_guess = True
-                    if det_re_ans and det_re_ans != "__NEEDS_LIVE_OPTIONS__":
+                    qe_guess = getattr(_live_qe, "_last_answer_source", "") in ("ollama_fallback", "fallback_guess")
+                    target_idx = self._pick_best_option_index(options_data, target_text) if target_text else None
+                    if qe_guess and target_idx is not None and not target_is_guess:
+                        # The caller's resolved (profile/rule) value beats a live-drawer guess.
+                        match_idx = target_idx
+                    elif det_re_ans and det_re_ans != "__NEEDS_LIVE_OPTIONS__":
                         match_idx = self._pick_best_option_index(options_data, det_re_ans)
+                        if qe_guess:
+                            self.last_pick_was_guess = True
                     else:
-                        match_idx = self._pick_best_option_index(options_data, target_text) if target_text else None
+                        match_idx = target_idx
+                        if qe_guess or target_is_guess:
+                            self.last_pick_was_guess = True
                 except Exception:
                     match_idx = self._pick_best_option_index(options_data, target_text) if target_text else None
+                    if target_is_guess:
+                        self.last_pick_was_guess = True
             else:
                 match_idx = self._pick_best_option_index(options_data, target_text) if target_text else None
+                if target_is_guess and match_idx is not None:
+                    self.last_pick_was_guess = True
             is_country_drawer = bool(options_data and options_data[0].strip().lower() == "afghanistan")
             if match_idx is None and options_data and not is_country_drawer:
                 # Live Drawer Fallback: ask local Ollama (qwen2.5:3b) to pick the best option directly from the open drawer!

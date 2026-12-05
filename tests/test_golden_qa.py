@@ -694,6 +694,29 @@ class TestGoldenQAAndPlumbing(unittest.TestCase):
             self.assertEqual(stats["login"] - before, 1)
             self.assertEqual(stats["login"], stats["logout"])
 
+    # --- 21. A caller's resolved (profile/rule) combobox value always beats a live-drawer guess ---
+    def test_combobox_caller_value_beats_live_guess(self):
+        label = "Zqx unusual internal routing preference"
+        opts = ["Alpha option", "Beta option"]
+        with tempfile.TemporaryDirectory() as tmpdir:
+            healer = SelfHealer(ledger_path=os.path.join(tmpdir, "healing.json"))
+            # Live QuestionEngine can only guess here; the caller's deterministic value must win, unflagged.
+            ok, chosen, _ = healer.fill_react_combobox(_ComboPage(opts), "#q", target_text="Beta option",
+                                                       company="Acme", field_label=label)
+            self.assertTrue(ok)
+            self.assertEqual(chosen, "Beta option")
+            self.assertFalse(healer.last_pick_was_guess)
+            # If the caller's own value is a guess, it does not get special priority and stays flagged.
+            ok2, chosen2, _ = healer.fill_react_combobox(_ComboPage(opts), "#q", target_text="Beta option",
+                                                         company="Acme", field_label=label, target_is_guess=True)
+            self.assertTrue(ok2)
+            self.assertTrue(healer.last_pick_was_guess)
+            # A deterministic live answer (work authorization) still comes from the rules.
+            ok3, chosen3, _ = healer.fill_react_combobox(_ComboPage(["Yes", "No"]), "#q", target_text="No",
+                                                         company="Acme", field_label="Are you legally authorized to work in the United States?")
+            self.assertEqual(chosen3, "Yes")
+            self.assertFalse(healer.last_pick_was_guess)
+
 
 if __name__ == "__main__":
     unittest.main()

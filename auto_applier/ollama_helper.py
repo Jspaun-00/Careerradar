@@ -695,6 +695,7 @@ def heal_unfilled_or_error_fields_with_vision(
                     ats=ats,
                     company=company,
                     field_label=inferred_q[:80],
+                    target_is_guess=True,  # vision-LLM suggestion
                 )
                 if ok:
                     healed_count += 1

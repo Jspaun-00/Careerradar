@@ -58,7 +58,7 @@ class WorkdayFiller:
     def _sanitize_workday_text(text: str) -> str:
         """
         Strips characters forbidden by Workday's server-side validator:
-        < > [ ] " { } \ ` plus smart double/single quotes (“ ” ‘ ’).
+        < > [ ] " { } \\ ` plus smart double/single quotes (“ ” ‘ ’).
         """
         if not text:
             return ""
@@ -585,7 +585,7 @@ class WorkdayFiller:
         """
         Inspects active Workday validation error messages on the current step and performs
         deterministic DOM repairs before Vision Self-Healer runs:
-          1. Illegal characters (< > [ ] " { } \) in Role Description or text fields -> scrubs & re-fills.
+          1. Illegal characters (< > [ ] " { } \\) in Role Description or text fields -> scrubs & re-fills.
           2. Duplicate skills ("You cannot enter duplicate skills") -> removes duplicate skill pills.
         """
         fixed = 0

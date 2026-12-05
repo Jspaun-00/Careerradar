@@ -22,7 +22,7 @@ from email_code_fetcher import (
     fetch_greenhouse_code_via_imap,
     mark_code_used,
 )
-from question_engine import QuestionEngine
+from question_engine import GUESS_SOURCES, QuestionEngine
 from resume_bridge import resolve_resume_pdf
 from self_healer import SelfHealer
 from universal_filler import UniversalGuestFiller
@@ -504,9 +504,9 @@ class AutoApplierEngine:
     @staticmethod
     def _is_already_submitted_in_db_or_logs(url: str, company: str, job_title: str) -> bool:
         """
-        Delegates to database.is_already_applied() (Req-ID-aware across ledger + SQLite)
-        and also checks run_history.json (respecting distinct ATS Req IDs) so we never
-        re-submit an already-applied role OR falsely block a distinct requisition with the same title.
+        Delegates to database.is_already_applied() (Req-ID-aware across ledger + SQLite, which
+        includes run_history.json via the ledger sync) so we never re-submit an already-applied role
+        OR falsely block a distinct requisition with the same title.
         """
         import sys
         parent_dir = os.path.dirname(BASE_DIR)
@@ -517,20 +517,8 @@ class AutoApplierEngine:
             res = _db_mod.is_already_applied(company=company, title=job_title, url=url)
             if res.get("applied"):
                 return True
-            cand_keys = set(_db_mod._url_keys_for_job(url or ""))
-            cand_nk = _db_mod._make_norm_job_key(company or "", job_title or "")
-            if os.path.exists(RUN_HISTORY_PATH):
-                with open(RUN_HISTORY_PATH, "r", encoding="utf-8") as f:
-                    runs = json.load(f)
-                for r in runs:
-                    if r.get("status") in ("submitted", "already_applied"):
-                        ru = (r.get("original_url") or r.get("url") or "").strip()
-                        r_keys = set(_db_mod._url_keys_for_job(ru, r.get("final_url") or ""))
-                        if cand_keys and cand_keys.intersection(r_keys):
-                            return True
-                        r_nk = _db_mod._make_norm_job_key(r.get("company") or "", r.get("job_title") or "")
-                        if cand_nk and r_nk == cand_nk and not _db_mod._norm_key_conflicts_on_req(url or "", ru):
-                            return True
+            # run_history.json is already folded into the ledger by sync_persistent_applied_ledger()
+            # (startup, every scan, every mark-applied), so is_already_applied() covers it.
         except Exception:
             pass
         return False
@@ -786,13 +774,15 @@ class AutoApplierEngine:
             selector = f"[id=\"{fid}\"]" if fid else f"[name=\"{fname}\"]"
 
             if is_combobox:
+                answer_is_guess = getattr(self.qe, "_last_answer_source", "") in GUESS_SOURCES
                 ok, chosen, seen_opts = self.healer.fill_react_combobox(
                     page=page,
                     selector=selector,
                     target_text=answer,
                     ats="greenhouse",
                     company=company,
-                    field_label=raw_label
+                    field_label=raw_label,
+                    target_is_guess=answer_is_guess,
                 )
                 if ok:
                     report["fields_filled"].append({
@@ -803,8 +793,7 @@ class AutoApplierEngine:
                     })
                     self.qe.record_learned_answer(
                         raw_label, chosen, company, "combobox",
-                        is_fallback=(getattr(self.qe, "_last_answer_source", "") == "ollama_fallback"
-                                     or getattr(self.healer, "last_pick_was_guess", False)),
+                        is_fallback=(answer_is_guess or getattr(self.healer, "last_pick_was_guess", False)),
                         job_title=job_title,
                     )
 
@@ -1666,7 +1655,7 @@ class AutoApplierEngine:
                     let bestQuestion = '';
                     let required = false;
                     const isOptionWord = (s) => {
-                        const clean = (s || '').replace(/[\*\?\s]+/g, ' ').trim().toLowerCase();
+                        const clean = (s || '').replace(/[\\*\\?\\s]+/g, ' ').trim().toLowerCase();
                         return ['yes', 'no', 'yes no', 'no yes', 'yes no prefer not to answer', 'prefer not to answer', 'i decline to self-identify', 'this field is required.', 'value is required'].includes(clean);
                     };
                     for (let depth = 0; depth < 14 && cur; depth++) {
@@ -1681,7 +1670,7 @@ class AutoApplierEngine:
                             if (cur.shadowRoot) {
                                 const shCands = Array.from(cur.shadowRoot.querySelectorAll('legend, [class*="question"], [class*="label"], label, p, span'));
                                 for (const sLbl of shCands) {
-                                    const stxt = (sLbl.innerText || sLbl.textContent || '').replace(/\s+/g, ' ').trim();
+                                    const stxt = (sLbl.innerText || sLbl.textContent || '').replace(/\\s+/g, ' ').trim();
                                     if (stxt.length > 5 && !isOptionWord(stxt)) {
                                         bestQuestion = stxt;
                                         if (stxt.includes('*')) required = true;
@@ -1956,7 +1945,9 @@ class AutoApplierEngine:
                     loc.select_option(label=matched_opt, timeout=2000)
                     report["fields_filled"].append({"field": sf["name"], "label": lbl_s[:80], "value": matched_opt, "type": "select"})
                 elif sf["role"] == "combobox":
-                    ok, chosen, _ = self.healer.fill_react_combobox(page, sel, ans or "", "smartrecruiters", company, lbl_s)
+                    ok, chosen, _ = self.healer.fill_react_combobox(
+                        page, sel, ans or "", "smartrecruiters", company, lbl_s,
+                        target_is_guess=getattr(self.qe, "_last_answer_source", "") in GUESS_SOURCES)
                     if ok:
                         report["fields_filled"].append({"field": sf["name"], "label": lbl_s[:80], "value": chosen, "type": "combobox"})
                 elif sf["type"] == "checkbox":
@@ -2141,7 +2132,9 @@ class AutoApplierEngine:
             sel = f"[data-agy-gen-key='{f['key']}']"
             try:
                 if f["role"] == "combobox":
-                    ok, chosen, _ = self.healer.fill_react_combobox(page, sel, ans, ats, company, f["label"])
+                    ok, chosen, _ = self.healer.fill_react_combobox(
+                        page, sel, ans, ats, company, f["label"],
+                        target_is_guess=getattr(self.qe, "_last_answer_source", "") in GUESS_SOURCES)
                     if ok:
                         report["fields_filled"].append({"field": f["name"] or f["key"], "label": f["label"], "value": chosen, "type": "combobox"})
                 elif f["tag"] == "select":

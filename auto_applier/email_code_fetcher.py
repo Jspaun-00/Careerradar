@@ -533,3 +533,58 @@ def fetch_workday_verification_link_or_code(max_wait_seconds: int = 55, tenant_h
     return None
 
 
+
+
+def fetch_portal_code(sender_hints, since_epoch: float, max_wait_seconds: int = 90, digits: str = r"\d{6}") -> Optional[str]:
+    """
+    Verification code a careers portal just emailed (Eightfold, Amazon and others). Read-only: BODY.PEEK leaves the
+    message unread, nothing is moved or deleted. Only messages that arrived after `since_epoch` and come from one of
+    `sender_hints` (substring of the From header) count, so an older code is never reused.
+    """
+    import email as _email
+    from email.utils import parsedate_to_datetime
+    env = _load_env_vars()
+    host = env.get("IMAP_HOST", "imap.gmail.com").strip()
+    accounts = [(env.get("GMAIL_USER", "").strip(), env.get("GMAIL_APP_PASSWORD", "").strip().replace(" ", "")),
+                (env.get("JUNK_GMAIL_USER", "").strip(), env.get("JUNK_GMAIL_APP_PASSWORD", "").strip().replace(" ", ""))]
+    seen_users, deadline = set(), time.time() + max_wait_seconds
+    hints = [h.lower() for h in sender_hints]
+    while time.time() < deadline:
+        for user, app_pw in accounts:
+            if not user or not app_pw or (user, app_pw) in seen_users and len(accounts) == 1:
+                continue
+            try:
+                with _imap_session(host, user, app_pw) as mail:
+                    mail.select("INBOX", readonly=True)
+                    since = time.strftime("%d-%b-%Y", time.localtime(since_epoch - 86400))
+                    status, data = mail.search(None, f'(SINCE "{since}")')
+                    ids = (data[0].split() if status == "OK" and data and data[0] else [])[-25:]
+                    for mid in reversed(ids):
+                        st, msg_data = mail.fetch(mid, "(BODY.PEEK[])")
+                        if st != "OK" or not msg_data or not isinstance(msg_data[0], tuple):
+                            continue
+                        msg = _email.message_from_bytes(msg_data[0][1])
+                        sender = (msg.get("From") or "").lower()
+                        if not any(h in sender for h in hints):
+                            continue
+                        try:
+                            if parsedate_to_datetime(msg.get("Date")).timestamp() < since_epoch - 30:
+                                continue
+                        except Exception:
+                            continue
+                        parts = [msg] if not msg.is_multipart() else [p for p in msg.walk() if p.get_content_type() in ("text/plain", "text/html")]
+                        for part in parts:
+                            try:
+                                body = part.get_payload(decode=True).decode(part.get_content_charset() or "utf-8", "ignore")
+                            except Exception:
+                                continue
+                            import html as _html
+                            body = re.sub(r"(?is)<(style|script)[^>]*>.*?</\1>", " ", body)
+                            text = re.sub(r"\s+", " ", _html.unescape(re.sub(r"<[^>]+>", " ", body)))
+                            m = re.search(r"(?:code|passcode|verification|one-time)[^0-9]{0,120}?\b(" + digits + r")\b", text, re.I)
+                            if m:
+                                return m.group(1)
+            except Exception as e:
+                print(f"[IMAP Code Fetcher] portal code check failed ({type(e).__name__})")
+        time.sleep(6)
+    return None

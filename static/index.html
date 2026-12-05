@@ -263,7 +263,7 @@
     .filter-panel { padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; }
     .filter-tier { display: grid; gap: 10px; align-items: end; }
     .filter-tier.top { grid-template-columns: minmax(240px, 2.4fr) repeat(3, minmax(150px, 1fr)) auto; }
-    .filter-tier.more { grid-template-columns: repeat(7, minmax(0, 1fr)); padding-top: 12px; border-top: 1px solid var(--border); }
+    .filter-tier.more { grid-template-columns: repeat(8, minmax(0, 1fr)); padding-top: 12px; border-top: 1px solid var(--border); }
     .filter-group { display: flex; flex-direction: column; gap: 5px; }
     .filter-group label { font-size: 12px; font-weight: 500; color: var(--muted); }
     .filter-group select, .filter-group input { width: 100%; }
@@ -364,6 +364,29 @@
     .fit-bar i { display: block; height: 100%; border-radius: 2px; background: var(--emerald); }
     .fit.mid .fit-bar i { background: var(--blue); }
     .fit.low .fit-bar i { background: var(--muted); }
+
+    /* Requirement gaps */
+    .gap-chip { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 9px; border-radius: 999px; font-size: 12px; font-weight: 600;
+      color: var(--amber); background: color-mix(in srgb, var(--amber) 15%, transparent); border: 1px solid color-mix(in srgb, var(--amber) 45%, transparent); cursor: pointer; }
+    .gap-chip:hover { background: color-mix(in srgb, var(--amber) 24%, transparent); }
+    .gap-chip.soft { color: var(--muted); background: transparent; border-color: var(--border-strong); font-weight: 500; }
+    .gap-chip.soft:hover { color: var(--text); background: var(--btn-hover); }
+    .gap-chip svg { width: 12px; height: 12px; }
+    .fit-warn { color: var(--amber); margin-left: 3px; font-size: 12px; cursor: pointer; }
+    .fit-pop { position: absolute; z-index: 1200; width: min(440px, calc(100vw - 24px)); background: var(--panel); border: 1px solid var(--border-strong);
+      border-radius: var(--radius); box-shadow: var(--pop-shadow); padding: 14px 16px; font-size: 13px; }
+    .fit-pop h3 { font-size: 14px; font-weight: 600; margin-bottom: 2px; }
+    .fit-pop .math { color: var(--muted); font-size: 12.5px; margin-bottom: 10px; }
+    .fit-pop .grp { font-size: 12px; font-weight: 600; color: var(--muted); margin: 10px 0 6px; }
+    .fit-pop .item { display: grid; grid-template-columns: 14px 1fr; gap: 8px; padding: 6px 0; border-top: 1px solid var(--border); }
+    .fit-pop .item:first-of-type { border-top: none; }
+    .fit-pop .dot { width: 8px; height: 8px; border-radius: 50%; margin-top: 6px; background: var(--muted); }
+    .fit-pop .dot.hard { background: var(--amber); }
+    .fit-pop .dot.ok { background: var(--emerald); }
+    .fit-pop .lbl { font-weight: 600; }
+    .fit-pop .ev { color: var(--muted); font-size: 12.5px; margin-top: 2px; }
+    .fit-pop .ev::before { content: "“"; } .fit-pop .ev::after { content: "”"; }
+    .fit-pop .sec { font-size: 11.5px; color: var(--muted); font-weight: 500; margin-left: 6px; }
 
     /* Posted cell */
     .posted-cell { display: flex; flex-direction: column; gap: 3px; min-width: 128px; }
@@ -750,6 +773,15 @@
               <option value="CORE_PM_OPS">Core PM &amp; ops</option>
               <option value="NO_DIRECTORS">IC &amp; manager (no directors)</option>
               <option value="ALL">All roles</option>
+            </select>
+          </div>
+          <div class="filter-group">
+            <label for="fGaps" title="Hard gaps: a required degree, clearance or technical background you don't have">Requirements</label>
+            <select id="fGaps" onchange="render()">
+              <option value="ALL">All roles</option>
+              <option value="NO_HARD">Hide hard gaps</option>
+              <option value="CLEAN">No gaps at all</option>
+              <option value="HARD">Only hard gaps</option>
             </select>
           </div>
           <div class="filter-group">
@@ -1321,6 +1353,7 @@
       document.getElementById("fCompany").value = "ALL";
       if (document.getElementById("fRoleFocus")) document.getElementById("fRoleFocus").value = "CORE_PM_OPS";
       if (document.getElementById("fMinSalary")) document.getElementById("fMinSalary").value = "0";
+      if (document.getElementById("fGaps")) document.getElementById("fGaps").value = "ALL";
       filterAutoEligibleOnly = false;
       const eligBtn = document.getElementById("toggleAutoEligibleBtn");
       if (eligBtn) {
@@ -1596,6 +1629,7 @@
       const minSal = minSalEl ? parseInt(minSalEl.value || "0", 10) : 0;
       const roleFocusEl = document.getElementById("fRoleFocus");
       const roleFocus = roleFocusEl ? roleFocusEl.value : "CORE_PM_OPS";
+      const gapMode = (document.getElementById("fGaps") || {}).value || "ALL";
 
       let rows = state.jobs.filter(j => {
         if (statusMode === "ACTIVE" && (j.status === "HIDDEN" || j.status === "APPLIED")) return false;
@@ -1622,6 +1656,13 @@
         if (!atsMatched) return false;
 
         if (tier !== "ALL" && !(j.tier || "").includes(tier)) return false;
+        if (gapMode !== "ALL") {
+          const g = fitDetail(j).gaps || [];
+          const hard = g.some(x => x.severity === "hard");
+          if (gapMode === "NO_HARD" && hard) return false;
+          if (gapMode === "HARD" && !hard) return false;
+          if (gapMode === "CLEAN" && g.some(x => x.severity !== "info")) return false;
+        }
         if (comp !== "ALL" && j.company !== comp) return false;
 
         const nowMs = Date.now();
@@ -1718,11 +1759,21 @@
         const payNote = payM ? payM[2] : "";
         const tierText = (j.tier || "").includes("Tier 1") ? "tier-1-text" : (j.tier || "").includes("Tier 2") ? "tier-2-text" : "";
 
+        const fd = fitDetail(j);
+        const hardGaps = (fd.gaps || []).filter(g => g.severity === "hard");
+        const softGaps = (fd.gaps || []).filter(g => g.severity === "soft");
+        const warnIcon = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M8 2 14.5 13.5h-13z"/><path d="M8 6.5v3.2M8 11.6v.1" stroke-linecap="round"/></svg>`;
+        const gapChip = hardGaps.length
+          ? `<button type="button" class="gap-chip" onclick="openFitPop('${j.dedup_key}', event)" title="Why this fit">${warnIcon}${esc(hardGaps[0].label)}${hardGaps.length + softGaps.length > 1 ? ` +${hardGaps.length + softGaps.length - 1}` : ""}</button>`
+          : softGaps.length
+            ? `<button type="button" class="gap-chip soft" onclick="openFitPop('${j.dedup_key}', event)" title="Why this fit">${esc(softGaps[0].label)}${softGaps.length > 1 ? ` +${softGaps.length - 1}` : ""}</button>`
+            : "";
+
         const isAct = j.dedup_key === activeJobKey;
         return `
           <tr id="jobRow_${j.dedup_key}" class="${isAct ? 'active-job-row' : ''}" onclick="if(!event.target.closest('button,a'))setActiveJob('${j.dedup_key}')">
             <td>${postedHtml}</td>
-            <td><div class="fit ${fitClass}" title="Fit score ${esc(fit)}%"><b>${esc(fit)}%</b><span class="fit-bar"><i style="width:${Math.max(0, Math.min(100, fit))}%"></i></span></div></td>
+            <td><div class="fit ${fitClass}" title="Fit score ${esc(fit)}%. Click for why." style="cursor:pointer" onclick="openFitPop('${j.dedup_key}', event)"><b>${esc(fit)}%${hardGaps.length ? `<span class="fit-warn" aria-label="has a hard requirement gap">▲</span>` : ""}</b><span class="fit-bar"><i style="width:${Math.max(0, Math.min(100, fit))}%"></i></span></div></td>
             <td>
               <div class="company-name">${esc(j.company)}</div>
               ${j.sub_brand ? `<div class="sub-brand">${esc(j.sub_brand)}</div>` : ""}
@@ -1731,6 +1782,7 @@
             <td class="role-cell">
               <a class="job-link" href="${safeUrl(j.url)}" target="_blank" rel="noopener noreferrer" onclick="setActiveJob('${j.dedup_key}')">${esc(j.title)} ↗</a>${isAct ? `<span class="active-row-pin">Active</span>` : ""}
               <div class="role-meta">
+                ${gapChip}
                 <span class="badge ${tClass}">${esc(j.role_track)}</span>
                 <span class="badge" title="Where this job is posted">${esc(getDetectedAtsLabel(j))}</span>
                 ${hasVaultLogin(j) ? `<span class="badge key">Vault sign-in</span>` : ""}
@@ -1773,9 +1825,63 @@
       });
     }
 
+    // Requirement gaps from the job description (computed server-side in fit_requirements.py)
+    function fitDetail(j) {
+      if (j._fd === undefined) {
+        try { j._fd = j.fit_detail ? JSON.parse(j.fit_detail) : {}; } catch (e) { j._fd = {}; }
+      }
+      return j._fd || {};
+    }
+
+    function openFitPop(key, ev) {
+      if (ev) ev.stopPropagation();
+      closeFitPop();
+      const j = (state.jobs || []).find(x => x.dedup_key === key);
+      if (!j) return;
+      const fd = fitDetail(j);
+      const pop = document.createElement("div");
+      pop.className = "fit-pop"; pop.id = "fitPop"; pop.setAttribute("role", "dialog");
+      const add = (tag, cls, text, parent) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; (parent || pop).appendChild(e); return e; };
+      add("h3", null, `Why ${j.fit_score}% for ${j.company}`);
+      const gaps = fd.gaps || [];
+      const hard = gaps.filter(g => g.severity === "hard"), soft = gaps.filter(g => g.severity === "soft"), info = gaps.filter(g => g.severity === "info");
+      const base = fd.base != null ? fd.base : j.fit_score;
+      add("div", "math", hard.length
+        ? `Profile match ${base}%. Capped at ${j.fit_score}% because the posting requires something you don't have.`
+        : soft.length ? `Profile match ${base}%, minus ${Math.max(0, base - j.fit_score)} for preferred items below.` : `Profile match ${base}%. No requirement gaps found in the posting.`);
+      const section = (title, list, dotCls) => {
+        if (!list.length) return;
+        add("div", "grp", title);
+        list.forEach(g => {
+          const row = add("div", "item");
+          add("span", "dot " + dotCls, null, row);
+          const body = add("div", null, null, row);
+          const l = add("span", "lbl", g.label, body);
+          if (g.section && g.section !== "unknown") add("span", "sec", g.section === "required" ? "Required" : "Preferred", body);
+          if (g.evidence) add("div", "ev", g.evidence, body);
+        });
+      };
+      section("Likely blockers", hard, "hard");
+      section("Preferred, not required", soft, "");
+      section("Good to know", info, "");
+      section("Working in your favor", (fd.aligned || []).map(a => ({ label: a.label, evidence: a.evidence })), "ok");
+      if (!fd.gaps) add("div", "math", "Not assessed yet: this job has no stored description.");
+      document.body.appendChild(pop);
+      const r = (ev && ev.currentTarget ? ev.currentTarget : document.getElementById("jobRow_" + key)).getBoundingClientRect();
+      const w = pop.offsetWidth, h = pop.offsetHeight;
+      let left = Math.min(window.scrollX + r.left, window.scrollX + document.documentElement.clientWidth - w - 12);
+      let top = window.scrollY + r.bottom + 6;
+      if (r.bottom + h + 12 > window.innerHeight && r.top - h - 6 > 0) top = window.scrollY + r.top - h - 6;
+      pop.style.left = Math.max(12, left) + "px"; pop.style.top = top + "px";
+    }
+    function closeFitPop() { const p = document.getElementById("fitPop"); if (p) p.remove(); }
+    document.addEventListener("click", (e) => { if (!e.target.closest("#fitPop")) closeFitPop(); });
+    document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeFitPop(); });
+
     function exportCSV() {
-      const headers = ["WhenPosted", "ExactTime", "FitScore", "Hub", "Company", "SubBrand", "Tier", "StrictTrack", "Title", "MatchedSkills", "Compensation", "Location", "ATS", "DirectURL"];
-      const rows = state.jobs.map(j => [j.posted_display, j.has_exact_time ? "YES" : "NO", j.fit_score, j.profile_name, j.company, j.sub_brand, j.tier, j.role_track, j.title, j.matched_skills, j.salary_display, j.location, j.ats, j.url]);
+      const headers = ["WhenPosted", "ExactTime", "FitScore", "Hub", "Company", "SubBrand", "Tier", "StrictTrack", "Title", "MatchedSkills", "Compensation", "Location", "ATS", "DirectURL", "RequirementGaps"];
+      const rows = state.jobs.map(j => [j.posted_display, j.has_exact_time ? "YES" : "NO", j.fit_score, j.profile_name, j.company, j.sub_brand, j.tier, j.role_track, j.title, j.matched_skills, j.salary_display, j.location, j.ats, j.url,
+        (fitDetail(j).gaps || []).filter(g => g.severity !== "info").map(g => `${g.severity}: ${g.label}`).join("; ")]);
       const csv = "data:text/csv;charset=utf-8," + [headers, ...rows].map(r => r.map(c => `"${String(c || "").replace(/"/g, '""')}"`).join(",")).join("\n");
       const a = document.createElement("a");
       a.href = encodeURI(csv);

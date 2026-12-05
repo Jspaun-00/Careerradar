@@ -27,6 +27,10 @@ async def execute_snapshot(trigger_source: str = "Scheduled 10:00 AM", profile_i
     cfg = _db_mod.get_config()
     jobs, health = await run_all_scrapers(cfg, profile_id)
     new_count = _db_mod.upsert_jobs(jobs)
+    try:
+        _db_mod.rescore_fit(only_missing=True)
+    except Exception as e:
+        print(f"[fit] scoring new rows skipped: {e}")
     recon_summary = {}
     try:
         applier_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "auto_applier")
@@ -81,6 +85,13 @@ def reschedule_daily_job():
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
+    try:
+        import database as _db_startup
+        n = _db_startup.rescore_fit()  # once per fit-scoring rules version
+        if n:
+            print(f"[fit] re-scored {n} jobs against their requirements")
+    except Exception as e:
+        print(f"[fit] re-score skipped: {e}")
     reschedule_daily_job()
     scheduler.start()
     cfg = get_config()
@@ -149,8 +160,12 @@ def api_clear_jobs(keep_saved: bool = True):
 
 @app.post("/api/config")
 def api_save_config(new_cfg: dict = Body(...)):
+    kb_before = get_config().get("knowledge_bank_text", "")
     save_config(new_cfg)
     reschedule_daily_job()
+    if new_cfg.get("knowledge_bank_text", kb_before) != kb_before:
+        import database as _db_mod
+        _db_mod.rescore_fit(force=True)  # fit scores depend on the knowledge bank
     return {"ok": True, "config": get_config()}
 
 @app.get("/api/knowledge-bank")

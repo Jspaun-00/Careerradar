@@ -547,31 +547,35 @@ async def scrape_smartrecruiters(client: httpx.AsyncClient, slug: str, profiles:
     except Exception as e:
         raise SourceError(f"{type(e).__name__}: {str(e)[:80]}") from e
 
+def sweep_queries(keywords, per_query: int = 5):
+    """'("A" OR "B" OR ...)' search strings, 5 keywords each, de-duplicated case-insensitively, in the user's order."""
+    seen, uniq = set(), []
+    for k in keywords:
+        low = k.lower()
+        if low not in seen:
+            seen.add(low)
+            uniq.append(k.replace('"', ""))
+    return ["(" + " OR ".join(f'"{k}"' for k in uniq[i:i + per_query]) + ")" for i in range(0, len(uniq), per_query)]
+
+
 # 8. TARGETED ENTERPRISE, STARTUP, LINKEDIN & INDEED SWEEPS (NO Glassdoor; Captures Apple, Meta, Google, Startups, etc.)
 def _run_hub_jobspy_sweep(profile: dict, config: dict):
     lookback = int(config.get("lookback_hours", 24))
     hub_companies = ATS_TARGETS["targeted_company_sweeps"].get(profile["id"], [])
     
-    # Priority query list
+    # Queries come from the saved role keywords (Keywords & hubs drawer), so removing a keyword there also
+    # stops the LinkedIn/Indeed sweeps from searching for it. Grouped 5 to a query to keep the request count flat.
+    keywords = [k.strip() for k in config.get("role_keywords", []) if k and k.strip()]
+    keyword_groups = sweep_queries(keywords)
     if profile.get("id") == "us_national":
-        all_queries = [
-            '("Program Manager" OR "Operations Program Manager")',
-            '("Process Improvement" OR "Operational Excellence" OR "Continuous Improvement")',
-            '("BizOps" OR "Strategy & Operations" OR "Chief of Staff")',
-            '("Strategic Initiatives" OR "Business Operations" OR "Revenue Operations" OR "GTM Operations")'
-        ]
+        all_queries = keyword_groups
         results_per_query = 50
     else:
-        anchor_queries = [f'"{c}" Program Manager' for c in hub_companies[:3]]
-        broad_queries = [
-            '("Program Manager" OR "Process Improvement" OR "Operational Excellence")',
-            '("Business Operations" OR "Operations Manager" OR "Strategic Programs")',
-            '("BizOps" OR "Strategy & Operations" OR "Chief of Staff" OR "Strategic Initiatives")',
-            '("Revenue Operations" OR "GTM Operations" OR "Transformation Manager")'
-        ]
-        all_queries = anchor_queries + broad_queries
+        anchor_role = next((k for k in keywords if k.lower() == "program manager"), keywords[0] if keywords else "Program Manager")
+        anchor_queries = [f'"{c}" {anchor_role}' for c in hub_companies[:3]]
+        all_queries = anchor_queries + keyword_groups
         results_per_query = 45
-    
+
     collected = []
     seen_keys = set()
     active_sites = ["indeed", "linkedin"]

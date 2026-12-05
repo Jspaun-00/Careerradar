@@ -1078,5 +1078,41 @@ class TestGoldenQAAndPlumbing(unittest.TestCase):
         self.assertEqual(len(apply_events.load()), before + 1)
         self.assertTrue(apply_events.PATH.startswith(self._tmp.name))
 
+    def test_fit_requirement_gaps(self):
+        import fit_requirements as fr
+
+        def labels(desc, sev=None):
+            return [g["label"] for g in fr.assess("Program Manager", desc)["gaps"] if sev in (None, g["severity"])]
+
+        # named hard disciplines stay hard even behind "or a related field"
+        jd = "About us\nWe build radar.\nMinimum Qualifications:\n• Bachelor's degree in Electrical Engineering, Mechanical Engineering, or a related technical field\n"
+        self.assertEqual(labels(jd, "hard"), ["Requires a degree in electrical engineering"])
+        # CS / generic engineering with "or related field" or equivalent experience: soft
+        self.assertEqual(labels("Requirements:\n• Bachelor's degree in Computer Science, Engineering, or a related field\n", "hard"), [])
+        self.assertEqual(labels("Requirements:\n• A degree in computer science or equivalent practical experience\n", "soft"),
+                         ["Asks for a degree in computer science (or equivalent)"])
+        # a business option clears it; a company blurb is never a requirement
+        self.assertEqual(labels("Requirements:\n• Bachelor's in Business, Economics, Engineering, or a related field\n"), [])
+        self.assertEqual(labels("We are a defense technology company building missile systems for the DoD.\nRequirements:\n• 5+ years of program management\n"), [])
+        # clearance: held = hard, obtainable = info only; negations and industry lists don't block
+        self.assertEqual(labels("Requirements:\n• Active Top Secret security clearance\n", "hard"), ["Needs an active security clearance"])
+        self.assertEqual(labels("Requirements:\n• Ability to obtain a security clearance\n", "info"), ["Clearance needed (obtainable as a U.S. citizen)"])
+        self.assertEqual(labels("Requirements:\n• No JD or formal legal degree required\n"), [])
+        self.assertEqual(labels("Requirements:\n• 10+ years leading ramps in a high-tech, semiconductor or electronics manufacturing environment\n", "hard"), [])
+        self.assertEqual(labels("Requirements:\n• 3+ years of software development experience\n", "hard"), ["Needs software engineering (hands-on) experience"])
+        # scoring: a hard gap caps below every high-fit queue threshold; soft gaps nudge
+        hard = fr.assess("PM", "Requirements:\n• Active TS/SCI clearance\n")
+        self.assertEqual(fr.adjust_score(95, hard), fr.HARD_CAP)
+        soft = fr.assess("PM", "Preferred Qualifications:\n• Experience with semiconductor manufacturing\n")
+        self.assertEqual(fr.adjust_score(95, soft), 90)
+        self.assertEqual(fr.adjust_score(95, fr.assess("PM", "Requirements:\n• Strong communication\n")), 95)
+
+    def test_sweep_queries_follow_saved_keywords(self):
+        import scrapers
+        import taxonomy
+        q = scrapers.sweep_queries(["Program Manager", "BizOps", "program manager", "Lean Six Sigma", "A", "B", "C"])
+        self.assertEqual(q, ['("Program Manager" OR "BizOps" OR "Lean Six Sigma" OR "A" OR "B")', '("C")'])
+        self.assertNotIn("Chief of Staff", taxonomy.DEFAULT_CONFIG["role_keywords"])
+
 if __name__ == "__main__":
     unittest.main()

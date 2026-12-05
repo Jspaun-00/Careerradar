@@ -31,7 +31,6 @@ DEFAULT_CONFIG = {
         "Strategy & Operations",
         "Strategy and Operations",
         "BizOps",
-        "Chief of Staff",
         "Strategic Initiatives",
         "Operations Manager",
         "Director of Operations",

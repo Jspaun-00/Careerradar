@@ -654,6 +654,8 @@ def init_db():
             conn.execute("ALTER TABLE jobs ADD COLUMN resume_catered_at TEXT")
         if "original_url" not in existing_cols:
             conn.execute("ALTER TABLE jobs ADD COLUMN original_url TEXT")
+        if "fit_detail" not in existing_cols:
+            conn.execute("ALTER TABLE jobs ADD COLUMN fit_detail TEXT")
 
         # Purge any Glassdoor entries as requested
         conn.execute("DELETE FROM jobs WHERE ats LIKE '%glassdoor%' OR ats LIKE '%Glassdoor%' OR company LIKE '%Glassdoor%'")
@@ -721,6 +723,27 @@ def init_db():
                 iso, disp, has_time = parse_posted_date(pat)
                 conn.execute("UPDATE jobs SET posted_at = ?, posted_display = ?, has_exact_time = ? WHERE dedup_key = ?", (iso, disp, 1 if has_time else 0, k))
     sync_persistent_applied_ledger()
+
+def rescore_fit(force: bool = False, only_missing: bool = False) -> int:
+    """Recomputes fit_score / matched_skills / fit_detail from each job's stored description.
+    Runs once per fit_requirements.SCORING_VERSION (and for rows scored before fit_detail existed). Returns rows updated."""
+    from evaluator import score_fit
+    from fit_requirements import SCORING_VERSION
+    kb_text = get_config().get("knowledge_bank_text", "")
+    with _connect_db() as conn:
+        row = conn.execute("SELECT value FROM app_state WHERE key = 'fit_scoring_version'").fetchone()
+        stale = force or not row or row[0] != SCORING_VERSION
+        if not stale and not only_missing:
+            return 0
+        where = "" if stale else " WHERE fit_detail IS NULL OR fit_detail = ''"
+        rows = conn.execute(f"SELECT dedup_key, title, description, role_track, tier FROM jobs{where}").fetchall()
+        for key, title, desc, track, tier in rows:
+            score, matched, detail = score_fit(title or "", desc or "", track or "", tier or "", kb_text)
+            conn.execute("UPDATE jobs SET fit_score = ?, matched_skills = ?, fit_detail = ? WHERE dedup_key = ?",
+                         (score, ", ".join(matched), json.dumps(detail, ensure_ascii=False), key))
+        conn.execute("INSERT OR REPLACE INTO app_state (key, value) VALUES ('fit_scoring_version', ?)", (SCORING_VERSION,))
+        return len(rows)
+
 
 def get_config() -> dict:
     with _connect_db() as conn:
@@ -852,8 +875,8 @@ def upsert_jobs(jobs: list) -> int:
                         dedup_key, profile_id, profile_name, company, sub_brand, tier, title,
                         role_track, seniority, work_mode, location, salary_min, salary_max,
                         salary_display, fit_score, matched_skills, url, ats, status, first_seen,
-                        posted_at, posted_display, has_exact_time, description, resume_catered, original_url
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        posted_at, posted_display, has_exact_time, description, resume_catered, original_url, fit_detail
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, (
                     dedup_key, j.get("profile_id"), j.get("profile_name"), comp_str,
                     j.get("sub_brand", ""), j.get("tier"), tit_str, j.get("role_track"),
@@ -862,7 +885,7 @@ def upsert_jobs(jobs: list) -> int:
                     j.get("matched_skills", ""), url_str, j.get("ats"), initial_status, now_iso,
                     j.get("posted_at", now_iso), j.get("posted_display", f"Today, {datetime.now().strftime('%I:%M %p').lstrip('0')}"),
                     1 if j.get("has_exact_time") else 0, j.get("description", ""), initial_catered,
-                    j.get("original_url") or url_str
+                    j.get("original_url") or url_str, j.get("fit_detail")
                 ))
                 if initial_status == "NEW":
                     new_count += 1

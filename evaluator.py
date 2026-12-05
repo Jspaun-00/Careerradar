@@ -1,5 +1,6 @@
 import re
 import html
+import json
 import bs4
 from datetime import datetime, date, timezone, timedelta
 from taxonomy import normalize_company
@@ -372,60 +373,19 @@ def parse_posted_date(val):
 
     return UNKNOWN_DATE
 
-TECH_DEGREE_PATTERN = re.compile(
-    r"(?:bachelor(?:['’]s)?(?:\s+degree)?|degree|bs|b\.s\.|b\.e\.|undergraduate|4-year)\s+in\s+[^.\n;]*(?:engineering|computer science|stem|technical discipline|electrical|mechanical|software engineering|aerospace|avionics|physics|mathematics)",
-    re.IGNORECASE
-)
+def score_fit(title: str, description: str, track: str, tier: str, kb_text: str):
+    """(fit_score, matched_skill_tags, fit_detail). fit_detail lists requirement gaps and alignments with evidence
+    from the job description (see fit_requirements.py); the score is the profile match minus those gaps."""
+    import fit_requirements as fr
+    kb_score, matched_skills = compute_knowledge_bank_match(title, description, track, kb_text)
+    tier = tier or ""
+    tier_bonus = 12 if "Tier 1" in tier else 9 if "Tier 2" in tier else 6 if "Tier 3" in tier or "Tier 4" in tier else 0
+    base = max(20, min(100, int(kb_score * 0.88) + tier_bonus))
+    detail = fr.assess(title, description or "")
+    final = fr.adjust_score(base, detail)
+    detail.update(base=base, version=fr.SCORING_VERSION)
+    return final, list(matched_skills), detail
 
-MBA_PATTERN = re.compile(
-    r"\b(?:mba|master(?:['’]s)?\s+(?:of|in)\s+business|business\s+administration|degree\s+in\s+business)\b",
-    re.IGNORECASE
-)
-
-def evaluate_degree_fit(title: str, description: str, track: str):
-    """
-    Evaluates educational alignment against candidate's profile:
-    - Candidate holds an MBA in Business Administration.
-    - Candidate does NOT hold an undergraduate engineering or computer science degree.
-    
-    Rules:
-    - If job mandates a Bachelor's in Engineering/CS without business/MBA equivalence:
-      Strictly disqualify from 100% match. Apply -35 pt deduction and hard cap at 65% max fit score.
-      Tag: '⚠️ Requires Eng/CS Degree (MBA Gap)'
-    - If job requires Engineering/CS but includes practical equivalent experience clause:
-      Apply -20 pt deduction and cap at 72% max fit score.
-      Tag: '⚠️ Requires Eng/CS Degree (Equiv Exp Allowed)'
-    - If job explicitly values or accepts an MBA / Business degree:
-      Apply +5 pt boost, full 100% eligibility.
-      Tag: '🎓 MBA Preferred/Aligned'
-    """
-    if not description:
-        if track == "Technical PM (TPM)":
-            return -15, 75, ["Technical TPM Track"]
-        return 0, 100, []
-
-    clean_desc = bs4.BeautifulSoup(html.unescape(description), "html.parser").get_text(separator=" ")
-    
-    has_tech_deg = bool(TECH_DEGREE_PATTERN.search(clean_desc))
-    has_mba = bool(MBA_PATTERN.search(clean_desc))
-    has_equiv = bool(re.search(r"or\s+(?:equivalent|related\s+field|practical\s+experience|relevant\s+experience)", clean_desc, re.IGNORECASE))
-
-    # Also check if title or core text indicates strict engineering domain
-    if not has_tech_deg and re.search(r"\b(electrical|mechanical|systems|firmware|hardware)\s+engineering\b", clean_desc[:500], re.IGNORECASE) and track == "Technical PM (TPM)":
-        has_tech_deg = True
-
-    if has_tech_deg:
-        if has_mba:
-            return 0, 95, ["🎓 MBA Aligned (Tech/Biz)"]
-        elif has_equiv:
-            return -20, 72, ["⚠️ Requires Eng/CS Degree (Equiv Exp Allowed)"]
-        else:
-            return -35, 65, ["⚠️ Requires Eng/CS Degree (MBA Gap)"]
-
-    if has_mba:
-        return 5, 100, ["🎓 MBA Preferred/Aligned"]
-
-    return 0, 100, []
 
 def enrich_job(raw_job: dict, config: dict) -> dict:
     title = raw_job.get("title", "")
@@ -439,21 +399,9 @@ def enrich_job(raw_job: dict, config: dict) -> dict:
         f"{title} {desc}", est_base, raw_job.get("salary_min"), raw_job.get("salary_max")
     )
 
-    kb_score, matched_skills = compute_knowledge_bank_match(
-        title, desc, track, config.get("knowledge_bank_text", "")
+    final_score, all_matched_skills, fit_detail = score_fit(
+        title, desc, track, tier, config.get("knowledge_bank_text", "")
     )
-
-    # Evaluate Educational Background (MBA vs Engineering/CS degree requirements)
-    deg_penalty, deg_cap, deg_flags = evaluate_degree_fit(title, desc, track)
-
-    # Blend Knowledge Bank Match with Company Tier, Salary Alignment & Degree Alignment
-    tier_bonus = 12 if "Tier 1" in tier else 9 if "Tier 2" in tier else 6 if "Tier 3" in tier or "Tier 4" in tier else 0
-    raw_score = int(kb_score * 0.88) + tier_bonus + deg_penalty
-    final_score = min(deg_cap, max(20, raw_score))
-
-    all_matched_skills = list(matched_skills)
-    if deg_flags:
-        all_matched_skills = deg_flags + [s for s in all_matched_skills if s not in deg_flags]
 
     combined_loc = f"{title} {raw_job.get('location', '')} {desc[:300]}".lower()
     work_mode = "Remote" if "remote" in combined_loc else "Hybrid" if "hybrid" in combined_loc else "Onsite / Flex"
@@ -474,6 +422,7 @@ def enrich_job(raw_job: dict, config: dict) -> dict:
         "salary_display": sal_display,
         "fit_score": final_score,
         "matched_skills": ", ".join(all_matched_skills),
+        "fit_detail": json.dumps(fit_detail, ensure_ascii=False),
         "posted_at": posted_iso,
         "posted_display": posted_display,
         "has_exact_time": 1 if has_exact_time else 0

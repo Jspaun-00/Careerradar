@@ -717,6 +717,30 @@ class TestGoldenQAAndPlumbing(unittest.TestCase):
             self.assertEqual(chosen3, "Yes")
             self.assertFalse(healer.last_pick_was_guess)
 
+    # --- 22. EEO option matching is symmetric: every value is handled, so the code implies no answer ---
+    def test_eeo_matchers_are_symmetric(self):
+        import eeo_match
+        def pick(fn, target, opts):
+            return fn(target.lower(), [(o, o.lower()) for o in opts])
+        g = ["Man", "Woman", "Non-binary", "Decline"]
+        self.assertEqual(pick(eeo_match.match_gender, "Male", g), "Man")
+        self.assertEqual(pick(eeo_match.match_gender, "Female", g), "Woman")
+        self.assertEqual(pick(eeo_match.match_gender, "Female", ["Cisgender male", "Cisgender female"]), "Cisgender female")
+        races = ["American Indian or Alaska Native", "Asian", "Black or African American", "White",
+                 "Two or More Races", "Mixed: White and Asian"]
+        for r in ("Asian", "Black or African American", "White", "American Indian or Alaska Native"):
+            self.assertEqual(pick(eeo_match.match_race, r, races), r)
+        vet = ["I identify as one or more of the classifications of protected veteran", "I am not a protected veteran",
+               "I identify as a veteran, just not a protected veteran"]
+        self.assertEqual(pick(eeo_match.match_veteran, "I am not a protected veteran", vet), vet[1])
+        self.assertEqual(pick(eeo_match.match_veteran, "I identify as a protected veteran", vet), vet[0])
+        dis = ["Yes, I have a disability, or have had one in the past.", "No, I do not have a disability"]
+        self.assertEqual(pick(eeo_match.match_disability, "Yes, I have a disability", dis), dis[0])
+        self.assertEqual(pick(eeo_match.match_disability, "No, I do not have a disability", dis), dis[1])
+        # A veteran answer never lands on a disability option, and non-EEO targets are left alone.
+        self.assertIsNone(pick(eeo_match.match_veteran, "I identify as a protected veteran", dis))
+        self.assertIsNone(pick(eeo_match.match_race, "Lean Six Sigma Black Belt", ["Green Belt", "Black Belt"]))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -7,6 +7,10 @@ try:
     import persona
 except ImportError:
     from auto_applier import persona
+try:
+    import eeo_match
+except ImportError:
+    from auto_applier import eeo_match
 import os
 import random
 import re
@@ -99,79 +103,12 @@ class SelfHealer:
                 if "master" in low and not any(b in low for b in ("partial", "incomplete", "some ", "in progress", "uncompleted")):
                     return i
 
-        # 2b. Veteran non-veteran priority (strictly 'I am not a veteran'; never pick 'I identify as a veteran, just not a protected veteran')
-        if "not a protected veteran" in t_low or "not a veteran" in t_low:
-            def _is_vet_claim(opt_low: str) -> bool:
-                return (
-                    opt_low.startswith("i identify as a veteran")
-                    or opt_low.startswith("i identify as a protected veteran")
-                    or opt_low.startswith("i identify as one or more")
-                    or opt_low.startswith("i am a veteran")
-                    or opt_low.startswith("i am a protected veteran")
-                    or "just not a protected veteran" in opt_low
-                    or "but not a protected veteran" in opt_low
-                    or opt_low.startswith("yes")
-                )
-
-            # Tier 1: Explicit non-veteran options ("I am not a veteran", "No, I am not a veteran", "Never served", "No")
-            for i, raw, low in clean:
-                if (
-                    (
-                        "not a veteran" in low
-                        or "not a military veteran" in low
-                        or "do not identify as a veteran" in low
-                        or "no, i am not" in low
-                        or "never served" in low
-                        or "not served" in low
-                        or "did not serve" in low
-                        or low == "no"
-                        or low.startswith("no,")
-                        or low.startswith("no ")
-                    )
-                    and not _is_vet_claim(low)
-                ):
-                    return i
-
-            # Tier 2: VEVRAA protected veteran form fallback ("I am not a protected veteran")
-            for i, raw, low in clean:
-                if (
-                    (
-                        "not a protected veteran" in low
-                        or "do not identify as a protected veteran" in low
-                        or "no, i do not" in low
-                    )
-                    and not _is_vet_claim(low)
-                ):
-                    return i
-
-        # 2c. Disability status
-        if ("have a disability" in t_low or "previously had a disability" in t_low or "disabled" in t_low) and "do not" not in t_low and "don't" not in t_low and "don’t" not in t_low:
-            for i, raw, low in clean:
-                if (
-                    ("yes, i have a disability" in low or "i have a disability" in low or "i do have a disability" in low or "previously had a disability" in low or low == "yes")
-                    and "do not" not in low
-                    and "don't" not in low
-                    and "don’t" not in low
-                    and not low.startswith("no")
-                ):
-                    return i
-        if "do not have a disability" in t_low or "don't have a disability" in t_low:
-            for i, raw, low in clean:
-                if "do not have a disability" in low or "no, i don't" in low or "no, i don’t" in low or "no, i do not" in low:
-                    return i
-
-        # 2d. Gender options
-        if t_low in ("male", "man", "cis-man", "cis man", "cisgender male"):
-            for i, raw, low in clean:
-                if low in ("male", "man"):
-                    return i
-            for i, raw, low in clean:
-                if low in ("cis-man", "cis man", "cisgender male", "cisgender man", "male (he/him)", "man (he/him)"):
-                    return i
-            for i, raw, low in clean:
-                if ("male" in low or "man" in low) and not any(x in low for x in ("female", "woman", "trans", "non-binary", "nonbinary")):
-                    return i
-
+        # 2b-2d. EEO veteran / disability / gender options: symmetric matchers in eeo_match.py
+        _eeo_opts = [(i, low) for i, raw, low in clean]
+        for _matcher in (eeo_match.match_veteran, eeo_match.match_disability, eeo_match.match_gender):
+            _hit = _matcher(t_low, _eeo_opts)
+            if _hit is not None:
+                return _hit
         # 2e. Explicit Yes / No / Agreement priority BEFORE generic substring matching
         # (prevents t_low='no' from matching 'not', 'know', 'acknowledge', or 'technology' inside a 'Yes' option!)
         if t_low in ("n/a", "not applicable", "none"):
@@ -218,20 +155,10 @@ class SelfHealer:
             if len(clean) == 1:
                 return clean[0][0]
 
-        # 2f. Race/Ethnicity drawer fallback: prefer the exact single-race option over mixed/multiple options, then 'Not Hispanic or Latino'
-        if "white" in t_low or "not hispanic" in t_low:
-            for i, raw, low in clean:
-                if low == "white" or (low.startswith("white") and not any(m in low for m in ("mixed", "two or more", "multiple"))):
-                    return i
-            for i, raw, low in clean:
-                if "white" in low and not any(m in low for m in ("mixed", "two or more", "multiple", "black", "asian")):
-                    return i
-            for i, raw, low in clean:
-                if "not hispanic" in low or "non-hispanic" in low or "not latino" in low or "non-latino" in low:
-                    return i
-            for i, raw, low in clean:
-                if "white" in low:
-                    return i
+        # 2f. Race/Ethnicity options: symmetric matcher in eeo_match.py
+        _hit = eeo_match.match_race(t_low, [(i, low) for i, raw, low in clean])
+        if _hit is not None:
+            return _hit
 
         # 3. Starts-with match (avoids "Accelerated Master's" or "Partial Master's" when looking for "Master's")
         for i, raw, low in clean:

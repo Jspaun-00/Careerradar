@@ -7,6 +7,10 @@ try:
     import persona
 except ImportError:
     from auto_applier import persona
+try:
+    import eeo_match
+except ImportError:
+    from auto_applier import eeo_match
 import os
 import random
 import re
@@ -270,7 +274,7 @@ class QuestionEngine:
 
     def match_option(self, target_intent: str, options: List[str]) -> Optional[str]:
         """
-        Given a desired semantic answer (e.g. 'Yes', 'No', 'Male', 'Not a Veteran')
+        Given a desired semantic answer (e.g. 'Yes', 'No', or an EEO value from the profile)
         and the actual list of option strings present in the dropdown/radio group,
         selects the best matching option string verbatim.
         """
@@ -324,93 +328,12 @@ class QuestionEngine:
                 ):
                     return raw
 
-        # 3. Veteran status matching (strictly 'I am not a veteran'; never pick 'I identify as a veteran, just not a protected veteran')
-        if "not a protected veteran" in target_low or "not a veteran" in target_low:
-            def _is_veteran_claim(opt_low: str) -> bool:
-                return (
-                    opt_low.startswith("i identify as a veteran")
-                    or opt_low.startswith("i identify as a protected veteran")
-                    or opt_low.startswith("i identify as one or more")
-                    or opt_low.startswith("i am a veteran")
-                    or opt_low.startswith("i am a protected veteran")
-                    or "just not a protected veteran" in opt_low
-                    or "but not a protected veteran" in opt_low
-                    or opt_low.startswith("yes")
-                )
-
-            # Tier 1: Explicit non-veteran options ("I am not a veteran", "No, I am not a veteran", "Never served", "No")
-            for raw, low in clean_opts:
-                if (
-                    (
-                        "not a veteran" in low
-                        or "not a military veteran" in low
-                        or "do not identify as a veteran" in low
-                        or "no, i am not" in low
-                        or "never served" in low
-                        or "not served" in low
-                        or "did not serve" in low
-                        or low == "no"
-                        or low.startswith("no,")
-                        or low.startswith("no ")
-                    )
-                    and not _is_veteran_claim(low)
-                ):
-                    return raw
-
-            # Tier 2: VEVRAA protected veteran form fallback ("I am not a protected veteran") when plain non-veteran option is absent
-            for raw, low in clean_opts:
-                if (
-                    (
-                        "not a protected veteran" in low
-                        or "do not identify as a protected veteran" in low
-                        or "no, i do not" in low
-                    )
-                    and not _is_veteran_claim(low)
-                ):
-                    return raw
-
-        # 4. Disability status matching (supports both "Yes, I have a disability..." and "No, I do not...")
-        if ("have a disability" in target_low or "previously had a disability" in target_low or "disabled" in target_low) and "do not" not in target_low and "don't" not in target_low and "don’t" not in target_low:
-            for raw, low in clean_opts:
-                if (
-                    ("yes, i have a disability" in low or "i have a disability" in low or "i do have a disability" in low or "previously had a disability" in low or low == "yes")
-                    and "do not" not in low
-                    and "don't" not in low
-                    and "don’t" not in low
-                    and not low.startswith("no")
-                ):
-                    return raw
-        if "do not have a disability" in target_low or "don't have a disability" in target_low:
-            for raw, low in clean_opts:
-                if "do not have a disability" in low or "no, i don't" in low or "no, i don’t" in low or "no, i do not" in low:
-                    return raw
-
-        # 5. Gender matching (gender options)
-        if target_low in ("male", "man", "cis-man", "cis man", "cisgender male"):
-            for raw, low in clean_opts:
-                if low in ("male", "man"):
-                    return raw
-            for raw, low in clean_opts:
-                if low in ("cis-man", "cis man", "cisgender male", "cisgender man", "male (he/him)", "man (he/him)"):
-                    return raw
-            for raw, low in clean_opts:
-                if ("male" in low or "man" in low) and not any(x in low for x in ("female", "woman", "trans", "non-binary", "nonbinary")):
-                    return raw
-
-        # 6. Race / Ethnicity matching (prefer the exact single-race option over mixed/multiple options)
-        if "white" in target_low or "not hispanic" in target_low:
-            for raw, low in clean_opts:
-                if low == "white" or (low.startswith("white") and not any(m in low for m in ("mixed", "two or more", "multiple"))):
-                    return raw
-            for raw, low in clean_opts:
-                if "white" in low and not any(m in low for m in ("mixed", "two or more", "multiple", "black", "asian")):
-                    return raw
-            for raw, low in clean_opts:
-                if "not hispanic" in low or "non-hispanic" in low or "not latino" in low or "non-latino" in low:
-                    return raw
-            for raw, low in clean_opts:
-                if "white" in low:
-                    return raw
+        # 3-6. EEO self-identification options (veteran, disability, gender, race): symmetric matchers in eeo_match.py
+        _eeo_opts = list(clean_opts)
+        for _matcher in (eeo_match.match_veteran, eeo_match.match_disability, eeo_match.match_gender, eeo_match.match_race):
+            _hit = _matcher(target_low, _eeo_opts)
+            if _hit is not None:
+                return _hit
 
         # 6b. Hierarchical Location / State / Country / Region fallback
         if any(loc_tok in target_low for loc_tok in ("austin", "texas", "tx", "united states", "usa", "u.s.")):

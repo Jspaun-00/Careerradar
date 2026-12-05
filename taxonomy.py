@@ -1,6 +1,7 @@
 import re
 import os
 import config_env
+from auto_applier import persona
 
 DEFAULT_CONFIG = {
     "schedule_time": "10:00",
@@ -62,14 +63,7 @@ DEFAULT_CONFIG = {
         "business process", "process excellence", "process transformation", "opex"
     ],
     "knowledge_bank_text": (
-        "U.S. Citizen with unrestricted legal authorization to work in the United States for any employer; does NOT require visa sponsorship now or in the future. "
-        "Based in Austin, TX and open to relocation, hybrid, or remote roles. "
-        "Senior Program Manager and Process Improvement Leader with a Master of Business Administration (MBA) in Business (4.0 GPA), Lean Six Sigma Black Belt (LSSBB), and Certified Scrum Master. "
-        "10 years of experience in cross-functional program management, operational excellence, Lean Six Sigma, continuous improvement, "
-        "business operations, executive stakeholder alignment, end-to-end process re-engineering, KPI dashboards, change management, "
-        "cost optimization, and strategic roadmap execution across Amazon, Employer B, Employer C, and Boeing. "
-        "Background is business leadership and operational excellence (MBA in Business); "
-        "does not hold an undergraduate technical/engineering degree (e.g. BS in Engineering, Computer Science, or STEM)."
+        persona.text("knowledge_bank_text")
     ),
     "apps_script_webhook_url": os.getenv("APPS_SCRIPT_WEBHOOK_URL", "https://script.google.com/macros/s/YOUR_APPS_SCRIPT_WEBHOOK_URL/exec"),
     "gemini_gem_url": os.getenv("GEMINI_GEM_URL", "https://gemini.google.com/gem/ed42d7de8afc"),

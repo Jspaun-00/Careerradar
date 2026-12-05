@@ -3,6 +3,10 @@ try:
     from json_store import atomic_write_json, load_json
 except ImportError:
     from auto_applier.json_store import atomic_write_json, load_json
+try:
+    import persona
+except ImportError:
+    from auto_applier import persona
 import os
 import random
 import re
@@ -75,10 +79,12 @@ class SelfHealer:
             if low == t_low:
                 return i
 
-        # 1b. SU Main Campus preference over Alexandria
-        if "State University" in t_low:
+        # 1b. Profile school: prefer the main campus (persona_private "school_campus_hint") over satellite campuses
+        school_low = persona.school_name().lower()
+        if school_low and school_low in t_low:
+            campus = persona.text("school_campus_hint").lower()
             for i, raw, low in clean:
-                if "Main Campus" in low or low == "State University":
+                if (campus and campus in low) or low == school_low:
                     return i
 
         # 2. MBA / Master of Business Administration priority (never pick 'Partial Master's')
@@ -212,7 +218,7 @@ class SelfHealer:
             if len(clean) == 1:
                 return clean[0][0]
 
-        # 2f. Race/Ethnicity drawer fallback: prefer the exact single-race option over mixed options, or 'Not Hispanic or Latino'
+        # 2f. Race/Ethnicity drawer fallback: prefer the exact single-race option over mixed/multiple options, then 'Not Hispanic or Latino'
         if "white" in t_low or "not hispanic" in t_low:
             for i, raw, low in clean:
                 if low == "white" or (low.startswith("white") and not any(m in low for m in ("mixed", "two or more", "multiple"))):
@@ -568,7 +574,7 @@ class SelfHealer:
                 if any(k in lbl_low for k in ("major", "field of study", "discipline")):
                     target_text = "Business Administration"
                 elif any(k in lbl_low for k in ("school", "university", "college", "institution")):
-                    target_text = "State University"
+                    target_text = persona.school_name()
                 elif any(k in lbl_low for k in ("degree", "highest level of education")):
                     target_text = "Master of Business Administration"
                 elif any(k in lbl_low for k in ("location", "city")):
@@ -580,8 +586,8 @@ class SelfHealer:
                 return False, "refused_yesno_typeahead_on_non_binary_menu", options_data
 
             if target_text and len(target_text) <= 65:
-                if "State University" in target_text.lower():
-                    type_queries = ["State University", "State University"]
+                if persona.school_name() and persona.school_name().lower() in target_text.lower():
+                    type_queries = list(persona.private("school_type_queries") or [persona.school_name()])
                 elif target_text.strip().lower() in ("austin, tx", "austin, texas", "austin"):
                     type_queries = ["Austin, Texas", "Austin, TX", "Austin"]
                 elif "business administration" in target_text.lower() or "mba" in target_text.lower():

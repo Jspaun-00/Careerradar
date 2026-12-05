@@ -124,9 +124,11 @@ def fetch_greenhouse_code_via_gmail_cli(max_age_sec: int = 300) -> Optional[str]
     """
     Primary (Passwordless): Uses the installed Antigravity Gmail Plugin CLI (gmail readonly read)
     to read the newest Greenhouse security code email from no-reply@us.greenhouse-mail.io
-    across both junk@example.com (if connected) and user@example.com.
+    across JUNK_GMAIL_USER (if connected), GMAIL_USER and the CLI's default account (.env).
     """
-    for acct in ("junk@example.com", "user@example.com", ""):
+    env_vars = _load_env_vars()
+    accounts = [a for a in (env_vars.get("JUNK_GMAIL_USER", "").strip(), env_vars.get("GMAIL_USER", "").strip()) if a] + [""]
+    for acct in accounts:
         for cli in ("gmail", GMAIL_CLI_BIN):
             try:
                 env = dict(os.environ)
@@ -293,14 +295,14 @@ def poll_for_security_code(max_wait_seconds: int = 35) -> Optional[str]:
 def organize_ats_inbox(label_name: str = "Careers/ATS Automated") -> dict:
     """
     Moves all ATS domain emails out of primary INBOX into 'Careers/ATS Automated' so
-    user@example.com's main inbox stays 100% clean.
+    the main (GMAIL_USER) inbox stays 100% clean.
     Any ATS message that is NOT a pure application receipt/OTP/rejection (or contains
     interview/scheduling/human signals) is ALSO starred (\\Flagged), kept Unread (\\Unseen),
     and tagged 'Careers/Action Needed' so interview invites inside the folder pop out immediately.
     """
     env = _load_env_vars()
     imap_host = env.get("IMAP_HOST", "imap.gmail.com").strip()
-    user = env.get("GMAIL_USER", "user@example.com").strip()
+    user = env.get("GMAIL_USER", "").strip()
     app_pw = env.get("GMAIL_APP_PASSWORD", "").strip().replace(" ", "")
     if not user or not app_pw:
         return {"ok": False, "moved": 0, "starred": 0, "error": "Missing GMAIL_USER or GMAIL_APP_PASSWORD in .env"}
@@ -403,7 +405,7 @@ def fetch_workday_verification_link_or_code(max_wait_seconds: int = 55, tenant_h
     """
     env = _load_env_vars()
     imap_host = env.get("IMAP_HOST", "imap.gmail.com").strip()
-    user = env.get("GMAIL_USER", "user@example.com").strip()
+    user = env.get("GMAIL_USER", "").strip()
     app_pw = env.get("GMAIL_APP_PASSWORD", "").strip().replace(" ", "")
     host_low = (tenant_host or "").strip().lower()
     tenant_slug = host_low.split(".")[0] if host_low else ""

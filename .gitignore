@@ -37,3 +37,8 @@ backups/
 
 *.tmp.*
 *.corrupt-*
+
+# Personal free-text answers, prompt templates and resume hints (see persona_private.example.json)
+auto_applier/persona_private.json
+# Generated review dashboard (contains real application data)
+auto_applier/staged_review_dashboard.html

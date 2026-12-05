@@ -52,7 +52,7 @@ Career Radar v4.0 is a unified, standalone local web application (`http://127.0.
 
 7. **Flexible Timeframe Lookback & Desktop Launchers**:
    - On-demand lookback selector: 24h, 48h, 3 days, 7 days, 14 days.
-   - One-click desktop launchers for macOS (`Launch_Career_Radar.command`) and Windows (`Launch_Career_Radar.bat`).
+   - One-click desktop launcher for macOS (`Launch_Career_Radar.command`).
 
 ---
 
@@ -62,7 +62,6 @@ Career Radar v4.0 is a unified, standalone local web application (`http://127.0.
 career-radar-v3/
 ├── AGENT_BUILD_SPEC.md        # Master v4.0 architecture specification
 ├── Launch_Career_Radar.command# macOS double-click desktop launcher (chmod +x)
-├── Launch_Career_Radar.bat    # Windows double-click desktop launcher
 ├── requirements.txt           # Python dependencies
 ├── app.py                     # FastAPI web server, APScheduler, lookback API
 ├── database.py                # SQLite schema (career_radar_v4.db) with sub-brands & matched skills

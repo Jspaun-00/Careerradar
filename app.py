@@ -12,6 +12,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 import config_env
 from database import init_db, get_config, save_config, upsert_jobs, list_jobs, update_job_status, save_meta, get_meta, update_resume_catered, clear_jobs_db
 from scrapers import run_all_scrapers
+from auto_applier import persona
 
 scheduler = AsyncIOScheduler()
 PORT = int(os.getenv("PORT", 8050))
@@ -107,7 +108,8 @@ def api_get_state():
     import importlib
     import database as _db_mod
     importlib.reload(_db_mod)
-    return {"jobs": _db_mod.list_jobs(), "meta": _db_mod.get_meta(), "config": _db_mod.get_config()}
+    return {"jobs": _db_mod.list_jobs(), "meta": _db_mod.get_meta(), "config": _db_mod.get_config(),
+            "portal_email": persona.portal_email()}
 
 @app.post("/api/run")
 async def api_run_snapshot(payload: dict = Body(...)):
@@ -257,7 +259,7 @@ async def api_compile_resume_pdf(payload: dict = Body(...)):
     if not clean_title:
         clean_title = "Program Manager"
 
-    out_filename = f"Resume_Candidate Name_{clean_title}.pdf"
+    out_filename = f"{persona.resume_file_prefix()}{clean_title}.pdf"
 
     try:
         import asyncio
@@ -456,10 +458,6 @@ async def api_auto_apply(payload: dict = Body(...)):
         elif company_limit_mode == "balanced_4" and applied_at_company >= 4:
             submit_mode = "stage"
             pacing_hold_reason = f"Held in Staged Review: Already applied to {applied_at_company} roles at {comp_name} (Balanced 4/Company Batch Guardrail)."
-    scratch_site_pkgs = "/Users/me/.gemini/antigravity/scratch/career-radar-v3/.venv/lib/python3.9/site-packages"
-    if os.path.isdir(scratch_site_pkgs) and scratch_site_pkgs not in sys.path:
-        sys.path.insert(0, scratch_site_pkgs)
-
     applier_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "auto_applier")
     if applier_dir not in sys.path:
         sys.path.insert(0, applier_dir)
@@ -620,7 +618,7 @@ def api_set_portal_email_mode(payload: dict = Body(...)):
         c["use_junk_for_portals"] = use_junk
         from auto_applier.json_store import atomic_write_json
         atomic_write_json(prof_path, prof)
-        active = "user@example.com" if mode == "careers" else ("junk@example.com" if use_junk else "user@example.com")
+        active = persona.portal_email(prof)
         return {"ok": True, "mode": mode, "use_junk_for_portals": use_junk, "active_portal_email": active}
     except Exception as e:
         return {"ok": False, "error": str(e)}

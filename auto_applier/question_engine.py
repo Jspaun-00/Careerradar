@@ -3,6 +3,10 @@ try:
     from json_store import atomic_write_json, load_json
 except ImportError:
     from auto_applier.json_store import atomic_write_json, load_json
+try:
+    import persona
+except ImportError:
+    from auto_applier import persona
 import os
 import random
 import re
@@ -47,23 +51,19 @@ def earliest_start_date(fmt: str = "%m/%d/%Y") -> str:
     return future_dt.strftime(fmt)
 
 
-_PRIOR_EMPLOYER_PATTERNS = {
-    "amazon": r"\bamazon\b", "aws": r"\baws\b", "boeing": r"\bboeing\b",
-    "employer-b": r"\bemployer-b\b", "Employer C": r"\bEmployer C\b",
-}
-
-
-def company_matches(company: str, names=("amazon", "aws", "boeing", "employer-b", "Employer C")) -> bool:
-    """Whole-word match of a company name against prior employers ("Lawson" is not "aws")."""
+def company_matches(company: str, names=None) -> bool:
+    """Whole-word match of a company name against prior employers ("Lawson" is not "aws").
+    names defaults to persona.prior_employers()."""
     comp_low = (company or "").lower()
-    return any(re.search(_PRIOR_EMPLOYER_PATTERNS[n], comp_low) for n in names)
+    names = persona.prior_employers() if names is None else names
+    return any(re.search(r"\b" + re.escape(str(n).lower()) + r"\b", comp_low) for n in names if n)
 
 
 class QuestionEngine:
     """
     Deterministic + Heuristic + Canonical Narrative Question Engine.
     Maps ATS form fields, dropdowns, radios, checkboxes, and open-ended prompts
-    to Candidate Name's canonical profile and Career Xpert v4.2 constraints.
+    to the candidate's canonical profile and Career Xpert v4.2 constraints.
     """
 
     def __init__(self, profile_path: str = PROFILE_PATH, memory_path: str = MEMORY_PATH):
@@ -225,12 +225,13 @@ class QuestionEngine:
         Queries salary_min and salary_max from career_radar_v4.db when available.
         Guards against hourly/corrupt scrapes: only computes the posted midpoint (rounded to nearest 1000)
         when 80000 <= salary_min <= salary_max <= 400000.
-        If the posted range overlaps [150000, 0], clamps the midpoint into
-        [max(150000, salary_min), min(0, salary_max)] (so J&J's $127k-$218.5k -> 173000).
-        Otherwise falls back to desired_salary_target (0).
+        If the posted range overlaps the desired band (persona_private "desired_salary_band"), clamps the
+        midpoint into [max(band_low, salary_min), min(band_high, salary_max)].
+        Otherwise falls back to the profile's desired_salary_target.
         """
         prefs = self.profile.get("work_preferences") or self.profile.get("preferences") or {}
-        default_target = int(prefs.get("desired_salary_target", 0))
+        default_target = int(prefs.get("desired_salary_target") or 0)
+        band_low, band_high = (persona.private("desired_salary_band") or [default_target, default_target])[:2]
         if not company and not job_title:
             return default_target
         import sqlite3
@@ -251,8 +252,8 @@ class QuestionEngine:
                         s_min = int(row[0] or 0)
                         s_max = int(row[1] or 0)
                         if 80000 <= s_min <= s_max <= 400000:
-                            low_bound = max(150000, s_min)
-                            high_bound = min(0, s_max)
+                            low_bound = max(band_low, s_min)
+                            high_bound = min(band_high, s_max)
                             if low_bound <= high_bound:
                                 raw_mid = int(round(((s_min + s_max) / 2.0) / 1000.0) * 1000)
                                 clamped = max(low_bound, min(high_bound, raw_mid))
@@ -396,7 +397,7 @@ class QuestionEngine:
                 if ("male" in low or "man" in low) and not any(x in low for x in ("female", "woman", "trans", "non-binary", "nonbinary")):
                     return raw
 
-        # 6. Race / Ethnicity matching (prefer the exact single-race option over mixed options)
+        # 6. Race / Ethnicity matching (prefer the exact single-race option over mixed/multiple options)
         if "white" in target_low or "not hispanic" in target_low:
             for raw, low in clean_opts:
                 if low == "white" or (low.startswith("white") and not any(m in low for m in ("mixed", "two or more", "multiple"))):
@@ -456,13 +457,7 @@ class QuestionEngine:
 
     def portal_email(self) -> str:
         """Email to type into ATS portals, honoring the dashboard's portal_email_mode (main / junk / careers)."""
-        contact = self.profile["contact"]
-        pmode = (contact.get("portal_email_mode") or "").lower()
-        if pmode == "careers":
-            return contact.get("careers_email", "user@example.com")
-        if pmode == "junk" or contact.get("use_junk_for_portals"):
-            return contact.get("portal_email", "junk@example.com")
-        return contact["email"]
+        return persona.portal_email(self.profile)
 
     def answer_question(
         self,
@@ -1287,8 +1282,8 @@ class QuestionEngine:
         if "school" in fname or short_low in ("school", "school*", "university", "institution", "school or university"):
             self._last_repeater_context = ("education", edu_idx)
             if edu_idx > 0 and edu_idx < len(edu_list):
-                return edu_list[edu_idx].get("school") or "State University - Main Campus"
-            return "State University - Main Campus"
+                return edu_list[edu_idx].get("school") or persona.text("school_answer")
+            return persona.text("school_answer")
         if "degree" in fname or short_low in ("degree", "degree*"):
             self._last_repeater_context = ("education", edu_idx)
             if edu_idx > 0 and edu_idx < len(edu_list):
@@ -1448,7 +1443,7 @@ class QuestionEngine:
             return self.match_option("No", options) if options else ("N/A" if "level" in low or "which" in low or "type" in low else "No")
 
         if "school location" in low:
-            return "Main Campus, LA"
+            return persona.text("school_location")
 
         # Conditional 'If no, please identify your most recent country of citizenship... If yes, select N/A' (e.g. CoreWeave)
         if not is_positive_exp_followup and (
@@ -2015,11 +2010,8 @@ class QuestionEngine:
         if "additional information" in low or "anything else" in low or fname == "comments" or "candidate comments" in low:
             if not required:
                 return ""
-            reloc_tag = "Based in Austin, TX (open to relocation)." if self._is_relocation_needed_for_job(company, job_title) else "Based in Austin, TX."
-            return (
-                f"{reloc_tag} Over the past 10 years across Amazon, Employer B, and Boeing, I've focused on building high-quality "
-                "operational systems and executing complex cross-functional programs at scale."
-            )
+            reloc_tag = persona.text("reloc_tag_relocating") if self._is_relocation_needed_for_job(company, job_title) else persona.text("reloc_tag_local")
+            return persona.text("additional_info_answer", reloc_tag=reloc_tag)
 
         # --- 13a. Domain Competency, Track Record & Multi-Select Skill Area Prompts (e.g. Western Digital SmartRecruiters) ---
         if "influencing executive leadership" in low or ("without direct reporting authority" in low and "track record" in low):
@@ -2336,7 +2328,7 @@ class QuestionEngine:
         fitting_stories: List[Tuple[int, Dict[str, Any]]] = []
         for idx, st in enumerate(self.star_stories):
             sid = st.get("id", "")
-            is_niche_story = sid in ("story_22_boeing_flightline_quality", "story_23_project-e_dam_catalog_overhaul", "story_24_project-e_tradeshow_production")
+            is_niche_story = sid in persona.private("niche_story_ids", [])
             if is_niche_story and not is_niche_domain_q:
                 continue
             st_topics = set(st.get("topics", []))
@@ -2367,7 +2359,7 @@ class QuestionEngine:
         if not fitting_stories:
             fitting_stories = [
                 (1, st) for st in self.star_stories
-                if "complex_project" in st.get("topics", []) and st.get("id") not in ("story_23_project-e_dam_catalog_overhaul", "story_24_project-e_tradeshow_production")
+                if "complex_project" in st.get("topics", []) and st.get("id") not in persona.private("niche_story_ids_no_fallback", [])
             ]
 
         # Sort fitting stories highest score first
@@ -2638,77 +2630,28 @@ class QuestionEngine:
         # --- A. Why This Company / What Excites You (Simple, Natural English, 'a company like this', Zero Company Name Mad-Libs) ---
         if intent == "why_company_ethos":
             candidates = [
-                (
-                    "why_co_simple_1",
-                    "I have spent the last 10 years honing my skills in program management, operational quality, and executing at a high level. "
-                    "At this stage in my career, I want to put that experience to use with a high-achieving, cutting-edge company like this where "
-                    "the ethos and the work actually make a difference, and where I can keep pushing myself and growing alongside a strong team."
-                ),
-                (
-                    "why_co_simple_2",
-                    "Over the past decade, I have built my career around operational rigor, process quality, and delivering results on complex initiatives. "
-                    "I am at a place now where I want to bring those skills to a cutting-edge company like this that executes at a very high level, "
-                    "values a strong ethos, and gives me the environment to keep expanding and challenging myself."
-                ),
-                (
-                    "why_co_simple_3",
-                    "I have spent the last 10 years developing my skills in operations and program execution, focusing on quality and building systems that scale. "
-                    "I want to join a high-achieving company like this because the ethos and standard of execution really stand out, and I want to put a decade "
-                    "of experience toward work that makes a real impact while continuing to grow."
-                ),
-                (
-                    "why_co_simple_4",
-                    "Having spent the past decade building my career around quality, cross-functional execution, and solving complex operational problems, "
-                    "I am looking to put those skills to work for a good, cutting-edge company that executes at a high standard. "
-                    "A company like this is the exact kind of environment where I can contribute right away, push myself, and continue growing."
-                ),
-                (
-                    "why_co_simple_5",
-                    "Over the last 10 years, I have focused on mastering program delivery and operational quality in fast-moving environments. "
-                    "What draws me to a company like this is the ethos behind the work and the high bar for execution. "
-                    "I want to bring my experience to a high-achieving team where the work matters and where I can keep pushing my own ceiling."
-                ),
+                ("why_co_simple_1", persona.canned_answer("why_co_simple_1")),
+                ("why_co_simple_2", persona.canned_answer("why_co_simple_2")),
+                ("why_co_simple_3", persona.canned_answer("why_co_simple_3")),
+                ("why_co_simple_4", persona.canned_answer("why_co_simple_4")),
+                ("why_co_simple_5", persona.canned_answer("why_co_simple_5")),
             ]
 
         elif intent == "purpose_meaning":
             candidates = [
-                (
-                    "purpose_meaning_1",
-                    "To me, that purpose is about removing operational barriers and building reliable, high-quality systems that empower people and businesses to succeed on their own terms. "
-                    "Over the past 10 years, I have built my career around operational rigor and high-level execution, and I want to put those skills to use at a mission-driven company like this "
-                    "where the work makes a tangible, lasting difference."
-                )
+                ("purpose_meaning_1", persona.canned_answer("purpose_meaning_1"))
             ]
 
         elif intent == "why_role_fit":
             candidates = [
-                (
-                    "why_role_1",
-                    "Over the past 10 years, I have built my career around stepping into fast-moving environments and turning complex, ambiguous initiatives into clean, repeatable execution. "
-                    "Having led enterprise program governance, scaled day-to-day company operations, and built quality systems from the ground up, "
-                    "I bring a hands-on toolkit built for a role like this and am excited to contribute alongside a high-performing team."
-                ),
-                (
-                    "why_role_2",
-                    "My background over the last decade sits right at the intersection of cross-functional program leadership, operational quality, and scalable process design. "
-                    "I know how to step into a complex environment, clear operational bottlenecks, and keep teams aligned around a shared goal, which is "
-                    "why this position is such a strong fit for where I do my best work."
-                ),
-                (
-                    "why_role_3",
-                    "I have spent the past decade honing the exact operational and program execution skills this role calls for, from designing capacity and tracking systems "
-                    "to scaling cross-functional delivery. I thrive in high-accountability roles where I can bring structure, quality, and momentum from day one while continuing to grow with the team."
-                ),
+                ("why_role_1", persona.canned_answer("why_role_1")),
+                ("why_role_2", persona.canned_answer("why_role_2")),
+                ("why_role_3", persona.canned_answer("why_role_3")),
             ]
 
         elif intent == "ai_tools":
             candidates = [
-                (
-                    "ai_tools_1",
-                    "I use Claude, Gemini, and custom AI-assisted automation workflows daily to turn messy operational data into structured decisions and cut out manual reporting overhead. "
-                    "Practically, I use them to synthesize cross-functional program telemetry, stress-test capacity and risk models, draft executive review briefs, and build lightweight "
-                    "JavaScript and VBA workflow tools that automate repetitive intake and document validation steps."
-                )
+                ("ai_tools_1", persona.canned_answer("ai_tools_1"))
             ]
 
         elif intent == "build_from_scratch":
@@ -2739,12 +2682,7 @@ class QuestionEngine:
         elif intent == "gtm_revops_comp":
             if sub_topic == "variable_comp":
                 candidates = [
-                    (
-                        "gtm_comp_1",
-                        "While I have not served as the sole compensation administrator, as Head of Operations at Employer B I partnered directly with executive leadership to structure "
-                        "the performance measures, utilization targets, and expansion-contract incentives for our client-facing delivery and account leads. "
-                        "By tying clear KPIs such as realized margin, on-time milestone delivery, and account expansion tracked in our Tableau reporting system to quarterly reviews, we drove strong team accountability and multi-year account growth."
-                    )
+                    ("gtm_comp_1", persona.canned_answer("gtm_comp_1"))
                 ]
             else:
                 star_ans = self.select_matching_star_story(
@@ -2758,13 +2696,7 @@ class QuestionEngine:
 
         elif intent == "mastery_accomplishment":
             candidates = [
-                (
-                    "mastery_long_1",
-                    "Over the past decade, I have worked consistently to get better at turning chaotic, high-friction workflows into clean, self-running systems. "
-                    "That journey started with hands-on Lean Six Sigma Black Belt root-cause analysis on the flight line at Boeing, evolved into building multi-system "
-                    "Tableau and Excel operational architectures as Head of Operations at Employer B, and now includes building custom JavaScript and AI-assisted workflow tools at Amazon. "
-                    "Continuously pushing my ceiling on how to build higher-quality operational systems has been the common thread of the last 10 years."
-                )
+                ("mastery_long_1", persona.canned_answer("mastery_long_1"))
             ]
 
         elif intent == "domain_specialization":
@@ -2790,28 +2722,16 @@ class QuestionEngine:
                 if not required:
                     return ""
                 candidates = [
-                    (
-                        "domain_emerging_1",
-                        "As Head of Operations at Employer B, I directed operations and technical program delivery across emerging technology, AI, software, and connected hardware client engagements, focusing on "
-                        "rigorous security compliance, scalable operational governance, and turning complex technical roadmaps into reliable execution."
-                    )
+                    ("domain_emerging_1", persona.canned_answer("domain_emerging_1"))
                 ]
             else:
                 candidates = [
-                    (
-                        "domain_tpm_1",
-                        "My technical program management specialization centers on cross-functional systems governance, operational telemetry, and end-to-end delivery across hardware, software, and infrastructure programs, "
-                        "spanning enterprise infrastructure capacity governance at Amazon, multi-disciplinary hardware, software, and AI program delivery as Head of Operations at Employer B, and aerospace quality systems at Boeing."
-                    )
+                    ("domain_tpm_1", persona.canned_answer("domain_tpm_1"))
                 ]
 
         elif intent == "exploring_leaving":
             candidates = [
-                (
-                    "exploring_1",
-                    "After 10 years of building my skills in program management and operational execution, most recently on an enterprise Program Management contract at Amazon, I am looking for a full-time role "
-                    "with a high-achieving, cutting-edge company like this where I can put that experience to work over the long term, push myself alongside a strong team, and continue growing."
-                )
+                ("exploring_1", persona.canned_answer("exploring_1"))
             ]
 
         elif intent == "star_project_or_behavioral":
@@ -2825,6 +2745,7 @@ class QuestionEngine:
                 return star_ans
 
         # Pass 3: Select a candidate that has NOT yet been used on this company's application or recent global cycle
+        candidates = [(k, t) for k, t in candidates if t]  # texts live in persona_private.json
         if candidates:
             ordered = candidates[seed_val % len(candidates):] + candidates[:seed_val % len(candidates)]
             for key_id, text_val in ordered:
@@ -2884,8 +2805,7 @@ class QuestionEngine:
                 model = models[min(attempt, len(models) - 1)]
                 url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
                 sys_prompt = (
-                    f"Answer the job application question in natural, conversational first-person English for Candidate Name "
-                    f"(10 years building program management, quality, and operational execution skills across Amazon, Employer B, Employer C, and Boeing). "
+                    f"{persona.text('essay_prompt_intro')}"
                     f"STRICT RULES: (1) Directly answer what the question asks using a natural STAR story flow rather than a robotic list of metrics. "
                     f"(2) NEVER use em-dashes, en-dashes, or forward slashes. "
                     f"(3) Never claim hands-on SQL query writing or software engineering. "
@@ -2905,7 +2825,7 @@ class QuestionEngine:
                     time.sleep(base_delay + random.uniform(0.2, 1.4))
 
         # Route to the dedicated Resume-Grounded Short-Answer Persona on local 7B Ollama (qwen2.5vl:7b)
-        # so non-STAR prompts get a tailored 2-3 sentence answer from Candidate's resume without touching Chrome's Carbon Gem!
+        # so non-STAR prompts get a tailored 2-3 sentence answer from the candidate's resume without touching Chrome's Carbon Gem!
         try:
             from ollama_helper import ask_ollama_resume_short_answer
         except ImportError:
@@ -2951,8 +2871,9 @@ class QuestionEngine:
         if md_matches:
             result["phase6_markdown"] = md_matches[-1].strip()
         else:
-            # Fallback if fence lacked language specifier but starts with ## Candidate Name
-            generic_blocks = re.findall(r"```\w*\s*(## Candidate Name.*?)```", raw_llm_output, flags=re.DOTALL | re.IGNORECASE)
+            # Fallback if fence lacked language specifier but starts with "## <CANDIDATE NAME>"
+            name_hdr = re.escape(persona.full_name().upper())
+            generic_blocks = re.findall(r"```\w*\s*(## " + name_hdr + r".*?)```", raw_llm_output, flags=re.DOTALL | re.IGNORECASE)
             if generic_blocks:
                 result["phase6_markdown"] = generic_blocks[-1].strip()
 

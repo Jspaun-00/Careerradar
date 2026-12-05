@@ -907,8 +907,8 @@
         </span>
       </div>
       <div class="btn-row" style="gap: 8px; flex-wrap: wrap;">
-        <span class="badge" style="padding: 6px 10px; font-size: 11.5px; font-weight: 600; border-color: var(--border); color: var(--text);" title="All applications and PDF resumes use user@example.com (while your 152 saved Workday Vault accounts sign in automatically)">
-          📧 user@example.com
+        <span class="badge" style="padding: 6px 10px; font-size: 11.5px; font-weight: 600; border-color: var(--border); color: var(--text);" id="portalEmailBadge" title="All applications and PDF resumes use this address (saved Workday Vault accounts sign in automatically)">
+          📧 <span id="portalEmailText">…</span>
         </span>
         <select id="autoApplyEngineSelect" style="width: auto; font-size: 11.5px; font-weight: 600;" title="Choose between Patchright Stealth Browser or Pure In-Tab Chrome Extension (Zero-Playwright)">
           <option value="patchright">🤖 Engine: Patchright Stealth Window</option>
@@ -939,7 +939,7 @@
           <input id="secCodeInput" type="text" placeholder="🔑 8-char Email Code" style="width: 125px; font-size: 11px; padding: 3px 6px; border: none; background: transparent;" onkeydown="if(event.key==='Enter')sendSecurityCode()" />
           <button type="button" class="city-btn" style="padding: 3px 7px; font-size: 10.5px; border-color: #f59e0b; color: #f59e0b;" onclick="sendSecurityCode()">Send Code</button>
         </div>
-        <button id="sortInboxBtn" type="button" class="city-btn" style="padding: 6px 10px; font-size: 11.5px; border-color: var(--purple); color: var(--purple);" onclick="organizeAtsInbox()" title="Moves automated ATS receipts, rejections, and verification codes in user@example.com into the 'Careers/ATS Automated' Gmail folder while keeping real recruiter emails in your primary Inbox">
+        <button id="sortInboxBtn" type="button" class="city-btn" style="padding: 6px 10px; font-size: 11.5px; border-color: var(--purple); color: var(--purple);" onclick="organizeAtsInbox()" title="Moves automated ATS receipts, rejections, and verification codes in your main inbox into the 'Careers/ATS Automated' Gmail folder while keeping real recruiter emails in your primary Inbox">
           📁 Sort ATS Inbox
         </button>
         <a href="/auto-applier/staged_review_dashboard.html" target="_blank" class="city-btn" style="text-decoration: none; padding: 6px 10px; font-size: 11.5px; border-color: var(--blue); color: var(--blue);">
@@ -1296,6 +1296,8 @@
     async function loadState() {
       const [res] = await Promise.all([fetch("/api/state"), loadVaultState()]);
       state = await res.json();
+      const portalEmailText = document.getElementById("portalEmailText");
+      if (portalEmailText) portalEmailText.textContent = state.portal_email || "(set contact email in applicant_profile.json)";
       document.getElementById("lookbackSelect").value = String(state.config.lookback_hours || 24);
       document.getElementById("kbTextarea").value = state.config.knowledge_bank_text || "";
       const webhookInput = document.getElementById("webhookUrlInput");
@@ -2524,7 +2526,7 @@
 
           const dlLink = document.createElement("a");
           dlLink.href = blobUrl;
-          dlLink.download = data.filename || `Resume_Candidate Name_${resolvedTitle}.pdf`;
+          dlLink.download = data.filename || `Resume_${resolvedTitle}.pdf`;
           document.body.appendChild(dlLink);
           dlLink.click();
           document.body.removeChild(dlLink);

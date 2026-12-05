@@ -5,6 +5,10 @@ import re
 import shutil
 from typing import Dict, Optional, Tuple
 import httpx
+try:
+    import persona
+except ImportError:
+    from auto_applier import persona
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 COMPILED_DIR = os.path.join(BASE_DIR, "compiled_resumes")
@@ -16,7 +20,7 @@ DEFAULT_APPS_SCRIPT_WEBHOOK = os.getenv("APPS_SCRIPT_WEBHOOK_URL", "").strip()
 def format_clean_job_title(company: str, job_title: str) -> str:
     """
     Mirrors Career Radar's exact file naming normalization so that generated PDFs
-    always follow 'Resume_Candidate Name_<Company> <Title>.pdf'.
+    always follow 'Resume_<Full Name>_<Company> <Title>.pdf' (name from applicant_profile.json).
     """
     clean_title = re.sub(r"\s*[\(\[].*?[\)\]]", "", job_title or "Program Manager")
     clean_title = re.split(r"[,|/]|\s+[\-–—]\s+", clean_title)[0].strip()
@@ -40,7 +44,7 @@ def resolve_resume_pdf(company: str, job_title: str, allow_fallback_copy: bool =
     """
     os.makedirs(COMPILED_DIR, exist_ok=True)
     clean_title = format_clean_job_title(company, job_title)
-    expected_filename = f"Resume_Candidate Name_{clean_title}.pdf"
+    expected_filename = f"{persona.resume_file_prefix()}{clean_title}.pdf"
 
     # 1. Check exact match in compiled_resumes or ~/Downloads
     for directory in (COMPILED_DIR, DOWNLOADS_DIR):
@@ -56,8 +60,8 @@ def resolve_resume_pdf(company: str, job_title: str, allow_fallback_copy: bool =
         if w.lower() not in ("manager", "senior", "lead", "principal", "director", "specialist", "associate", "staff", "head")
     ]
     all_resumes = sorted(
-        glob.glob(os.path.join(COMPILED_DIR, "Resume_Candidate Name_*.pdf"))
-        + glob.glob(os.path.join(DOWNLOADS_DIR, "Resume_Candidate Name_*.pdf")),
+        glob.glob(os.path.join(COMPILED_DIR, persona.resume_file_prefix() + "*.pdf"))
+        + glob.glob(os.path.join(DOWNLOADS_DIR, persona.resume_file_prefix() + "*.pdf")),
         key=os.path.getmtime,
         reverse=True
     )
@@ -85,7 +89,7 @@ def compile_markdown_via_webhook(
     """
     os.makedirs(COMPILED_DIR, exist_ok=True)
     clean_title = format_clean_job_title(company, job_title)
-    out_filename = f"Resume_Candidate Name_{clean_title}.pdf"
+    out_filename = f"{persona.resume_file_prefix()}{clean_title}.pdf"
     out_path = os.path.join(COMPILED_DIR, out_filename)
 
     with httpx.Client(follow_redirects=True, timeout=90.0) as client:

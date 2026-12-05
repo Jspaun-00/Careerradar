@@ -1,0 +1,63 @@
+{
+  "_comment": "Copy to persona_private.json (git-ignored) and fill in. Read by auto_applier/persona.py.",
+  "additional_info_answer": "<your text, keep placeholders: reloc_tag>",
+  "canned_answers": {
+    "ai_tools_1": "<your answer text>",
+    "domain_emerging_1": "<your answer text>",
+    "domain_tpm_1": "<your answer text>",
+    "exploring_1": "<your answer text>",
+    "gtm_comp_1": "<your answer text>",
+    "mastery_long_1": "<your answer text>",
+    "purpose_meaning_1": "<your answer text>",
+    "why_co_simple_1": "<your answer text>",
+    "why_co_simple_2": "<your answer text>",
+    "why_co_simple_3": "<your answer text>",
+    "why_co_simple_4": "<your answer text>",
+    "why_co_simple_5": "<your answer text>",
+    "why_role_1": "<your answer text>",
+    "why_role_2": "<your answer text>",
+    "why_role_3": "<your answer text>"
+  },
+  "desired_salary_band": [
+    100000,
+    150000
+  ],
+  "essay_prompt_intro": "<your text here>",
+  "knowledge_bank_text": "<your text here>",
+  "llm_candidate_facts_template": "<your text, keep placeholders: start_date>",
+  "llm_repair_value_examples": "<your text here>",
+  "llm_short_answer_persona": "<your text, keep placeholders: >",
+  "niche_story_ids": [
+    "<your text here>",
+    "<your text here>"
+  ],
+  "niche_story_ids_no_fallback": [
+    "<your text here>",
+    "<your text here>"
+  ],
+  "prior_employer_names": [
+    "example corp"
+  ],
+  "reloc_tag_local": "<your text here>",
+  "reloc_tag_relocating": "<your text here>",
+  "resume_role_headers": [
+    [
+      "Example Corp",
+      "EXAMPLE\\s+CORP\\s*\\|[^|]+\\|"
+    ]
+  ],
+  "resume_section_end_regex": "<your text here>",
+  "school_answer": "<your text here>",
+  "school_campus_hint": "<your text here>",
+  "school_location": "<your text here>",
+  "school_search_name": "<your text here>",
+  "school_type_queries": [
+    "<your text here>",
+    "<your text here>"
+  ],
+  "workday_review_required_snippets": [
+    "<your text here>",
+    "<your text here>"
+  ],
+  "llm_story_match_hints": "<optional hints mapping question topics to your story ids; end with a newline>"
+}

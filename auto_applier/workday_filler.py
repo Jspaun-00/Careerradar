@@ -16,6 +16,7 @@ except ImportError:
 
 from email_code_fetcher import _load_env_vars
 from question_engine import QuestionEngine, company_matches
+import persona
 from self_healer import SelfHealer
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -404,7 +405,7 @@ class WorkdayFiller:
                     break
                 page.wait_for_timeout(500)
 
-            # If a previously saved draft opens directly on Review on iteration 0 and is missing our 4 roles, 00000 ZIP, correct Resume PDF, or tailored PDF role bullets,
+            # If a previously saved draft opens directly on Review on iteration 0 and is missing our roles, address/ZIP snippets, correct Resume PDF, or tailored PDF role bullets,
             # step back to Step 1 (My Information) so the draft gets updated completely!
             if step_iter == 0 and "review" in step_low:
                 body_review = (page.locator("body").inner_text() or "")
@@ -413,9 +414,7 @@ class WorkdayFiller:
                 if phase7_roles.get("Amazon"):
                     amz_pdf_snippet = re.sub(r"^[•\-\*\s]+", "", phase7_roles["Amazon"].splitlines()[0]).strip()[:40]
                 if (
-                    "Employer B" not in body_review
-                    or "00000" not in body_review
-                    or "11900 Example" not in body_review
+                    any(snip not in body_review for snip in persona.private("workday_review_required_snippets", []))
                     or (expected_res_name and expected_res_name not in body_review)
                     or (amz_pdf_snippet and amz_pdf_snippet not in body_review)
                 ):
@@ -1052,9 +1051,9 @@ class WorkdayFiller:
         contact = self.qe.profile["contact"]
         pmode = (contact.get("portal_email_mode") or "").lower()
         use_junk = bool(contact.get("use_junk_for_portals", False)) or (pmode == "junk")
-        careers_email = contact.get("careers_email", "user@example.com")
-        junk_email = contact.get("portal_email", "junk@example.com")
-        main_email = contact.get("resume_email") or contact.get("email", "user@example.com")
+        careers_email = contact.get("careers_email", "")
+        junk_email = contact.get("portal_email", "")
+        main_email = contact.get("resume_email") or contact.get("email", "")
         if pmode == "careers":
             preferred_email = careers_email
         elif use_junk:
@@ -1511,7 +1510,7 @@ class WorkdayFiller:
         self._simulate_human_reading(page)
 
         # 0. Candidate Contact Email (fill if empty or invalid; if already populated with a signed-in account email, keep it valid)
-        email_val = contact.get("resume_email") or contact.get("email", "user@example.com")
+        email_val = contact.get("resume_email") or contact.get("email", "")
         for esel in [
             "input#email--email",
             "input#contactInformation--email",
@@ -1608,7 +1607,7 @@ class WorkdayFiller:
         except Exception:
             pass
 
-        # 2. Previous worker = Yes ONLY for Amazon/Boeing/employer-b/Employer C; No for all other companies
+        # 2. Previous worker = Yes ONLY for the candidate's prior employers (persona.prior_employers()); No for all other companies
         try:
             comp_low = (company or "").strip().lower()
             is_prior = company_matches(comp_low)
@@ -1643,7 +1642,7 @@ class WorkdayFiller:
             pass
 
         # 4. Name & Address
-        addr_line = (contact.get("address_line") or "123 Example St").strip()
+        addr_line = (contact.get("address_line") or "").strip()
         fields_to_fill = [
             ("input#name--legalName--firstName, input[data-automation-id='legalNameSection_firstName'], input[id*='firstName']", "First Name", ident["first_name"]),
             ("input#name--legalName--lastName, input[data-automation-id='legalNameSection_lastName'], input[id*='lastName']", "Last Name", ident["last_name"]),
@@ -1737,7 +1736,7 @@ class WorkdayFiller:
 
         # 9. URL / Website Pass: ensure any visible URL field on Step 1 is filled
         try:
-            li_url = self.qe.profile.get("links", {}).get("linkedin", "https://www.linkedin.com/in/Candidate Name")
+            li_url = self.qe.profile.get("links", {}).get("linkedin", "")
             for inp in page.locator("input[data-automation-id='url'], input[id*='--url'], input[id*='url'], input[id*='webAddress'], input[name*='url'], input[name*='website'], input[name='linkedInAccount'], input[id*='linkedIn']").all():
                 if inp.is_visible():
                     c_val = (inp.input_value() or "").strip()
@@ -1944,7 +1943,7 @@ class WorkdayFiller:
     def _extract_jd_tailored_skills(self, company: str, job_title: str) -> List[str]:
         """
         Extracts 6 to 8 high-signal Workday skills directly matching the job's Basic & Preferred
-        Qualifications in career_radar_v4.db (and job title), aligned with Candidate's profile.
+        Qualifications in career_radar_v4.db (and job title), aligned with the candidate's profile.
         """
         import sqlite3
         db_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "career_radar_v4.db")
@@ -1966,7 +1965,7 @@ class WorkdayFiller:
         quals_match = re.search(r"(?:qualifications|requirements|what you.ll bring|what we look for)(.*)", blob, re.S)
         quals_blob = quals_match.group(1) if quals_match else blob
 
-        # Ordered dictionary of (regex_pattern, Workday_Standard_Skill_Query) grounded 100% in Candidate's canonical profile
+        # Ordered dictionary of (regex_pattern, Workday_Standard_Skill_Query) grounded 100% in the candidate's canonical profile
         skill_candidates = [
             (r"\bprogram management\b", "Program Management"),
             (r"\bprocess improvement\b", "Process Improvement"),
@@ -2032,9 +2031,9 @@ class WorkdayFiller:
         return selected[:7]
 
     def _fill_workday_education_and_links(self, page: Page, company: str, job_title: str, report: Dict[str, Any]) -> None:
-        """Populates Workday Education (SU MBA 4.0 GPA, 2020-2022), 6-8 JD-Tailored Skills, and LinkedIn URL on Step 2."""
+        """Populates Workday Education (profile school/degree), 6-8 JD-Tailored Skills, and LinkedIn URL on Step 2."""
         try:
-            # Always ensure at least 1 Education block is open so SU MBA (4.0 GPA) is populated
+            # Always ensure at least 1 Education block is open so the profile education is populated
             edu_sec = page.locator("[data-automation-id='educationSection'], [aria-labelledby*='Education' i]").first
             if edu_sec.count() > 0:
                 sch_loc = page.locator("input[name='schoolName'], input[id*='education-'][id$='--schoolName'], input[id*='education-'][id$='--school']").first
@@ -2045,28 +2044,30 @@ class WorkdayFiller:
                         page.wait_for_timeout(900)
 
             # 1. School or University (either standard text input or multiselect prompt)
+            school = persona.school_name()
+            campus_sel = json.dumps(persona.text("school_campus_hint"))
             sch_inp = page.locator("input[name='schoolName'], input[id*='education-'][id$='--schoolName']").first
             if sch_inp.count() > 0 and sch_inp.is_visible():
-                if (sch_inp.input_value() or "").strip() != "State University":
-                    self._human_type(page, sch_inp, "State University")
-                report["fields_filled"].append({"field": "education_school", "label": "School or University", "value": "State University", "type": "input"})
+                if (sch_inp.input_value() or "").strip() != school:
+                    self._human_type(page, sch_inp, school)
+                report["fields_filled"].append({"field": "education_school", "label": "School or University", "value": school, "type": "input"})
             else:
                 sch_prompt = page.locator("input[id*='education-'][id$='--school']").first
                 if sch_prompt.count() > 0 and page.locator("[data-automation-id='formField-school'] [data-automation-id='selectedItem'], [data-automation-id='formField-schoolItem'] [data-automation-id='selectedItem']").count() == 0:
-                    self._human_type(page, sch_prompt, "State University")
+                    self._human_type(page, sch_prompt, school)
                     sch_prompt.press("Enter")
                     for _ in range(6):
                         page.wait_for_timeout(250)
                         if page.locator("[data-automation-id='activeListContainer'] [data-automation-id='promptOption'], [data-automation-id='promptLeafNode']").count() > 0:
                             break
-                    opt = page.locator("[data-automation-id='activeListContainer'] [data-automation-id='promptOption']:has-text('Main Campus'), [data-automation-id='activeListContainer'] [data-automation-id='promptOption'], [data-automation-id='promptLeafNode']").first
+                    opt = page.locator(f"[data-automation-id='activeListContainer'] [data-automation-id='promptOption']:has-text({campus_sel}), [data-automation-id='activeListContainer'] [data-automation-id='promptOption'], [data-automation-id='promptLeafNode']").first
                     if opt.count() > 0 and opt.is_visible():
                         opt.click()
                         page.wait_for_timeout(400)
                     else:
                         sch_prompt.fill("")
                     page.keyboard.press("Escape")
-                    report["fields_filled"].append({"field": "education_school", "label": "School or University", "value": "State University", "type": "prompt"})
+                    report["fields_filled"].append({"field": "education_school", "label": "School or University", "value": school, "type": "prompt"})
 
             # 2. Degree dropdown (Master of Business Administration / Master's — never pick 'Partial Master's')
             deg_btn = page.locator("button[id*='education-'][id$='--degree']").first
@@ -2224,7 +2225,7 @@ class WorkdayFiller:
 
             # 7. URLs / Websites / LinkedIn / Portfolio
             links = self.qe.profile.get("links", {})
-            li_url = links.get("linkedin", "https://www.linkedin.com/in/Candidate Name")
+            li_url = links.get("linkedin", "")
             gh_url = links.get("github", "https://github.com/Jspaun-00")
             portfolio_url = links.get("portfolio", "https://github.com/Jspaun-00")
             url_pool = [li_url, gh_url, portfolio_url]
@@ -2494,14 +2495,14 @@ class WorkdayFiller:
                                 return Array.from(container.querySelectorAll('input[type="checkbox"]')).some(cb => cb.checked);
                             }}""")
                             if not any_checked:
-                                # 3a. Disability multi-checkbox (profile-driven)
+                                # 3a. Disability multi-checkbox: pick the "I have a disability" option only when the profile says so
                                 yes_cb = page.locator(f"{c_sel} label:has-text('Yes, I have a disability'), {c_sel} label:has-text('I have a disability')").first
-                                if profile_has_disability and yes_cb.count() > 0:
+                                if persona.has_disability() and yes_cb.count() > 0:
                                     yes_cb.scroll_into_view_if_needed()
                                     yes_cb.click()
                                     made_change_in_pass = True
                                     page.wait_for_timeout(250)
-                                    report["fields_filled"].append({"field": c["aid"], "label": "Disability Status", "value": profile_disability_status, "type": "checkbox_group"})
+                                    report["fields_filled"].append({"field": c["aid"], "label": "Disability Status", "value": str((self.qe.profile.get("eeo_demographics") or {}).get("disability_status") or ""), "type": "checkbox_group"})
                                 else:
                                     # 3b. General multi-checkbox group (e.g. "Are you interested in relocating? If so, where?*")
                                     cb_data = page.evaluate(f"""() => {{
@@ -2695,11 +2696,8 @@ class WorkdayFiller:
     @staticmethod
     def _load_phase7_roles(resume_path: str) -> Dict[str, str]:
         """
-        Extracts the exact tailored role descriptions created by the AI persona for:
-        - Amazon
-        - Employer B
-        - Employer C
-        - Boeing
+        Extracts the exact tailored role descriptions created by the AI persona for each role listed in
+        persona_private "resume_role_headers" ([company, header_regex] pairs).
         Checks in order:
         1. `<resume>_workday_phase7.txt` (if explicitly saved)
         2. `<resume>.md` (the Phase 6 markdown saved during PDF compilation)
@@ -2739,13 +2737,8 @@ class WorkdayFiller:
                 )
                 # Unwrap mid-sentence PDF line wraps cleanly into single spaces
                 flat = re.sub(r"\s+", " ", clean_txt)
-                headers = [
-                    ("Amazon", r"AMAZON\s*\|\s*[^|]+\|\s*(?:[A-Z]+\s*\d{4}\s*-\s*(?:PRESENT|[A-Z]+\s*\d{4})(?:\s*\(CONTRACT\))?)"),
-                    ("Employer B", r"Employer B\s*\|\s*[^|]+\|\s*(?:[A-Z]+\s*\d{4}\s*-\s*(?:PRESENT|[A-Z]+\s*\d{4}))"),
-                    ("Employer C", r"Employer C\s*(?:&|AND)\s*SCIENCES\s*\|\s*[^|]+\|\s*(?:[A-Z]+\s*\d{4}\s*-\s*(?:PRESENT|[A-Z]+\s*\d{4}))"),
-                    ("Boeing", r"(?:THE\s+)?BOEING(?:\s+COMPANY)?\s*\|\s*[^|]+\|\s*(?:[A-Z]+\s*\d{4}\s*-\s*(?:PRESENT|[A-Z]+\s*\d{4}))"),
-                ]
-                end_marker = r"(?:Project D|project-e|PROJECTS\b|EDUCATION\b|CORE\s+COMPETENCIES|TECHNICAL\s+SKILLS|SKILLS\s*&)"
+                headers = [tuple(h) for h in persona.private("resume_role_headers", [])]
+                end_marker = persona.text("resume_section_end_regex", r"(?:EDUCATION\b|CORE\s+COMPETENCIES|TECHNICAL\s+SKILLS|SKILLS\s*&)")
                 spans = []
                 for name, pat in headers:
                     m = re.search(pat, flat, flags=re.I)

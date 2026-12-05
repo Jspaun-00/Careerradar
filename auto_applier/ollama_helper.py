@@ -9,6 +9,7 @@ import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 
 from question_engine import QuestionEngine, earliest_start_date, scrub_prompt_injection
+import persona
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 SCREENSHOTS_DIR = os.path.join(BASE_DIR, "staged_screenshots")
@@ -30,26 +31,12 @@ FORBIDDEN_OUTPUT_TOKENS = (
     "banana",
 )
 
-_CANDIDATE_FACTS_TEMPLATE = (
-    "Candidate: Candidate Name | Location: Austin, TX 00000 (123 Example St) | "
-    "Phone: 555-555-0100 | Email: user@example.com | LinkedIn: https://www.linkedin.com/in/Candidate Name | "
-    "GitHub/Website: https://github.com/Jspaun-00 | "
-    "U.S. Citizen: Yes | Authorized to work in US: Yes | Requires Visa Sponsorship now or future: No | "
-    "Open to Relocation / Hybrid / In-Office / Travel: Yes | "
-    "Notice Period: Two weeks | Earliest Start Date: {start_date} (two weeks from today) | "
-    "Experience: 10 years total (Program Manager at Amazon [2025-Present]; Head of Operations at Employer B [2023-2025]; "
-    "Digital Program Manager at Employer C [2021-2023]; Program Coordinator at Boeing [2018-2020]) | "
-    "Education: MBA (4.0 GPA), State University (2020-2022); Bachelor's Degree, College | "
-    "Certifications: Lean Six Sigma Black Belt, Certified Scrum Master | "
-    "Desired Salary: [see profile] | "
-    "EEO: [see profile] | "
-    "Prior Government/Military/Auditor/Felony/Non-Compete/Intellectual Property/Prior Inventions/Patents/Relatives at Company: No (None)."
-)
+# Candidate fact sheet for LLM prompts lives in persona_private.json ("llm_candidate_facts_template", with {start_date}).
 
 
 def candidate_facts_compact() -> str:
     """Candidate facts for LLM prompts, with the start date computed fresh (never a stale literal)."""
-    return _CANDIDATE_FACTS_TEMPLATE.format(start_date=earliest_start_date())
+    return persona.text("llm_candidate_facts_template", start_date=earliest_start_date())
 
 
 def ensure_ollama_running() -> bool:
@@ -176,7 +163,7 @@ def ask_ollama_question_fallback(
             f"Company: {company}\nRole: {job_title}\n"
             f"Form Question: {clean_lbl}\nHelper Text: {clean_desc}\n"
             f"Available Dropdown/Radio Options: {json.dumps(options)}\n\n"
-            f"Select the single best option from Available Dropdown/Radio Options that accurately answers the question for Candidate Name. "
+            f"Select the single best option from Available Dropdown/Radio Options that accurately answers the question for {persona.full_name()}. "
             f"Return JSON only: {{\"selected_option\": \"<exact option string>\"}}"
         )
     else:
@@ -499,7 +486,7 @@ def heal_unfilled_or_error_fields_with_vision(
         f"Allowlisted Unfilled Fields:\n{json.dumps(field_summary, indent=2)}\n\n"
         f"For each field idx in Allowlisted Unfilled Fields, read the visual screenshot, context_text, and error_message to determine:\n"
         f"1. 'inferred_question': the exact question label being asked.\n"
-        f"2. 'suggested_value': the accurate answer for Candidate Name (if 'combobox' or 'select', keep it short like 'Yes', 'No', 'LinkedIn', 'Austin, TX', 'Texas', '<EEO option from profile>'; if error_message says number is too large or invalid format, provide a clean numeric value like '0').\n"
+        f"2. 'suggested_value': the accurate answer for {persona.full_name()} (if 'combobox' or 'select', {persona.text('llm_repair_value_examples')}).\n"
         f"Return JSON only: {{\"repairs\": [{{\"idx\": 0, \"inferred_question\": \"...\", \"suggested_value\": \"...\"}}]}}"
     )
 
@@ -655,7 +642,7 @@ def heal_unfilled_or_error_fields_with_vision(
             or bool(re.search(r"\b(url|website|web address)\b", bf_meta_low))
         )
         if is_url_input and not str(final_val or "").strip().lower().startswith(("http://", "https://")):
-            final_val = (qe.profile.get("links") or {}).get("linkedin") or "https://www.linkedin.com/in/Candidate Name"
+            final_val = (qe.profile.get("links") or {}).get("linkedin") or persona.linkedin_url()
 
         if not _validate_fallback_value(inferred_q, effective_ftype, final_val, options=bf.get("options"), field_name=bf.get("id") or bf.get("name") or ""):
             continue
@@ -781,8 +768,9 @@ def heal_unfilled_or_error_fields_with_vision(
                 loc = page.locator(sel).first
                 if loc.count() > 0 and loc.is_visible():
                     q_term = final_val
-                    if "State University" in q_term.lower() or "school" in inferred_q.lower():
-                        q_term = "State University"
+                    school_q = persona.school_name()
+                    if (school_q and school_q.lower()[:15] in q_term.lower()) or "school" in inferred_q.lower():
+                        q_term = school_q
                     elif "business" in q_term.lower() or "field of study" in inferred_q.lower():
                         q_term = "Business Administration"
                     elif "hear about" in inferred_q.lower() or "source" in inferred_q.lower():
@@ -1015,7 +1003,7 @@ def diagnose_blocking_error_with_vision(
             f"For each, provide:\n"
             f"- 'question': the exact question or field label as shown on the page\n"
             f"- 'error_message': the validation error text displayed\n"
-            f"- 'suggested_answer': the correct answer based on Candidate Name's facts\n\n"
+            f"- 'suggested_answer': the correct answer based on {persona.full_name()}'s facts\n\n"
             f"Return JSON strictly in this format:\n"
             f'{{"summary": "1-2 sentence explanation of the failure", "blocking_questions": [{{"question": "...", "error_message": "...", "suggested_answer": "..."}}]}}'
         )
@@ -1129,7 +1117,7 @@ def select_story_id_with_ollama(
         "You are selecting the single best pre-written interview story ID from a JSON bank for a job application question.\n"
         "Rules:\n"
         "- Do NOT write an essay. You are ONLY choosing which existing story_id best matches the specific question.\n"
-        "- Match the core subject of the question directly (e.g., if it asks for a QA program, validation layer, performance scorecard, or continuous training/SOP system, choose the story that built a 22-point validation/QA layer, Three Lenses performance/capacity scorecard, or 26-SOP training knowledge hub; if it asks about robotics or hardware automation, choose story_02_robotics-product_budget_compromise; if it asks about warehouse, logistics, or facility automation, choose from the Amazon logistics/automation stories).\n"
+        + persona.text("llm_story_match_hints") +
         "- IMPORTANT ESCAPE HATCH: If the question is NOT asking for a past project/behavioral/experience story (for example, if it asks for a list of software/CRM tools and years of experience, compensation context, or an industry opinion), return {\"story_id\": \"NONE\", \"reason\": \"not a behavioral story match\"}.\n"
         "- Return JSON only: {\"story_id\": \"<exact_id_from_list_or_NONE>\", \"reason\": \"<brief reason>\"}\n\n"
         f"Job Application Question:\n\"{clean_q}\"\n\n"
@@ -1178,18 +1166,8 @@ def ask_ollama_resume_short_answer(
         return None
     clean_q = scrub_prompt_injection(question_text or "")
     persona_prompt = (
-        "You are Candidate Name's Short-Answer Application Persona. Write a concise, natural 2-to-3 sentence first-person answer "
-        "grounded strictly in Candidate's verified resume:\n"
-        "- Amazon (2025 to Present): Program Manager, Process Improvement. Built Three Lenses capacity/analytics models, zero-touch intake automation, 22-point AI lease closeout QA validation, Smartsheet vendor RFQ portals, and Middle Mile logistics governance across 400+ sites.\n"
-        "- Employer B (2023 to 2025): Head of Operations. Led company-wide operations, autonomous robotics (robotics-product) and connected hardware/software program delivery, Jira/Harvest/QuickBooks/Tableau reporting systems, and GTM pipeline ops.\n"
-        "- Employer C (2021 to 2023): Digital Program Manager. Directed enterprise programs, ISO 27001 security compliance, and analytics reporting for Microsoft, NVIDIA, and Intel.\n"
-        "- Boeing (2018 to 2020): Program Coordinator. Applied Lean Six Sigma Black Belt root-cause analysis on the flight line to cut rework and calibration time by 60 percent.\n"
-        "- Education & Tools: MBA (4.0 GPA, SU), Lean Six Sigma Black Belt, CSM. Tools: Jira, Confluence, Asana, Smartsheet, Tableau, Excel/VBA, Salesforce, HubSpot, QuickBooks, Claude, Gemini.\n"
-        "STRICT RULES: Never use em-dashes, en-dashes, or slashes. Never claim hands-on SQL query coding, software engineering, "
-        "or niche domain hardware/tools not listed in the 4 resume roles above; if asked about a niche domain not in the resume, "
-        "pivot honestly to Candidate's closest transferable operational and program management experience. "
-        "Return JSON only: {\"answer\": \"<2 to 3 natural sentences>\"}\n\n"
-        f"Target Role: {job_title} at {company}\n"
+        persona.text("llm_short_answer_persona")
+        + f"Target Role: {job_title} at {company}\n"
         f"Question: {clean_q}"
     )
     payload = {

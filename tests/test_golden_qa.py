@@ -175,7 +175,7 @@ class TestGoldenQAAndPlumbing(unittest.TestCase):
             )
             self.assertEqual(ans, "No", f"Failed on prior-employer restriction: {label}")
 
-    # --- 2. Genworth Combined Race+Ethnicity vs. Pure Binary Hispanic/Latino ---
+    # --- 2. Combined Race+Ethnicity vs. Pure Binary Hispanic/Latino (expected values come from the profile) ---
     def test_combined_ethnicity_picks_profile_race(self):
         opts = [
             "American Indian or Alaska Native (Not Hispanic or Latino) (United States of America)",
@@ -195,7 +195,9 @@ class TestGoldenQAAndPlumbing(unittest.TestCase):
             required=True,
             field_name="formField-ethnicity",
         )
-        self.assertEqual(ans, expected_profile_race_option)
+        race = self.qe.profile["eeo_demographics"]["race"].lower()
+        expected = next(o for o in opts if o.lower().startswith(race))
+        self.assertEqual(ans, expected)
 
     def test_pure_binary_ethnicity_follows_profile(self):
         opts = ["Hispanic or Latino", "Not Hispanic or Latino", "Decline to self-identify"]
@@ -206,7 +208,9 @@ class TestGoldenQAAndPlumbing(unittest.TestCase):
             company="Acme Corp",
             required=True,
         )
-        self.assertEqual(ans, expected_profile_ethnicity_option)
+        hv = self.qe.profile["eeo_demographics"]["hispanic_ethnicity"].strip().lower()
+        not_hisp = hv.startswith("no") or "not" in hv
+        self.assertEqual(ans, "Not Hispanic or Latino" if not_hisp else "Hispanic or Latino")
 
     # --- 3. Western Digital Experience-Level Dropdowns ---
     def test_western_digital_leadership_and_change_management_scales(self):
@@ -291,29 +295,30 @@ class TestGoldenQAAndPlumbing(unittest.TestCase):
             self.qe.answer_question("Are you a CURRENT U.S. federal government civilian or military employee?*", "select", ["Yes", "No"], required=True),
             "No",
         )
+        # EEO answers must follow the profile (expected values are derived, never hard-coded here).
+        import persona
+        vet_opts = ["I identify as one or more of the classifications of protected veteran", "I am not a protected veteran", "I don't wish to answer"]
+        not_vet = "not" in self.qe.profile["eeo_demographics"]["veteran_status"].lower()
         self.assertEqual(
             self.qe.answer_question(
                 "Please select the veteran status which most accurately describes how you identify yourself",
-                "select",
-                ["I identify as one or more of the classifications of protected veteran", "I am not a protected veteran", "I don't wish to answer"],
-                required=True,
+                "select", vet_opts, required=True,
             ),
-            expected_profile_veteran_option,
+            vet_opts[1] if not_vet else vet_opts[0],
         )
+        dis_opts = ["Yes, I have a disability, or have had one in the past.", "No, I do not have a disability", "I do not wish to answer"]
         self.assertEqual(
             self.qe.answer_question(
                 "Do you have (or have a history/record of having) a disability?",
-                "select",
-                ["Yes, I have a disability, or have had one in the past.", "No, I do not have a disability", "I do not wish to answer"],
-                required=True,
+                "select", dis_opts, required=True,
             ),
-            expected_profile_disability_option,
+            dis_opts[0] if persona.has_disability() else dis_opts[1],
         )
 
     # --- 6. qwen2.5:3b Output-Type Validator Guardrails ---
     def test_ollama_fallback_output_validation(self):
         self.assertFalse(ollama_helper._validate_fallback_value("URL*", "text", "No", field_name="webAddress-461--url"))
-        self.assertTrue(ollama_helper._validate_fallback_value("URL*", "text", "https://www.linkedin.com/in/Candidate Name", field_name="webAddress-461--url"))
+        self.assertTrue(ollama_helper._validate_fallback_value("URL*", "text", "https://www.linkedin.com/in/example-user", field_name="webAddress-461--url"))
         consent_opts = ["I AGREE to these terms", "I DO NOT AGREE to these terms"]
         self.assertFalse(ollama_helper._validate_fallback_value("Confidentiality Agreement", "select", "I DO NOT AGREE to these terms", options=consent_opts))
         self.assertTrue(ollama_helper._validate_fallback_value("Confidentiality Agreement", "select", "I AGREE to these terms", options=consent_opts))
@@ -533,11 +538,16 @@ class TestGoldenQAAndPlumbing(unittest.TestCase):
     # --- 15. A7: prior-employer detection is whole-word ("Lawson" does not contain employer "aws") ---
     def test_prior_employer_match_is_whole_word(self):
         from question_engine import company_matches
-        for c in ("Amazon", "Amazon Web Services (AWS)", "AWS", "The Boeing Company", "Employer B", "Employer C"):
-            self.assertTrue(company_matches(c), c)
-        for c in ("Lawson Products", "Dawson Logistics", "Hawsons", "Mohawk Industries", ""):
-            self.assertFalse(company_matches(c), c)
-        self.assertFalse(company_matches("Boeing", ("amazon", "aws")))
+        names = ("amazon", "aws", "acme robotics", "globex")
+        for c in ("Amazon", "Amazon Web Services (AWS)", "AWS", "Acme Robotics Inc.", "The Globex Corporation"):
+            self.assertTrue(company_matches(c, names), c)
+        for c in ("Lawson Products", "Dawson Logistics", "Hawsons", "Mohawk Industries", "Acme", ""):
+            self.assertFalse(company_matches(c, names), c)
+        self.assertFalse(company_matches("Globex", ("amazon", "aws")))
+        # Default list comes from persona (persona_private.json / profile history), never from source code.
+        import persona
+        for emp in persona.prior_employers():
+            self.assertTrue(company_matches(emp.title()), emp)
 
     # --- 16. A8: answers containing apostrophes must not break option selectors ---
     def test_apostrophe_answers_use_filter_not_quoted_has_text(self):

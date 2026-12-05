@@ -63,6 +63,73 @@ def company_matches(company: str, names=None) -> bool:
     return any(re.search(r"\b" + re.escape(str(n).lower()) + r"\b", comp_low) for n in names if n)
 
 
+_DECLINE_PHRASES = (
+    "decline", "prefer not", "choose not", "don't wish", "don’t wish", "do not wish", "rather not",
+    "not to answer", "not to disclose", "not to say", "not to self-identify", "not wish to",
+)
+
+
+def _is_decline_option(opt_low: str) -> bool:
+    return any(p in opt_low for p in _DECLINE_PHRASES)
+
+
+def _contains_term(hay: str, needle: str) -> bool:
+    """needle in hay, but short needles (<= 3 chars) must be whole words."""
+    if not needle:
+        return False
+    if len(needle) <= 3:
+        return re.search(r"(?<![a-z0-9])" + re.escape(needle) + r"(?![a-z0-9])", hay) is not None
+    return needle in hay
+
+
+_OTHER_COUNTRY_RE = re.compile(
+    r"\b(?:any|an|another|additional|second|dual)\b[^.?]{0,40}\b(?:other\s+)?(?:country|countries|citizenships?|nationality|nationalities)\b[^.?]{0,40}\bother\b"
+    r"|\bany other (?:country|countries|location|locations|nationality|citizenship)\b"
+    r"|\b(?:additional|second|dual|another) (?:citizenship|nationality|passport)\b"
+    r"|\bother (?:citizenships?|nationalit(?:y|ies))\b"
+)
+_US_NAMES = ("united states of america", "united states", "usa", "us", "u.s.", "u.s.a.", "america")
+_COUNTRY_WORDS = (
+    "united states", "usa", "canada", "mexico", "brazil", "argentina", "uruguay", "chile", "colombia", "united kingdom", "uk",
+    "ireland", "germany", "france", "spain", "portugal", "italy", "netherlands", "belgium", "switzerland", "austria", "poland",
+    "sweden", "norway", "denmark", "finland", "india", "japan", "china", "singapore", "australia", "new zealand", "israel",
+    "south korea", "korea", "philippines", "romania", "czech", "estonia", "ukraine", "turkey", "south africa", "afghanistan", "albania",
+)
+
+
+def _looks_like_country_list(options) -> bool:
+    lows = [o.strip().lower() for o in options if o and o.strip()]
+    if len(lows) < 3:
+        return False
+    hits = sum(1 for o in lows if any(o == w or o.startswith(w + " ") or o.startswith(w + ",") or o.startswith(w + " (") for w in _COUNTRY_WORDS) or o in _US_NAMES)
+    return hits >= 3 and hits * 2 >= len(lows)
+
+
+def _home_country_option(country: str, options):
+    c = (country or "").strip().lower()
+    names = _US_NAMES if c in _US_NAMES or c.startswith("united states") else (c,)
+    for n in names:
+        for o in options:
+            ol = o.strip().lower()
+            if ol == n or ol.startswith(n + " (") or ol.startswith(n + " -") or ol.startswith(n + ","):
+                return o
+    return None
+
+
+_TZ_TOKENS = {
+    "eastern": ("eastern", "et", "est", "edt", "america/new_york"),
+    "central": ("central", "ct", "cst", "cdt", "america/chicago"),
+    "mountain": ("mountain", "mt", "mst", "mdt", "america/denver"),
+    "pacific": ("pacific", "pt", "pst", "pdt", "america/los_angeles"),
+}
+_US_STATE_TZ = {
+    **{s: "eastern" for s in ("CT", "DE", "DC", "FL", "GA", "IN", "ME", "MD", "MA", "MI", "NH", "NJ", "NY", "NC", "OH", "PA", "RI", "SC", "VT", "VA", "WV", "KY")},
+    **{s: "central" for s in ("AL", "AR", "IL", "IA", "KS", "LA", "MN", "MS", "MO", "NE", "ND", "OK", "SD", "TN", "TX", "WI")},
+    **{s: "mountain" for s in ("AZ", "CO", "ID", "MT", "NM", "UT", "WY")},
+    **{s: "pacific" for s in ("CA", "NV", "OR", "WA")},
+}
+
+
 class QuestionEngine:
     """
     Deterministic + Heuristic + Canonical Narrative Question Engine.
@@ -290,7 +357,7 @@ class QuestionEngine:
                 return raw
 
         # 2. Yes / No / Agreement semantic intents
-        if target_low in ("yes", "true", "i agree", "acknowledge"):
+        if target_low in ("yes", "true", "i agree", "acknowledge", "acknowledge/confirm", "confirm", "i confirm", "agree", "i acknowledge"):
             for raw, low in clean_opts:
                 if low in ("yes", "i agree", "i acknowledge", "acknowledge", "agree", "true"):
                     return raw
@@ -308,7 +375,7 @@ class QuestionEngine:
             if len(clean_opts) == 1:
                 return clean_opts[0][0]
 
-        if target_low in ("no", "false"):
+        if target_low in ("no", "false", "not applicable", "n/a", "none"):
             for raw, low in clean_opts:
                 if low == "no":
                     return raw
@@ -358,9 +425,10 @@ class QuestionEngine:
                     if low == tier_tok or (len(tier_tok) >= 4 and tier_tok in low):
                         return raw
 
-        # 7. Substring match (with strict guards against 'I identify as a veteran' or 'Partial Master')
+        # 7. Substring match (with strict guards against 'I identify as a veteran' or 'Partial Master').
+        # Short strings (<= 3 chars, e.g. 'No', 'US') must match as whole words: 'no' is not in 'Illinois'.
         for raw, low in clean_opts:
-            if target_low and (target_low in low or low in target_low):
+            if target_low and (_contains_term(low, target_low) or _contains_term(target_low, low)):
                 if ("not a protected veteran" in target_low or "not a veteran" in target_low) and (
                     low.startswith("i identify as a veteran") or low.startswith("i am a veteran") or low.startswith("yes")
                 ):
@@ -373,7 +441,7 @@ class QuestionEngine:
 
         # 8. Decline fallback for demographic fields
         for raw, low in clean_opts:
-            if "decline" in low or "prefer not" in low or "choose not" in low:
+            if _is_decline_option(low):
                 return raw
 
         return clean_opts[0][0] if len(clean_opts) == 1 else None
@@ -668,6 +736,40 @@ class QuestionEngine:
                             return opt
                 return options[0]
             return contact["state_full"]
+
+        # --- 2b. Country lists / other nationality / time zone (answers come from the profile's contact block) ---
+        other_country_q = bool(_OTHER_COUNTRY_RE.search(low))
+        if options and _looks_like_country_list(options):
+            if other_country_q:
+                none_opt = next((o for o in options if o.strip().lower() in ("none", "n/a", "na", "not applicable", "no", "none of the above")
+                                 or o.strip().lower().startswith(("none", "no,", "no "))), None)
+                return none_opt or ""
+            if any(k in short_low for k in ("countr", "based", "reside", "residence", "located", "live in", "where are you", "nationality", "citizenship", "work from", "working in")):
+                home = _home_country_option(contact.get("country", ""), options)
+                if home:
+                    return home
+        if other_country_q and (not options or all(o.strip().lower() in ("yes", "no") for o in options if o and o.strip())):
+            return self.match_option("No", options) if options else "No"
+        if re.search(r"\btime ?zone\b", short_low):
+            tz = _US_STATE_TZ.get((contact.get("state") or "").strip().upper())
+            if tz:
+                if options:
+                    hit = next((o for o in options if any(_contains_term(o.strip().lower(), t) for t in _TZ_TOKENS[tz])), None)
+                    if hit:
+                        return hit
+                else:
+                    return _TZ_TOKENS[tz][0].title() + " Time (" + _TZ_TOKENS[tz][1].upper() + ")"
+        if (
+            options
+            and re.search(r"\bstate\b", short_low)
+            and "united states" not in short_low
+            and re.search(r"\b(?:located|live|reside|based)\b", short_low)
+            and not any(k in low for k in ("sponsor", "visa", "authorized", "relocat", "license"))
+        ):
+            for st_cand in (contact["state_full"], contact["state"]):
+                hit = next((o for o in options if o.strip().lower() == st_cand.lower()), None)
+                if hit:
+                    return hit
 
         # --- 3. Links / Portfolios / Profiles ---
         if "linkedin" in short_low or "linkedin" in fname:
@@ -1467,7 +1569,7 @@ class QuestionEngine:
             "ever been employed" in low
             or "been employed by" in low
             or "been employed or" in low
-            or "employed with" in low
+            or ("employed with" in low and not re.search(r"\b(?:while|when|once|if)\s+(?:you are\s+|you're\s+)?employed with\b", low))
             or "directly employed" in low
             or "authorized dealer" in low
             or "ever been an employee" in low
@@ -1906,11 +2008,13 @@ class QuestionEngine:
             )
         ):
             if options:
+                decline_opt = next((o for o in options if _is_decline_option(o.strip().lower())), None)
                 if "under-represented" in low or "underrepresented" in low or "sexual orientation" in low:
                     for opt in options:
-                        if "prefer not" in opt.lower() or "decline" in opt.lower() or opt.strip().lower() == "no":
+                        if _is_decline_option(opt.strip().lower()) or opt.strip().lower() == "no":
                             return opt
-                return self.match_option("No", options) or self.match_option("Prefer not to say", options) or options[0]
+                # Never fall back to the first option of an identity list (e.g. 'Asexual'): leave it for a human.
+                return self.match_option("No", options) or decline_opt or ""
             return "No"
         if fname == "disability_status" or "disability" in fname or "disability" in short_low or "disabled" in short_low:
             return self.match_option(eeo["disability_status"], options) if options else eeo["disability_status"]

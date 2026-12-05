@@ -789,5 +789,35 @@ class TestGoldenQAAndPlumbing(unittest.TestCase):
         self.assertTrue(any(h["status"] == "EMPTY" for h in health))
 
 
+    # --- 24. Short answers match whole words; country lists, other-nationality, state and time-zone questions ---
+    def test_location_lists_and_whole_word_option_matching(self):
+        import question_engine as qe_mod
+        contact = self.qe.profile.get("contact") or {}
+        ask = lambda label, opts, req=True: self.qe.answer_question(
+            label=label, field_type="select", options=opts, company="TestCo", job_title="Manager", required=req)
+        # 'No' must never land on an option that merely contains the letters n-o
+        self.assertIsNone(self.qe.match_option("No", ["Illinois", "Ohio", "Arizona"]))
+        self.assertEqual(self.qe.match_option("Acknowledge/Confirm", ["Yes", "No"]), "Yes")
+        # identity questions: decline option, never the first option of the list
+        orient = ["Asexual", "Bisexual", "Gay", "Heterosexual", "A sexual orientation not listed", "I don't wish to answer"]
+        self.assertEqual(ask("How would you describe your sexual orientation? (mark all that apply)", orient, False), "I don't wish to answer")
+        self.assertEqual(ask("How would you describe your sexual orientation?", orient[:5], False), "")
+        # other-nationality questions are a No, and a country-only list is left for a human
+        countries = ["France", "Germany", "United Kingdom", "United States", "Uruguay"]
+        self.assertEqual(ask("Do you hold nationality or residence in any other country where we are hiring for this role?", ["Yes", "No"]), "No")
+        self.assertEqual(ask("Do you hold nationality or residence in any other country where we are hiring for this role?", countries), "")
+        if str(contact.get("country", "")).strip().lower() in qe_mod._US_NAMES or str(contact.get("country", "")).lower().startswith("united states"):
+            self.assertEqual(ask("Are you currently based in any of these countries? Please note these are the only countries where we are accepting applications", countries), "United States")
+            self.assertEqual(ask("Please select the country or countries you anticipate working in for the role.", ["Australia", "Canada", "Ireland", "US"]), "US")
+            self.assertEqual(ask("In which country do you currently reside?", ["Canada", "Mexico", "United States of America"]), "United States of America")
+        # state and time zone come from the profile, not from a learned answer or the job's office
+        states = sorted({contact.get("state_full") or "", "Illinois", "California"} - {""})
+        self.assertEqual(ask("Please list the state that you plan to be physically located in while employed with us", states), contact.get("state_full"))
+        tz = qe_mod._US_STATE_TZ.get(str(contact.get("state", "")).upper())
+        if tz:
+            opts = ["PST", "MST", "CST", "EST"]
+            want = next(o for o in opts if o.lower() in qe_mod._TZ_TOKENS[tz])
+            self.assertEqual(ask("What time zone are you located in?", opts), want)
+
 if __name__ == "__main__":
     unittest.main()

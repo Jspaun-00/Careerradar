@@ -1,4 +1,5 @@
 import json
+import json
 try:
     from json_store import atomic_write_json, load_json
 except ImportError:
@@ -2400,6 +2401,16 @@ class QuestionEngine:
                 if strong_opts:
                     return strong_opts[-1]
             if field_type in ("select", "combobox"):
+                return "__NEEDS_LIVE_OPTIONS__"
+        # "Which project management software do you have experience using?": only tools named in the work history
+        if re.search(r"project management (?:software|tools?|platforms?|applications?)|(?:software|tools?) .{0,40}manage projects", low):
+            history = json.dumps(self.profile.get("chronological_history") or "").lower()
+            if options:
+                for opt in options:
+                    tool = re.sub(r"\(.*?\)", "", opt).strip().lower()
+                    if len(tool) >= 3 and not tool.startswith(("none", "other", "no ")) and re.search(rf"\b{re.escape(tool)}\b", history):
+                        return opt
+            elif field_type in ("select", "combobox", "checkbox"):
                 return "__NEEDS_LIVE_OPTIONS__"
         if "supplier management areas" in low or ("hands-on working experience" in low and "select all that apply" in low):
             if options:

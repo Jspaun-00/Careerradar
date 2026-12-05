@@ -41,6 +41,14 @@ class WorkdayFiller:
         self.workday_password = env.get("WORKDAY_PASSWORD", "").strip()
         self.workday_fallback_password = env.get("WORKDAY_FALLBACK_PASSWORD", "").strip()
 
+    def _pw_hint(self, pw: str) -> str:
+        """Describes which password was used without ever logging the password itself."""
+        if pw and pw == self.workday_password:
+            return "primary password"
+        if pw and pw == self.workday_fallback_password:
+            return "fallback password"
+        return "saved vault password" if pw else "no password"
+
     @staticmethod
     def _sanitize_workday_text(text: str) -> str:
         """
@@ -1224,7 +1232,7 @@ class WorkdayFiller:
                 report["fields_filled"].append({
                     "field": "workday_auth",
                     "label": label_text,
-                    "value": f"{email_val} ({chosen_pw})",
+                    "value": f"{email_val} ({self._pw_hint(chosen_pw)})",
                     "type": "auth"
                 })
                 return True
@@ -1249,7 +1257,7 @@ class WorkdayFiller:
                     report["fields_filled"].append({
                         "field": "workday_auth",
                         "label": label_text,
-                        "value": f"{email_val} ({pw_try})",
+                        "value": f"{email_val} ({self._pw_hint(pw_try)})",
                         "type": "auth"
                     })
                     return True
@@ -1305,7 +1313,7 @@ class WorkdayFiller:
                         report["fields_filled"].append({
                             "field": "workday_auth",
                             "label": "Workday Portal Authentication (Sign In)",
-                            "value": f"{try_email} ({try_pw})",
+                            "value": f"{try_email} ({self._pw_hint(try_pw)})",
                             "type": "auth"
                         })
                         return
@@ -1402,7 +1410,7 @@ class WorkdayFiller:
                     report["fields_filled"].append({
                         "field": "workday_auth",
                         "label": "Workday Portal Authentication (Account Created)",
-                        "value": f"{create_email} ({create_pw})",
+                        "value": f"{create_email} ({self._pw_hint(create_pw)})",
                         "type": "auth"
                     })
                     return
@@ -1457,7 +1465,7 @@ class WorkdayFiller:
                             report["fields_filled"].append({
                                 "field": "workday_auth",
                                 "label": "Workday Portal Authentication (Signed In after Account Exists)",
-                                "value": f"{create_email} ({pw_try})",
+                                "value": f"{create_email} ({self._pw_hint(pw_try)})",
                                 "type": "auth"
                             })
                             return
@@ -1491,7 +1499,7 @@ class WorkdayFiller:
             report["fields_filled"].append({
                 "field": "workday_auth",
                 "label": "Workday Portal Authentication",
-                "value": f"{preferred_email} ({self.workday_password})",
+                "value": f"{preferred_email} ({self._pw_hint(self.workday_password)})",
                 "type": "auth"
             })
 

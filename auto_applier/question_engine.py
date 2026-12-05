@@ -737,6 +737,17 @@ class QuestionEngine:
                 return options[0]
             return contact["state_full"]
 
+        # --- 2a0. Marketing / SMS / WhatsApp opt-ins: opt out (application-status consents are not affected) ---
+        if re.search(r"text message|\bsms\b|whatsapp|newsletter|marketing (?:email|communication|message)|talent community|job alerts?\b", low) and re.search(
+            r"\b(?:receive|opt|subscribe|sign up|join|send you|contact you)\b", low
+        ):
+            if options:
+                out = next((o for o in options if re.search(r"opt[- ]?out|do not|don't|no thanks|\bno\b|decline|not interested|unsubscribe", o.lower())), None)
+                if out:
+                    return out
+            elif not required:
+                return ""
+
         # --- 2a. Military spouse/partner/dependent status (profile eeo_demographics.veteran_spouse_or_family) ---
         if re.search(r"\b(?:spouse|partner|dependent|family member)\b", short_low) and re.search(
             r"uniformed services|armed forces|military|active duty|service member|servicemember|veteran", low

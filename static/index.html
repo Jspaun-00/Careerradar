@@ -972,6 +972,16 @@
   </div>
 
   <script>
+    // Escape untrusted (scraped) text before inserting it into HTML.
+    function esc(v) {
+      return String(v ?? "").replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
+    }
+    // Only allow http(s) links; anything else (javascript:, data:) becomes "#".
+    function safeUrl(u) {
+      const s = String(u ?? "").trim();
+      return /^https?:\/\//i.test(s) ? esc(s) : "#";
+    }
+
     let state = { jobs: [], meta: {}, config: {} };
     let activeJobKey = sessionStorage.getItem("cr_active_job_key") || "";
     let lastKnownScrollY = Number(sessionStorage.getItem("cr_scroll_y") || 0);
@@ -1250,7 +1260,7 @@
           const coBox = document.getElementById("vaultCompaniesBox");
           if (coBox) {
             coBox.innerHTML = (v.saved_companies || []).map(c =>
-              `<div class="chip" style="cursor:pointer;" onclick="document.getElementById('fSearch').value='${c.replace(/'/g, "\\'")}'; render();" title="Click to search jobs at ${c}">🔑 ${c}</div>`
+              `<div class="chip" style="cursor:pointer;" data-company="${esc(c)}" onclick="document.getElementById('fSearch').value=this.dataset.company; render();" title="Click to search jobs at ${esc(c)}">🔑 ${esc(c)}</div>`
             ).join("");
           }
 
@@ -1258,8 +1268,8 @@
           if (pastBox) {
             pastBox.innerHTML = vaultState.historicalApps.map(a =>
               `<div style="padding: 4px 0; border-bottom: 1px solid var(--border); display:flex; justify-content:space-between; gap:8px;">
-                <div><strong>${a.company}</strong> <span class="badge" style="font-size:10px;">${a.ats}</span> — <span style="opacity:0.85;">${a.role_slug.replace(/[-_]+/g, ' ')}</span></div>
-                <a href="${a.url}" target="_blank" style="color:var(--emerald); text-decoration:none; white-space:nowrap;">Portal ↗</a>
+                <div><strong>${esc(a.company)}</strong> <span class="badge" style="font-size:10px;">${esc(a.ats)}</span> — <span style="opacity:0.85;">${esc((a.role_slug || "").replace(/[-_]+/g, ' '))}</span></div>
+                <a href="${safeUrl(a.url)}" target="_blank" style="color:var(--emerald); text-decoration:none; white-space:nowrap;">Portal ↗</a>
               </div>`
             ).join("");
           }
@@ -1314,7 +1324,7 @@
       const sel = document.getElementById("fCompany");
       const current = sel.value;
       sel.innerHTML = `<option value="ALL">All Companies (${companies.length})</option>` +
-        companies.map(c => `<option value="${c}">${c}</option>`).join("");
+        companies.map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join("");
       if (companies.includes(current)) sel.value = current;
     }
 
@@ -1322,10 +1332,10 @@
       const rBox = document.getElementById("roleChips");
       const eBox = document.getElementById("excludeChips");
       rBox.innerHTML = (state.config.role_keywords || []).map((kw, i) =>
-        `<div class="chip">${kw} <span onclick="removeChip('role_keywords', ${i})">×</span></div>`
+        `<div class="chip">${esc(kw)} <span onclick="removeChip('role_keywords', ${i})">×</span></div>`
       ).join("");
       eBox.innerHTML = (state.config.exclude_keywords || []).map((kw, i) =>
-        `<div class="chip">${kw} <span onclick="removeChip('exclude_keywords', ${i})">×</span></div>`
+        `<div class="chip">${esc(kw)} <span onclick="removeChip('exclude_keywords', ${i})">×</span></div>`
       ).join("");
     }
 
@@ -1780,7 +1790,7 @@
         
         const postedHtml = `
           <div class="posted-cell">
-            <div class="posted-time">${j.posted_display || "Today"}</div>
+            <div class="posted-time">${esc(j.posted_display || "Date unknown")}</div>
             <div>
               ${j.has_exact_time 
                 ? `<span class="exact-pill">⚡ Exact Time</span>`
@@ -1794,24 +1804,24 @@
         return `
           <tr id="jobRow_${j.dedup_key}" class="${isAct ? 'active-job-row' : ''}" onclick="if(!event.target.closest('button,a'))setActiveJob('${j.dedup_key}')">
             <td>${postedHtml}</td>
-            <td><span class="badge track-nontech">${j.fit_score}%</span></td>
-            <td><span class="badge">${(j.profile_name || "").split(",")[0].split("/")[0].trim()}</span></td>
+            <td><span class="badge track-nontech">${esc(j.fit_score)}%</span></td>
+            <td><span class="badge">${esc((j.profile_name || "").split(",")[0].split("/")[0].trim())}</span></td>
             <td>
-              <div class="company-name">${j.company}</div>
-              ${j.sub_brand ? `<div class="sub-brand">${j.sub_brand}</div>` : ""}
+              <div class="company-name">${esc(j.company)}</div>
+              ${j.sub_brand ? `<div class="sub-brand">${esc(j.sub_brand)}</div>` : ""}
             </td>
-            <td><span class="badge ${tierClass}">${j.tier}</span></td>
-            <td><span class="badge ${tClass}">${j.role_track}</span></td>
+            <td><span class="badge ${tierClass}">${esc(j.tier)}</span></td>
+            <td><span class="badge ${tClass}">${esc(j.role_track)}</span></td>
             <td>
-              <a class="job-link" href="${j.url}" target="_blank" rel="noopener noreferrer" onclick="setActiveJob('${j.dedup_key}')">${j.title} ↗</a>${isAct ? `<span class="active-row-pin">📍 Active</span>` : ""}
-              <div class="subtext">Matched: ${j.matched_skills || "Core Profile"} • ${j.seniority}</div>
+              <a class="job-link" href="${safeUrl(j.url)}" target="_blank" rel="noopener noreferrer" onclick="setActiveJob('${j.dedup_key}')">${esc(j.title)} ↗</a>${isAct ? `<span class="active-row-pin">📍 Active</span>` : ""}
+              <div class="subtext">Matched: ${esc(j.matched_skills || "Core Profile")} • ${esc(j.seniority)}</div>
             </td>
-            <td style="font-weight: 600; color: var(--comp-color);">${j.salary_display}</td>
-            <td>${j.location}</td>
+            <td style="font-weight: 600; color: var(--comp-color);">${esc(j.salary_display)}</td>
+            <td>${esc(j.location)}</td>
             <td>
-              <span class="badge">${getDetectedAtsLabel(j)}</span>
+              <span class="badge">${esc(getDetectedAtsLabel(j))}</span>
               ${hasVaultLogin(j) ? `<div style="margin-top:4px;"><span class="badge" style="border-color: var(--amber); color: var(--amber); font-size: 10px;">🔑 Vault Login</span></div>` : ""}
-              ${(j.blocked_count > 0 && j.status !== "APPLIED") ? `<div style="margin-top:4px;"><span class="badge" style="border-color: #ef4444; color: #f87171; font-size: 10px;" title="${(j.last_attempt_error || j.last_attempt_status || 'Previous attempt blocked').replace(/"/g, '&quot;')}">⚠️ ${j.last_attempt_status === 'staged_ready' ? 'Staged' : 'Blocked'} (${j.blocked_count}x)</span></div>` : ""}
+              ${(j.blocked_count > 0 && j.status !== "APPLIED") ? `<div style="margin-top:4px;"><span class="badge" style="border-color: #ef4444; color: #f87171; font-size: 10px;" title="${esc(j.last_attempt_error || j.last_attempt_status || 'Previous attempt blocked')}">⚠️ ${j.last_attempt_status === 'staged_ready' ? 'Staged' : 'Blocked'} (${j.blocked_count}x)</span></div>` : ""}
             </td>
             <td>
               <div class="action-cluster">

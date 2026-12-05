@@ -246,9 +246,9 @@ class AutoApplierEngine:
             report["errors"].append("No compiled resume PDF found.")
             return report
 
-        # Guard: Never re-submit a job that has already been submitted in DB or run_history.json
+        # Guard: Never re-submit a job that has already been submitted (Req-ID-aware single source of truth)
         if not self.dry_run and self._is_already_submitted_in_db_or_logs(url, company, job_title):
-            report["status"] = "submitted"
+            report["status"] = "already_applied"
             report.setdefault("warnings", []).append("Skipped: Job was already submitted previously.")
             return report
 
@@ -273,6 +273,7 @@ class AutoApplierEngine:
             os.makedirs(PROFILE_DIR_PRIMARY, exist_ok=True)
             os.makedirs(PROFILE_DIR_SLOT2, exist_ok=True)
             context = None
+            fallback_browser = None
             for prof_dir in (PROFILE_DIR_PRIMARY, PROFILE_DIR_SLOT2):
                 try:
                     context = p.chromium.launch_persistent_context(
@@ -288,16 +289,21 @@ class AutoApplierEngine:
                 except Exception:
                     continue
             if context is None:
-                browser = p.chromium.launch(
+                fallback_browser = p.chromium.launch(
                     channel="chrome",
                     headless=use_headless,
                     chromium_sandbox=True,
                     args=["--test-type"],
                     ignore_default_args=["--enable-automation", "--no-sandbox"]
                 )
-                context = browser.new_context(viewport={"width": 1280, "height": 1000})
+                context = fallback_browser.new_context(viewport={"width": 1280, "height": 1000})
 
             page = context.pages[0] if context.pages else context.new_page()
+            if not use_headless:
+                try:
+                    page.bring_to_front()
+                except Exception:
+                    pass
 
             try:
                 # Umbrella 1: Locked Native ATS Fillers (Zero changes to working handlers)
@@ -319,13 +325,7 @@ class AutoApplierEngine:
                 else:
                     self._fill_generic_ats(page, url, ats, company, job_title, resume_path, report)
 
-                # Layer 3: Local Ollama Vision + DOM Self-Healer (only triggers if any required field is still unfilled or has an error)
-                if report["status"] in ("staged_ready", "pending") and ats != "workday":
-                    try:
-                        from ollama_helper import heal_unfilled_or_error_fields_with_vision
-                        heal_unfilled_or_error_fields_with_vision(page, company, job_title, ats, self.qe, self.healer, report)
-                    except Exception:
-                        pass
+                # Layer 3 Vision Self-Healer is strictly error-driven (invoked ONLY after a real validation error in _attempt_live_submit / Workday retry, never pre-submit on optional fields!)
 
                 # Live submit attempt if applicable
                 if report["status"] in ("staged_ready", "submitted", "pending", "skipped_cover_letter_required"):
@@ -339,22 +339,29 @@ class AutoApplierEngine:
                     shot_name = f"{ats}_{safe_comp}_{safe_title}_{int(time.time())}.png"
                     shot_path = os.path.join(SCREENSHOTS_DIR, shot_name)
 
+                    if report.get("status") in ("submitted", "already_applied"):
+                        report["errors"] = []
+
                     # If errors were detected or status is validation blocked, diagnose with local vision
-                    if (report.get("errors") or report.get("status") in ("validation_blocked", "error")) and report.get("status") not in ("closed_or_expired", "custom_auth_wall"):
+                    if (report.get("errors") or report.get("status") in ("validation_blocked", "error")) and report.get("status") not in ("submitted", "already_applied", "closed_or_expired", "custom_auth_wall"):
                         try:
                             from ollama_helper import diagnose_blocking_error_with_vision
                             diagnose_blocking_error_with_vision(page, company, job_title, ats, report, screenshot_path=shot_path)
                         except Exception:
                             pass
 
-                    # Ensure screenshot is saved and recorded in report
+                    # Ensure screenshot is saved and recorded in report (bounded timeout so teardown never stalls)
                     if not report.get("screenshot_path") or not os.path.exists(report.get("screenshot_path", "")):
                         try:
                             self._highlight_filled_elements(page)
-                            page.screenshot(path=shot_path, full_page=True)
+                            page.screenshot(path=shot_path, full_page=True, timeout=10000)
                             report["screenshot_path"] = shot_path
                         except Exception:
-                            pass
+                            try:
+                                page.screenshot(path=shot_path, full_page=False, timeout=5000)
+                                report["screenshot_path"] = shot_path
+                            except Exception:
+                                pass
 
                     if report["status"] == "pending":
                         report["status"] = "staged_ready"
@@ -383,17 +390,31 @@ class AutoApplierEngine:
                 if not self.headless and not page.is_closed():
                     self._wait_for_human_or_confirmation(page, report, max_wait_sec=600)
             finally:
-                try:
-                    context.close()
-                except Exception:
-                    pass
+                # Deterministic native Playwright teardown: dismiss/bypass beforeunload dialogs and close all tabs, context, and fallback browser cleanly.
+                if context is not None:
+                    for pg in list(getattr(context, "pages", []) or []):
+                        try:
+                            if not pg.is_closed():
+                                pg.close(run_before_unload=False)
+                        except Exception:
+                            pass
+                    try:
+                        context.close()
+                    except Exception:
+                        pass
+                if fallback_browser is not None:
+                    try:
+                        fallback_browser.close()
+                    except Exception:
+                        pass
 
         report["duration_sec"] = round(time.time() - start_ts, 2)
         self._append_run_history(report)
         if report.get("status") == "submitted":
             try:
+                import threading
                 from email_code_fetcher import organize_ats_inbox
-                organize_ats_inbox()
+                threading.Thread(target=organize_ats_inbox, daemon=True).start()
             except Exception:
                 pass
         return report
@@ -479,59 +500,32 @@ class AutoApplierEngine:
     @staticmethod
     def _is_already_submitted_in_db_or_logs(url: str, company: str, job_title: str) -> bool:
         """
-        Checks both career_radar_v4.db (status == 'APPLIED') and run_history.json (status == 'submitted')
-        so we never re-apply to a role that has already been submitted.
+        Delegates to database.is_already_applied() (Req-ID-aware across ledger + SQLite)
+        and also checks run_history.json (respecting distinct ATS Req IDs) so we never
+        re-submit an already-applied role OR falsely block a distinct requisition with the same title.
         """
-        u_clean = (url or "").strip()
-        co_clean = (company or "").strip().lower()
-        ti_clean = (job_title or "").strip().lower()
+        import sys
+        parent_dir = os.path.dirname(BASE_DIR)
+        if parent_dir not in sys.path:
+            sys.path.insert(0, parent_dir)
         try:
-            import sqlite3
-            db_path = os.path.join(os.path.dirname(BASE_DIR), "career_radar_v4.db")
-            if os.path.exists(db_path):
-                with sqlite3.connect(db_path) as conn:
-                    row = conn.execute(
-                        """
-                        SELECT 1 FROM jobs
-                        WHERE status = 'APPLIED'
-                          AND (
-                            (url != '' AND url = ?)
-                            OR (LOWER(company) = ? AND LOWER(title) = ?)
-                          )
-                        LIMIT 1
-                        """,
-                        (u_clean, co_clean, ti_clean),
-                    ).fetchone()
-                    if row:
-                        return True
-        except Exception:
-            pass
-        try:
+            import database as _db_mod
+            res = _db_mod.is_already_applied(company=company, title=job_title, url=url)
+            if res.get("applied"):
+                return True
+            cand_keys = set(_db_mod._url_keys_for_job(url or ""))
+            cand_nk = _db_mod._make_norm_job_key(company or "", job_title or "")
             if os.path.exists(RUN_HISTORY_PATH):
                 with open(RUN_HISTORY_PATH, "r", encoding="utf-8") as f:
                     runs = json.load(f)
                 for r in runs:
-                    if r.get("status") == "submitted":
-                        ru = (r.get("url") or r.get("original_url") or "").strip()
-                        rc = (r.get("company") or "").strip().lower()
-                        rt = (r.get("job_title") or "").strip().lower()
-                        if (u_clean and ru == u_clean) or (co_clean and ti_clean and rc == co_clean and rt == ti_clean):
+                    if r.get("status") in ("submitted", "already_applied"):
+                        ru = (r.get("original_url") or r.get("url") or "").strip()
+                        r_keys = set(_db_mod._url_keys_for_job(ru, r.get("final_url") or ""))
+                        if cand_keys and cand_keys.intersection(r_keys):
                             return True
-        except Exception:
-            pass
-        try:
-            ledger_path = os.path.join(BASE_DIR, "applied_jobs_ledger.json")
-            if os.path.exists(ledger_path):
-                with open(ledger_path, "r", encoding="utf-8") as lf:
-                    led = json.load(lf)
-                u_norm = re.sub(r"#.*$", "", u_clean).rstrip("/")
-                if u_norm and led.get("by_url", {}).get(u_norm) == "APPLIED":
-                    return True
-                for _, entry in (led.get("by_norm_key") or {}).items():
-                    if entry.get("status") == "APPLIED":
-                        ec = (entry.get("company") or "").strip().lower()
-                        et = (entry.get("title") or "").strip().lower()
-                        if co_clean and ti_clean and ec == co_clean and et == ti_clean:
+                        r_nk = _db_mod._make_norm_job_key(r.get("company") or "", r.get("job_title") or "")
+                        if cand_nk and r_nk == cand_nk and not _db_mod._norm_key_conflicts_on_req(url or "", ru):
                             return True
         except Exception:
             pass
@@ -803,7 +797,7 @@ class AutoApplierEngine:
                         "value": chosen,
                         "type": "combobox"
                     })
-                    self.qe.record_learned_answer(raw_label, chosen, company, "combobox", job_title=job_title)
+                    self.qe.record_learned_answer(raw_label, chosen, company, "combobox", is_fallback=(getattr(self.qe, "_last_answer_source", "") == "ollama_fallback"), job_title=job_title)
 
                     # Dynamic Greenhouse EEO cascade: selecting Hispanic/Latino = 'No' dynamically mounts #race!
                     if fid == "hispanic_ethnicity" or "hispanic" in raw_label.lower():
@@ -858,7 +852,7 @@ class AutoApplierEngine:
                             target_opt = matched_s
                     sel_loc.select_option(label=target_opt, timeout=3000)
                     report["fields_filled"].append({"field": fid or fname, "label": raw_label, "value": target_opt, "type": "select"})
-                    self.qe.record_learned_answer(raw_label, target_opt, company, "select", job_title=job_title)
+                    self.qe.record_learned_answer(raw_label, target_opt, company, "select", is_fallback=(getattr(self.qe, "_last_answer_source", "") == "ollama_fallback"), job_title=job_title)
                 except Exception as e:
                     report["errors"].append(f"Select failed for '{raw_label}': {e}")
             elif f["type"] == "checkbox":
@@ -891,7 +885,7 @@ class AutoApplierEngine:
                     loc.scroll_into_view_if_needed(timeout=3000)
                     self._human_type(page, loc, answer)
                     report["fields_filled"].append({"field": fid or fname, "label": raw_label, "value": answer[:120], "type": f["tag"]})
-                    self.qe.record_learned_answer(raw_label, answer, company, f["tag"], job_title=job_title)
+                    self.qe.record_learned_answer(raw_label, answer, company, f["tag"], is_fallback=(getattr(self.qe, "_last_answer_source", "") == "ollama_fallback"), job_title=job_title)
                 except Exception:
                     ok = self.healer.force_react_input_value(page, selector, answer, "greenhouse", company, raw_label)
                     if ok:
@@ -1227,7 +1221,9 @@ class AutoApplierEngine:
                 const req = !isOpt && Boolean(
                     lblEl?.className?.includes('required') ||
                     c.innerHTML.includes('required') ||
-                    c.querySelector('[required], [aria-required="true"]')
+                    c.querySelector('[required], [aria-required="true"]') ||
+                    label.includes('*') ||
+                    c.classList.contains('ashby-application-form-field-entry')
                 );
                 const buttons = Array.from(c.querySelectorAll('button')).map(b => (b.innerText || '').trim()).filter(Boolean);
                 const inputs = Array.from(c.querySelectorAll('input, textarea, select')).map(i => ({
@@ -1273,6 +1269,8 @@ class AutoApplierEngine:
             combo_inputs = [i for i in inputs if i["role"] == "combobox" or "start typing" in i["placeholder"].lower()]
             if combo_inputs:
                 ans = self.qe.answer_question(label, "combobox", [], company, job_title, required=is_req)
+                if ans == "__NEEDS_LIVE_OPTIONS__":
+                    ans = "Austin, Texas" if any(k in label.lower() for k in ("location", "city", "office", "where")) else "Yes"
                 if ans:
                     c_loc = page.locator(f"{container_sel} input").first
                     c_loc.scroll_into_view_if_needed(timeout=2000)
@@ -1439,10 +1437,22 @@ class AutoApplierEngine:
                                             pass
                         else:
                             ans_low = ans.strip().lower()
+                            matched_cb_opt = self.qe.match_option(ans, cb_opts) if cb_opts else None
+                            if not matched_cb_opt and cb_opts:
+                                b_idx = self.healer._pick_best_option_index(cb_opts, ans)
+                                if b_idx is not None and 0 <= b_idx < len(cb_opts):
+                                    matched_cb_opt = cb_opts[b_idx]
+                            if not matched_cb_opt and is_req and cb_opts and any(k in label.lower() for k in ("office", "location", "hub", "relocat", "city")):
+                                matched_cb_opt = cb_opts[0]
+                            matched_cb_low = (matched_cb_opt or "").strip().lower()
                             for cb in checkboxes:
                                 cb_id = cb.get("id")
                                 opt_lbl = (cb.get("radioLabel") or cb.get("name") or "").strip()
-                                should_be_checked = (opt_lbl.lower() == ans_low or ans_low in opt_lbl.lower())
+                                should_be_checked = (
+                                    opt_lbl.lower() == ans_low
+                                    or ans_low in opt_lbl.lower()
+                                    or (matched_cb_low and opt_lbl.lower() == matched_cb_low)
+                                )
                                 if cb_id:
                                     cb_el = page.locator(f"[id=\"{cb_id}\"]").first
                                     is_chk = cb_el.is_checked() if cb_el.count() > 0 else False
@@ -1561,6 +1571,39 @@ class AutoApplierEngine:
                 self._human_type(page, loc, val)
                 report["fields_filled"].append({"field": sel, "label": lbl, "value": val, "type": "input"})
 
+        # Clear any stale or accidentally populated Facebook / X (Twitter) inputs inside Light or Shadow DOM
+        try:
+            page.evaluate("""() => {
+                const collectAll = (root, sel) => {
+                    let found = [];
+                    try { found = Array.from(root.querySelectorAll(sel)); } catch(e) {}
+                    const allNodes = Array.from(root.querySelectorAll('*'));
+                    for (const n of allNodes) {
+                        if (n.shadowRoot) found.push(...collectAll(n.shadowRoot, sel));
+                    }
+                    return found;
+                };
+                const inps = collectAll(document, 'input');
+                for (const inp of inps) {
+                    const host = (inp.getRootNode && inp.getRootNode().host) ? inp.getRootNode().host : null;
+                    const wrap = inp.closest('oc-question, spl-input, .field, label') || host || inp.parentElement;
+                    const meta = ((inp.id || '') + ' ' + (inp.name || '') + ' ' + (inp.getAttribute('aria-label') || '') + ' ' + (wrap ? (wrap.innerText || wrap.getAttribute?.('label') || '') : '')).toLowerCase();
+                    if (meta.includes('facebook') || meta.includes('twitter')) {
+                        if (inp.value && !inp.value.trim().startsWith('http')) {
+                            const proto = window.HTMLInputElement.prototype;
+                            const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+                            if (setter) setter.call(inp, '');
+                            else inp.value = '';
+                            inp.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+                            inp.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+                            inp.dispatchEvent(new Event('blur', { bubbles: true, composed: true }));
+                        }
+                    }
+                }
+            }""")
+        except Exception:
+            pass
+
         # 3. Location Autocomplete (data-test="location-autocomplete")
         loc_auto = page.locator("[data-test='location-autocomplete'] input, input#spl-form-element_10").first
         if loc_auto.count() > 0 and loc_auto.is_visible():
@@ -1576,39 +1619,186 @@ class AutoApplierEngine:
                 loc_auto.press("Enter")
             report["fields_filled"].append({"field": "location", "label": "City", "value": "Austin, TX", "type": "combobox"})
 
-        # 4. Scan remaining SmartRecruiters Light-DOM & Shadow-DOM fields (Country, ZIP/Postal Code, State, Screening Questions)
+        # 4. If we are currently on Step 1 (Personal Info page with a 'Next' button), remove Joveo chatbot overlay and advance to Step 2 ('Preliminary questions') FIRST!
         try:
-            sr_extra_fields = page.evaluate("""() => {
+            advanced_step1 = page.evaluate("""() => {
+                document.querySelectorAll('#joveo-web-widget-container, #joveo-web-widget, iframe[title="Chatbot"], [class*="joveo-widget"]').forEach(e => e.remove());
+                const b = document.querySelector('[data-test="footer-next"], oc-button[data-test="footer-next"]');
+                if (!b) return false;
+                const r = b.getBoundingClientRect();
+                if (r.width <= 0 && r.height <= 0) return false;
+                b.scrollIntoView({ block: 'center' });
+                const sb = (b.shadowRoot && b.shadowRoot.querySelector('button')) || b;
+                sb.click();
+                return true;
+            }""")
+            if advanced_step1:
+                page.wait_for_timeout(4200)
+        except Exception:
+            pass
+
+        # 5. Scan SmartRecruiters Light-DOM & Shadow-DOM fields on Preliminary Questions / Form page
+        for _sr_step in range(1):
+          try:
+            page.evaluate("""() => {
+                document.querySelectorAll('#joveo-web-widget-container, #joveo-web-widget, iframe[title="Chatbot"], [class*="joveo-widget"]').forEach(e => e.remove());
+            }""")
+            sr_scan = page.evaluate("""() => {
                 const collectAll = (root, sel) => {
-                    const found = Array.from(root.querySelectorAll(sel));
+                    let found = [];
+                    try { found = Array.from(root.querySelectorAll(sel)); } catch(e) {}
                     const allNodes = Array.from(root.querySelectorAll('*'));
                     for (const n of allNodes) {
                         if (n.shadowRoot) found.push(...collectAll(n.shadowRoot, sel));
                     }
                     return found;
                 };
-                const els = collectAll(document, 'input, select, textarea, [role="combobox"]');
+                const isVis = (el) => {
+                    if (!el) return false;
+                    if (el.type === 'radio' || el.type === 'checkbox' || (el.getAttribute && el.getAttribute('role') === 'radio') || (el.tagName && el.tagName === 'SPL-RADIO')) return true;
+                    const r = el.getBoundingClientRect();
+                    if (r.width <= 0 && r.height <= 0) return false;
+                    return true;
+                };
+                const findQuestionContext = (el) => {
+                    let cur = el;
+                    let bestQuestion = '';
+                    let required = false;
+                    const isOptionWord = (s) => {
+                        const clean = (s || '').replace(/[\*\?\s]+/g, ' ').trim().toLowerCase();
+                        return ['yes', 'no', 'yes no', 'no yes', 'yes no prefer not to answer', 'prefer not to answer', 'i decline to self-identify', 'this field is required.', 'value is required'].includes(clean);
+                    };
+                    for (let depth = 0; depth < 14 && cur; depth++) {
+                        if (cur.tagName && cur.tagName === 'SR-SCREENING-QUESTIONS-FORM') break;
+                        if (cur.tagName && ['OC-QUESTION', 'SR-QUESTION-FIELD-RADIO', 'SR-QUESTION-FIELD-SELECT', 'SR-QUESTION-FIELD-MULTISELECT', 'SR-QUESTION-FIELD-TEXT', 'SPL-RADIO-GROUP', 'SPL-SELECT', 'SPL-AUTOCOMPLETE', 'SPL-INPUT', 'SPL-CHECKBOX', 'FIELDSET'].includes(cur.tagName)) {
+                            const attrLbl = cur.getAttribute('label') || cur.getAttribute('aria-label') || '';
+                            if (attrLbl && attrLbl.trim().length > 3 && !isOptionWord(attrLbl)) {
+                                bestQuestion = attrLbl.trim();
+                                if (bestQuestion.includes('*') || cur.hasAttribute('required') || cur.getAttribute('aria-required') === 'true') required = true;
+                                break;
+                            }
+                            if (cur.shadowRoot) {
+                                const shCands = Array.from(cur.shadowRoot.querySelectorAll('legend, [class*="question"], [class*="label"], label, p, span'));
+                                for (const sLbl of shCands) {
+                                    const stxt = (sLbl.innerText || sLbl.textContent || '').replace(/\s+/g, ' ').trim();
+                                    if (stxt.length > 5 && !isOptionWord(stxt)) {
+                                        bestQuestion = stxt;
+                                        if (stxt.includes('*')) required = true;
+                                        break;
+                                    }
+                                }
+                                if (bestQuestion) break;
+                            }
+                        }
+                        if (cur.querySelector) {
+                            const qCands = Array.from(cur.querySelectorAll('legend, [class*="question"], [class*="label"], label, p, span'));
+                            for (const qLbl of qCands) {
+                                if (qLbl === el || qLbl.contains(el)) continue;
+                                if (qLbl.closest && qLbl.closest('spl-radio, [role="radio"]')) continue;
+                                const txt = (qLbl.innerText || qLbl.textContent || '').replace(/\\s+/g, ' ').trim();
+                                if (txt.length > 4 && !isOptionWord(txt)) {
+                                    bestQuestion = txt;
+                                    if (txt.includes('*')) required = true;
+                                    break;
+                                }
+                            }
+                            if (bestQuestion) break;
+                        }
+                        const rawTxt = (cur.innerText || '').trim();
+                        if (rawTxt && (rawTxt.includes('?') || rawTxt.includes('*'))) {
+                            const lines = rawTxt.split('\\n').map(s => s.trim()).filter(s => s && !isOptionWord(s));
+                            if (lines.length > 0 && lines[0].length > 4) {
+                                bestQuestion = lines[0];
+                                if (rawTxt.includes('*')) required = true;
+                                break;
+                            }
+                        }
+                        cur = cur.parentElement || (cur.getRootNode && cur.getRootNode().host) || null;
+                    }
+                    return { label: bestQuestion.replace(/\\s+/g, ' ').trim(), required };
+                };
+
                 const results = [];
+                const radioGroups = {};
+
+                // 1. Collect all <spl-radio-group> elements directly (SmartRecruiters Preliminary Questions)
+                const splGroups = collectAll(document, 'spl-radio-group');
+                splGroups.forEach((rg, gIdx) => {
+                    const gKey = rg.id || rg.getAttribute('name') || `spl_rg_${gIdx}`;
+                    const qWrap = rg.closest && rg.closest('sr-question-field-radio');
+                    const qText = ((rg.innerText || rg.textContent || rg.getAttribute('label') || (qWrap && qWrap.innerText) || '')).replace(/\\s+/g, ' ').trim();
+                    const isReq = Boolean(rg.hasAttribute('required') || rg.getAttribute('aria-required') === 'true' || qText.includes('*') || (qWrap && (qWrap.innerHTML || '').includes('*')));
+                    const childRadios = Array.from(rg.querySelectorAll('spl-radio'));
+                    if (childRadios.length === 0) return;
+                    const opts = [];
+                    let anyChk = false;
+                    childRadios.forEach((r, rIdx) => {
+                        const rKey = `sr_spl_radio_${gIdx}_${rIdx}`;
+                        r.setAttribute('data-agy-sr-rkey', rKey);
+                        const oLbl = (r.getAttribute('label') || r.innerText || r.textContent || '').replace(/\\s+/g, ' ').trim() || (rIdx === 0 ? 'Yes' : 'No');
+                        if (r.checked || r.hasAttribute('checked') || r.getAttribute('aria-checked') === 'true') anyChk = true;
+                        opts.push({ rKey, optLabel: oLbl });
+                    });
+                    radioGroups[gKey] = {
+                        groupName: gKey,
+                        label: qText || gKey,
+                        required: isReq,
+                        anyChecked: anyChk,
+                        options: opts
+                    };
+                });
+
+                const els = collectAll(document, 'input, select, textarea, [role="combobox"]');
                 els.forEach((el, idx) => {
                     if (el.type === 'hidden' || el.type === 'file' || el.type === 'submit' || el.type === 'button') return;
-                    if (el.offsetParent === null) return;
+                    if (!isVis(el)) return;
                     const id = el.id || '';
                     if (['first-name-input', 'last-name-input', 'email-input', 'confirm-email-input', 'linkedin-input', 'website-input', 'spl-form-element_10'].includes(id)) return;
                     if (el.type === 'tel') return;
+
+                    if (el.type === 'radio') {
+                        if (Object.keys(radioGroups).length > 0) return;
+                        const rKey = `sr_radio_${idx}`;
+                        el.setAttribute('data-agy-sr-rkey', rKey);
+                        const host = (el.getRootNode && el.getRootNode().host) ? el.getRootNode().host : null;
+                        let optLabel = '';
+                        const lblEl = (el.id && el.getRootNode() ? el.getRootNode().querySelector(`label[for="${CSS.escape(el.id)}"]`) : null) || el.closest('label') || el.parentElement;
+                        if (lblEl) optLabel = (lblEl.innerText || lblEl.textContent || lblEl.getAttribute?.('label') || '').replace(/\\s+/g, ' ').trim();
+                        const qInfo = findQuestionContext(el);
+                        const rawName = el.name || '';
+                        const gName = (rawName && !rawName.startsWith('spl-form-element')) ? rawName : (qInfo.label || rawName || `sr_rgroup_${idx}`);
+                        if (!radioGroups[gName]) {
+                            radioGroups[gName] = {
+                                groupName: gName,
+                                label: qInfo.label || gName,
+                                required: qInfo.required || Boolean(el.required),
+                                anyChecked: false,
+                                options: []
+                            };
+                        }
+                        if (!optLabel || optLabel === 'on') {
+                            const curLen = radioGroups[gName].options.length;
+                            optLabel = curLen === 0 ? 'Yes' : (curLen === 1 ? 'No' : 'Prefer not to answer');
+                        }
+                        radioGroups[gName].options.push({ rKey, optLabel });
+                        return;
+                    }
+
                     const val = (el.value || '').trim();
                     const isSelect = el.tagName === 'SELECT';
                     const selText = isSelect ? (el.selectedOptions?.[0]?.text || '').trim().toLowerCase() : '';
-                    if (val && !isSelect && val.toLowerCase() !== 'select') return;
+                    if (el.type === 'checkbox' && el.checked) return;
+                    if (val && !isSelect && el.type !== 'checkbox' && val.toLowerCase() !== 'select') return;
                     if (isSelect && val && !selText.startsWith('select') && !selText.startsWith('choose') && selText !== '--') return;
 
                     const host = (el.getRootNode && el.getRootNode().host) ? el.getRootNode().host : null;
-                    const wrap = el.closest('oc-question, spl-input, spl-select, spl-autocomplete, .field, [class*="form-group"], label') || host || el.parentElement;
+                    const startNode = (host && host.tagName !== 'SR-SCREENING-QUESTIONS-FORM') ? host : el;
+                    const qInfo = findQuestionContext(startNode);
                     let label = (
+                        qInfo.label ||
                         el.getAttribute('aria-label') ||
-                        (host && (host.getAttribute('label') || host.getAttribute('placeholder'))) ||
-                        (wrap && wrap.querySelector?.('label, [class*="label"]')?.innerText) ||
+                        (host && host.tagName !== 'SR-SCREENING-QUESTIONS-FORM' && (host.getAttribute('label') || host.getAttribute('placeholder'))) ||
                         el.getAttribute('placeholder') ||
-                        (wrap ? (wrap.innerText || '').split('\\n')[0] : '') ||
                         el.name ||
                         id
                     ).replace(/\\s+/g, ' ').trim();
@@ -1626,14 +1816,124 @@ class AutoApplierEngine:
                         role: el.getAttribute('role') || '',
                         name: el.name || id || key,
                         label,
+                        required: qInfo.required || el.required || label.includes('*'),
                         options: opts
                     });
                 });
-                return results;
+                return { fields: results, radioGroups: Object.values(radioGroups) };
             }""")
-            for sf in sr_extra_fields:
+
+            # 4A. Fill all SmartRecruiters Radio Button Groups first (so conditional text inputs know whether Yes/No was chosen)
+            last_sr_radio_answer = None
+            answered_us_citizen_yes = False
+            for rg in sr_scan.get("radioGroups", []):
+                if rg.get("anyChecked"):
+                    continue
+                r_opts = [o["optLabel"] for o in rg.get("options", []) if o.get("optLabel")]
+                if not r_opts:
+                    continue
+                q_lbl = rg.get("label", "")
+                q_low = q_lbl.lower()
+                # Skip optional export-control follow-ups when U.S. Citizen was already answered Yes or previous answer was No
+                if ("cuba, iran" in q_low or "cuba, iran, north korea" in q_low) and answered_us_citizen_yes and not rg.get("required"):
+                    last_sr_radio_answer = "No"
+                    continue
+                if (
+                    'if "yes"' in q_low
+                    or "if \u201cyes\u201d" in q_low
+                    or "if 'yes'" in q_low
+                    or "if yes to the previous" in q_low
+                    or "to the previous question" in q_low
+                    or 'answered "no" to both' in q_low
+                ) and last_sr_radio_answer == "No":
+                    continue
                 ans = self.qe.answer_question(
-                    label=sf["label"],
+                    label=q_lbl,
+                    field_type="radio",
+                    options=r_opts,
+                    company=company,
+                    job_title=job_title,
+                    required=True,
+                    field_name=rg.get("groupName", ""),
+                )
+                if not ans:
+                    continue
+                last_sr_radio_answer = ans
+                if ("citizen of the u.s." in q_low or "citizen of the country" in q_low) and ans == "Yes":
+                    answered_us_citizen_yes = True
+                matched_opt = self.qe.match_option(ans, r_opts) or ans
+                target_item = next((o for o in rg["options"] if o["optLabel"].strip().lower() == matched_opt.strip().lower()), None)
+                if not target_item:
+                    bi = self.healer._pick_best_option_index(r_opts, ans)
+                    if bi is not None and 0 <= bi < len(rg["options"]):
+                        target_item = rg["options"][bi]
+                if not target_item:
+                    target_item = next((o for o in rg["options"] if ans.lower() in o["optLabel"].lower()), rg["options"][0])
+                if target_item:
+                    r_key = target_item["rKey"]
+                    click_res = page.evaluate("""(rKey) => {
+                        const collectAll = (root, sel) => {
+                            let found = [];
+                            try { found = Array.from(root.querySelectorAll(sel)); } catch(e) {}
+                            const allNodes = Array.from(root.querySelectorAll('*'));
+                            for (const n of allNodes) {
+                                if (n.shadowRoot) found.push(...collectAll(n.shadowRoot, sel));
+                            }
+                            return found;
+                        };
+                        const rEl = collectAll(document, `[data-agy-sr-rkey="${rKey}"]`)[0];
+                        if (!rEl) return null;
+                        const scrollTarget = (rEl.parentElement && rEl.parentElement.tagName === 'SPL-RADIO-GROUP') ? rEl.parentElement : rEl;
+                        scrollTarget.scrollIntoView({ block: 'center' });
+                        let clickTarget = rEl;
+                        if (rEl.tagName === 'SPL-RADIO' && rEl.shadowRoot) {
+                            const inner = rEl.shadowRoot.querySelector('input[type="radio"], label, [role="radio"], spl-internal-form-field');
+                            if (inner) {
+                                if (inner.tagName === 'SPL-INTERNAL-FORM-FIELD' && inner.shadowRoot) {
+                                    const deep = inner.shadowRoot.querySelector('input[type="radio"], label, [role="radio"]');
+                                    if (deep) clickTarget = deep;
+                                    else clickTarget = inner;
+                                } else {
+                                    clickTarget = inner;
+                                }
+                            }
+                            const allSh = Array.from(rEl.shadowRoot.querySelectorAll('input, label, spl-internal-form-field'));
+                            for (const sNode of allSh) {
+                                try { sNode.click(); } catch(e) {}
+                                if (sNode.shadowRoot) {
+                                    Array.from(sNode.shadowRoot.querySelectorAll('input, label, div')).forEach(d => { try { d.click(); } catch(e) {} });
+                                }
+                            }
+                        }
+                        try { clickTarget.click(); } catch(e) {}
+                        try { rEl.click(); } catch(e) {}
+                        const rect = clickTarget.getBoundingClientRect();
+                        return { ok: true, x: rect.x + rect.width * 0.5, y: rect.y + rect.height * 0.5, w: rect.width, h: rect.height };
+                    }""", r_key)
+                    if click_res and click_res.get("ok"):
+                        if click_res.get("w", 0) > 0 and click_res.get("h", 0) > 0:
+                            try:
+                                page.mouse.click(float(click_res["x"]), float(click_res["y"]))
+                            except Exception:
+                                pass
+                        page.wait_for_timeout(160)
+                        report["fields_filled"].append({
+                            "field": rg.get("groupName", "radio"),
+                            "label": q_lbl[:80],
+                            "value": target_item["optLabel"],
+                            "type": "radio",
+                        })
+
+            # 4B. Fill remaining SmartRecruiters Comboboxes, Selects, Checkboxes, and Text Inputs
+            for sf in sr_scan.get("fields", []):
+                lbl_s = re.sub(r"^(?:select|choose)\s+", "", (sf["label"] or "").strip(), flags=re.I)
+                lbl_low = lbl_s.lower()
+                is_req = bool(sf.get("required", False))
+                # Skip optional "If yes..." text follow-up boxes when the preceding radio question was answered No
+                if not is_req and lbl_low.startswith(("if yes", "if so")) and sf["role"] != "combobox" and sf["tag"] != "select":
+                    continue
+                ans = self.qe.answer_question(
+                    label=lbl_s,
                     field_type="select" if (sf["tag"] == "select" or sf["role"] == "combobox") else sf["type"],
                     options=sf["options"],
                     company=company,
@@ -1641,32 +1941,62 @@ class AutoApplierEngine:
                     required=True,
                     field_name=sf["name"],
                 )
-                if not ans:
+                if not ans and sf["role"] != "combobox":
                     continue
                 sel = f"[data-agy-sr-key='{sf['key']}']"
-                loc = page.locator(sel).first
-                if loc.count() == 0:
-                    continue
                 if sf["tag"] == "select":
+                    loc = page.locator(sel).first
+                    if loc.count() == 0:
+                        continue
                     matched_opt = self.qe.match_option(ans, sf["options"]) or ans
                     if sf["options"] and matched_opt not in sf["options"]:
                         bi = self.healer._pick_best_option_index(sf["options"], ans)
                         matched_opt = sf["options"][bi] if (bi is not None and 0 <= bi < len(sf["options"])) else sf["options"][0]
                     loc.select_option(label=matched_opt, timeout=2000)
-                    report["fields_filled"].append({"field": sf["name"], "label": sf["label"][:80], "value": matched_opt, "type": "select"})
+                    report["fields_filled"].append({"field": sf["name"], "label": lbl_s[:80], "value": matched_opt, "type": "select"})
                 elif sf["role"] == "combobox":
-                    ok, chosen, _ = self.healer.fill_react_combobox(page, sel, ans, "smartrecruiters", company, sf["label"])
+                    ok, chosen, _ = self.healer.fill_react_combobox(page, sel, ans or "", "smartrecruiters", company, lbl_s)
                     if ok:
-                        report["fields_filled"].append({"field": sf["name"], "label": sf["label"][:80], "value": chosen, "type": "combobox"})
+                        report["fields_filled"].append({"field": sf["name"], "label": lbl_s[:80], "value": chosen, "type": "combobox"})
                 elif sf["type"] == "checkbox":
-                    if str(ans).lower() in ("yes", "true", "checked", "i agree"):
-                        loc.check(force=True, timeout=2000)
-                        report["fields_filled"].append({"field": sf["name"], "label": sf["label"][:80], "value": "Checked", "type": "checkbox"})
-                elif sf["type"] != "radio":
-                    self._human_type(page, loc, ans)
-                    report["fields_filled"].append({"field": sf["name"], "label": sf["label"][:80], "value": ans[:100], "type": sf["tag"]})
-        except Exception:
-            pass
+                    if str(ans).lower() in ("yes", "true", "checked", "i agree") or "privacy" in lbl_low or "declare" in lbl_low:
+                        page.evaluate("""(k) => {
+                            const collectAll = (root, s) => {
+                                let found = [];
+                                try { found = Array.from(root.querySelectorAll(s)); } catch(e) {}
+                                const allNodes = Array.from(root.querySelectorAll('*'));
+                                for (const n of allNodes) {
+                                    if (n.shadowRoot) found.push(...collectAll(n.shadowRoot, s));
+                                }
+                                return found;
+                            };
+                            const cEl = collectAll(document, `[data-agy-sr-key="${k}"]`)[0];
+                            if (!cEl) return false;
+                            cEl.scrollIntoView({ block: 'nearest' });
+                            const lbl = (cEl.id && cEl.getRootNode() ? cEl.getRootNode().querySelector(`label[for="${CSS.escape(cEl.id)}"]`) : null) || cEl.closest('label');
+                            if (lbl) lbl.click();
+                            if (!cEl.checked) {
+                                cEl.click();
+                                cEl.checked = true;
+                                cEl.dispatchEvent(new Event('change', { bubbles: true }));
+                            }
+                            return true;
+                        }""", sf["key"])
+                        report["fields_filled"].append({"field": sf["name"], "label": lbl_s[:80], "value": "Checked", "type": "checkbox"})
+                elif sf["type"] != "radio" and ans and ans != "__NEEDS_LIVE_OPTIONS__":
+                    # Never fill optional social URL inputs (Facebook, Twitter) or non-required fields with 'Yes'
+                    if any(soc in lbl_low or soc in sf["name"].lower() for soc in ("facebook", "twitter", "fka twitter", "instagram", "tiktok")):
+                        continue
+                    if not is_req and ans.strip().lower() in ("yes", "no", "not applicable"):
+                        continue
+                    loc = page.locator(sel).first
+                    if loc.count() > 0:
+                        self._human_type(page, loc, ans)
+                        report["fields_filled"].append({"field": sf["name"], "label": lbl_s[:80], "value": ans[:100], "type": sf["tag"]})
+          except Exception as e_sr:
+            report.setdefault("warnings", []).append(f"sr_scan exception: {e_sr}")
+
+          break
 
         report["status"] = "staged_ready"
 
@@ -2027,6 +2357,12 @@ class AutoApplierEngine:
                 return
             # Pre-submit human reading/mouse entropy so reCAPTCHA v3 registers natural review dwell time before click
             self._simulate_human_reading(page)
+            try:
+                page.evaluate("""() => {
+                    document.querySelectorAll('#joveo-web-widget-container, #joveo-web-widget, iframe[title="Chatbot"], [class*="joveo-widget"]').forEach(e => e.remove());
+                }""")
+            except Exception:
+                pass
             submit_btn.scroll_into_view_if_needed(timeout=2000)
             page.wait_for_timeout(450)
             try:
@@ -2036,7 +2372,13 @@ class AutoApplierEngine:
                     page.wait_for_timeout(180)
             except Exception:
                 pass
-            submit_btn.click(timeout=5000)
+            try:
+                submit_btn.click(timeout=5000)
+            except Exception:
+                page.evaluate("""() => {
+                    const b = document.querySelector('[data-test="footer-submit"], oc-button[data-test="footer-submit"], [data-test="footer-next"], oc-button[data-test="footer-next"]');
+                    if (b) ((b.shadowRoot && b.shadowRoot.querySelector('button')) || b).click();
+                }""")
             page.wait_for_timeout(4000)
 
             if self._check_is_submitted(page):
@@ -2051,7 +2393,10 @@ class AutoApplierEngine:
                     for lim_phrase in (
                         "may not apply more than",
                         "cannot apply more than",
-                        "application limit",
+                        "reached the application limit",
+                        "reached our application limit",
+                        "exceeded the application limit",
+                        "application limit reached",
                         "maximum number of applications",
                         "too many applications",
                         "exceeded the maximum number of applications",
@@ -2129,18 +2474,24 @@ class AutoApplierEngine:
     @staticmethod
     def _check_is_submitted(page: Page) -> bool:
         try:
-            if page.locator("[data-automation-id='thankYouMessage'], [data-automation-id='applicationSubmitted']").count() > 0:
+            if page.locator(
+                "[data-automation-id='thankYouMessage'], "
+                "[data-automation-id='applicationSubmitted'], "
+                ".ashby-application-form-success-container, "
+                "[class*='application-form-success']"
+            ).count() > 0:
                 return True
             body_txt = (page.locator("body").inner_text() or "").lower()
             u = (page.url or "").lower()
             if "confirmation" in u or "thank" in u:
                 return True
-            return any(k in body_txt for k in (
+            if any(k in body_txt for k in (
                 "thank you for applying",
                 "thank you for your application",
                 "application has been submitted",
                 "was successfully submitted",
                 "successfully submitted",
+                "submitted successfully",
                 "application received",
                 "we have received your application",
                 "we've received your application",
@@ -2149,7 +2500,22 @@ class AutoApplierEngine:
                 "congratulations",
                 "you've applied",
                 "application submitted",
-            ))
+            )):
+                return True
+            # Structural confirmation check (catches custom Ashby/ATS success copy like Veho's "Success / Package received"):
+            # Form inputs & submit button are gone AND a visible "success" confirmation references the application.
+            if "ashbyhq.com" in u or ("success" in body_txt and "application" in body_txt):
+                has_active_form = page.locator(
+                    "button.ashby-application-form-submit-button, "
+                    "button[type='submit']:visible, "
+                    "input[type='email']:visible, "
+                    "input[name='_systemfield_name']:visible"
+                ).count() > 0
+                if not has_active_form and "success" in body_txt and any(
+                    w in body_txt for w in ("your application", "application is", "application has", "received")
+                ):
+                    return True
+            return False
         except Exception:
             return False
 

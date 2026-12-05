@@ -99,6 +99,44 @@ def _is_safe_output(text: str) -> bool:
     return True
 
 
+def _validate_fallback_value(
+    label: str,
+    field_type: str,
+    value: str,
+    options: Optional[List[str]] = None,
+    field_name: str = "",
+) -> bool:
+    """
+    Output-type sanity gate for qwen2.5:3b fallback & Vision Healer guesses:
+    1. URL/website fields MUST start with http:// or https:// (never "No" or prose).
+    2. Consent option lists pairing 'I agree' vs 'I do not agree' must NOT pick refusal.
+    3. Experience/proficiency dropdowns must NOT pick Tier-0 self-disqualifying answers when positive options exist.
+    """
+    if not _is_safe_output(value):
+        return False
+    val_low = value.strip().lower()
+    lbl_low = f"{label or ''} {field_name or ''}".lower()
+    is_url_field = (
+        (field_type or "").lower() == "url"
+        or bool(re.search(r"\b(url|website|webaddress|web address|linkedin|github|portfolio)\b", lbl_low))
+        or "webaddress" in lbl_low
+    )
+    if is_url_field and not val_low.startswith(("http://", "https://")):
+        return False
+    if options:
+        opt_lows = [o.strip().lower() for o in options if o and o.strip()]
+        has_agree = any(any(p in o for p in ("i agree", "i accept", "i acknowledge")) and "do not" not in o for o in opt_lows)
+        has_refuse = any(any(n in o for n in ("do not agree", "don't agree", "i decline")) for o in opt_lows)
+        if has_agree and has_refuse and any(n in val_low for n in ("do not agree", "don't agree", "i decline")):
+            return False
+        weak_phrases = ("have not had", "haven't had", "have not led", "not had significant", "no formal", "no experience")
+        if any(w in val_low for w in weak_phrases):
+            has_strong = any(not any(w in o for w in weak_phrases) and not o.startswith(("no ", "none", "never")) for o in opt_lows)
+            if has_strong:
+                return False
+    return True
+
+
 def ask_ollama_question_fallback(
     label: str,
     field_type: str = "text",
@@ -182,13 +220,13 @@ def ask_ollama_question_fallback(
         ).strip()
         if not _is_safe_output(choice):
             return None
-        # Security Guardrail #4: Must match an actual option in the allowlist
+        # Security Guardrail #4: Must match an actual option in the allowlist AND pass output-type validation
         for opt in options:
             if opt.lower() == choice.lower():
-                return opt
+                return opt if _validate_fallback_value(clean_lbl, field_type, opt, options=options) else None
         for opt in options:
             if choice.lower() in opt.lower() or opt.lower() in choice.lower():
-                return opt
+                return opt if _validate_fallback_value(clean_lbl, field_type, opt, options=options) else None
         return None
 
     ans = str(
@@ -198,7 +236,7 @@ def ask_ollama_question_fallback(
         or (list(parsed.values())[0] if isinstance(parsed, dict) and parsed else "")
         or ""
     ).strip()
-    if not _is_safe_output(ans):
+    if not _validate_fallback_value(clean_lbl, field_type, ans):
         return None
     return QuestionEngine._clean_natural_english(scrub_prompt_injection(ans))
 
@@ -255,10 +293,29 @@ def heal_unfilled_or_error_fields_with_vision(
                     if (el.offsetParent === null) return;
                     const bTxt = (el.innerText || '').trim().toLowerCase();
                     const ariaLbl = (el.getAttribute('aria-label') || '').trim();
+                    const elIdLow = (el.id || '').toLowerCase();
+                    const ariaLow = ariaLbl.toLowerCase();
                     const wrap = el.closest('[data-automation-id^="formField-"], [data-testid="field"], .field, [class*="fab-FormRow"], [class*="FormField"], [class*="fab-Select"]') || el.parentElement;
-                    const hasErr = Boolean(wrap && wrap.querySelector('[data-automation-id="errorMessage"], [class*="error"], [id*="error"]'));
-                    if (bTxt !== 'select one' && !bTxt.includes('select') && !hasErr) return;
                     const wrapText = ((ariaLbl ? ariaLbl + ' ' : '') + (wrap ? (wrap.innerText || '') : '')).replace(/\\s+/g, ' ').trim();
+                    const hasErr = Boolean(
+                        el.getAttribute('aria-invalid') === 'true' ||
+                        (wrap && wrap.querySelector('[data-automation-id="errorMessage"], [class*="error"], [id*="error"]'))
+                    );
+                    // Error-Driven Guard: NEVER touch optional Workday Prefix/Suffix buttons or error-free unselected optional dropdowns!
+                    const isOptionalPrefixSuffix = (
+                        elIdLow === 'name--legalname--title' ||
+                        elIdLow === 'name--legalname--social' ||
+                        ariaLow.startsWith('prefix') ||
+                        ariaLow.startsWith('suffix')
+                    );
+                    if (isOptionalPrefixSuffix && !hasErr) return;
+                    const isReqBtn = Boolean(
+                        el.getAttribute('aria-required') === 'true' ||
+                        wrapText.includes('*') ||
+                        wrapText.toLowerCase().includes('required')
+                    );
+                    if (!hasErr && !isReqBtn) return;
+                    if (bTxt !== 'select one' && !bTxt.includes('select') && !hasErr) return;
                     const healKey = `agy_heal_wd_btn_${idx}`;
                     el.setAttribute('data-agy-heal-key', healKey);
                     candidates.push({
@@ -367,7 +424,16 @@ def heal_unfilled_or_error_fields_with_vision(
                     hasError
                 );
                 if (!isReq && !hasError) return;
-                if (wrapText.toLowerCase().includes('cover letter') || wrapText.toLowerCase().includes('security code')) return;
+                const wLow = (wrapText + ' ' + (el.id || '') + ' ' + (el.name || '')).toLowerCase();
+                if (wLow.includes('cover letter') || wLow.includes('security code') || wLow.includes('facebook') || wLow.includes('twitter') || wLow.includes('instagram') || wLow.includes('tiktok')) {
+                    if (val && (wLow.includes('facebook') || wLow.includes('twitter')) && !val.startsWith('http')) {
+                        el.value = '';
+                        el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+                        el.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+                        el.dispatchEvent(new Event('blur', { bubbles: true, composed: true }));
+                    }
+                    return;
+                }
 
                 const healKey = `agy_heal_${idx}`;
                 el.setAttribute('data-agy-heal-key', healKey);
@@ -575,7 +641,18 @@ def heal_unfilled_or_error_fields_with_vision(
                     company=company,
                     job_title=job_title,
                 ) or ""
-        if not _is_safe_output(final_val):
+        # Structural URL-field safeguard (e.g. CACI Workday Websites -> URL*): never allow non-URL strings like "No"
+        # Check only inferred_q, id, name, and type (NOT surrounding contextText which may mention "our website")
+        bf_meta_low = f"{inferred_q} {bf.get('id', '')} {bf.get('name', '')}".lower()
+        is_url_input = (
+            bf.get("type") == "url"
+            or "webaddress" in bf_meta_low
+            or bool(re.search(r"\b(url|website|web address)\b", bf_meta_low))
+        )
+        if is_url_input and not str(final_val or "").strip().lower().startswith(("http://", "https://")):
+            final_val = (qe.profile.get("links") or {}).get("linkedin") or "https://www.linkedin.com/in/Candidate Name"
+
+        if not _validate_fallback_value(inferred_q, effective_ftype, final_val, options=bf.get("options"), field_name=bf.get("id") or bf.get("name") or ""):
             continue
 
         sel = f"[data-agy-heal-key='{bf['healKey']}']"
@@ -617,8 +694,8 @@ def heal_unfilled_or_error_fields_with_vision(
                     else:
                         page.keyboard.press("Escape")
             elif bf["role"] == "combobox":
-                if len(final_val) > 65:
-                    final_val = "Yes"
+                if final_val == "__NEEDS_LIVE_OPTIONS__" or len(final_val) > 65:
+                    final_val = ""
                 ok, chosen, _ = healer.fill_react_combobox(
                     page=page,
                     selector=sel,
@@ -638,7 +715,16 @@ def heal_unfilled_or_error_fields_with_vision(
             elif bf["tag"] == "fieldset_group":
                 matched_opt = qe.match_option(final_val, bf["options"]) or final_val
                 clicked_fs = page.evaluate("""({hKey, target}) => {
-                    const fs = document.querySelector(`[data-agy-heal-key="${hKey}"]`);
+                    const collectAll = (root, s) => {
+                        let found = [];
+                        try { found = Array.from(root.querySelectorAll(s)); } catch(e) {}
+                        const allNodes = Array.from(root.querySelectorAll('*'));
+                        for (const n of allNodes) {
+                            if (n.shadowRoot) found.push(...collectAll(n.shadowRoot, s));
+                        }
+                        return found;
+                    };
+                    const fs = collectAll(document, `[data-agy-heal-key="${hKey}"]`)[0];
                     if (!fs) return false;
                     const tLow = (target || '').trim().toLowerCase();
                     const cbs = Array.from(fs.querySelectorAll('input[type="checkbox"], input[type="radio"]'));

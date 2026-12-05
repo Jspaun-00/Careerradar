@@ -38,8 +38,8 @@ class WorkdayFiller:
         self.qe = qe
         self.healer = healer
         env = _load_env_vars()
-        self.workday_password = env.get("WORKDAY_PASSWORD", "***REMOVED_WORKDAY_PASSWORD***").strip()
-        self.workday_fallback_password = env.get("WORKDAY_FALLBACK_PASSWORD", "***REMOVED_WORKDAY_FALLBACK_PASSWORD***").strip()
+        self.workday_password = env.get("WORKDAY_PASSWORD", "").strip()
+        self.workday_fallback_password = env.get("WORKDAY_FALLBACK_PASSWORD", "").strip()
 
     @staticmethod
     def _sanitize_workday_text(text: str) -> str:
@@ -262,20 +262,20 @@ class WorkdayFiller:
             if adv_btn.count() > 0 and adv_btn.is_visible():
                 self._human_click(page, adv_btn)
                 page.wait_for_timeout(2000)
-                # Wait explicitly for application method modal and click "Apply Manually"
-                for _ in range(6):
-                    man_btn = page.locator(
-                        "a[data-automation-id='applyManually'], "
-                        "button[data-automation-id='applyManually'], "
-                        "[data-automation-id='applyManually'], "
-                        "a:has-text('Apply Manually'), "
-                        "button:has-text('Apply Manually')"
-                    ).first
-                    if man_btn.count() > 0 and man_btn.is_visible():
-                        self._human_click(page, man_btn)
-                        page.wait_for_timeout(4500)
-                        break
-                    page.wait_for_timeout(800)
+            # Wait explicitly for application method modal / direct /apply landing page and click "Apply Manually"
+            for _ in range(6):
+                man_btn = page.locator(
+                    "a[data-automation-id='applyManually'], "
+                    "button[data-automation-id='applyManually'], "
+                    "[data-automation-id='applyManually'], "
+                    "a:has-text('Apply Manually'), "
+                    "button:has-text('Apply Manually')"
+                ).first
+                if man_btn.count() > 0 and man_btn.is_visible():
+                    self._human_click(page, man_btn)
+                    page.wait_for_timeout(4500)
+                    break
+                page.wait_for_timeout(800)
 
         # 2. Authenticate (Look up tenant in workday_accounts.json; Sign In ONLY if saved account exists, else Create Account directly!)
         for _ in range(12):
@@ -347,14 +347,14 @@ class WorkdayFiller:
                     if adv_btn_retry.count() > 0 and adv_btn_retry.is_visible():
                         self._human_click(page, adv_btn_retry)
                         page.wait_for_timeout(2000)
-                        man_btn_retry = page.locator(
-                            "a[data-automation-id='applyManually'], button[data-automation-id='applyManually'], "
-                            "[data-automation-id='applyManually'], a:has-text('Apply Manually'), button:has-text('Apply Manually')"
-                        ).first
-                        if man_btn_retry.count() > 0 and man_btn_retry.is_visible():
-                            self._human_click(page, man_btn_retry)
-                            page.wait_for_timeout(4000)
-                        active_step_loc = page.locator("[data-automation-id='progressBarActiveStep']").first
+                    man_btn_retry = page.locator(
+                        "a[data-automation-id='applyManually'], button[data-automation-id='applyManually'], "
+                        "[data-automation-id='applyManually'], a:has-text('Apply Manually'), button:has-text('Apply Manually')"
+                    ).first
+                    if man_btn_retry.count() > 0 and man_btn_retry.is_visible():
+                        self._human_click(page, man_btn_retry)
+                        page.wait_for_timeout(4000)
+                    active_step_loc = page.locator("[data-automation-id='progressBarActiveStep']").first
 
                 if active_step_loc.count() == 0:
                     is_dead, dead_reason = _is_wd_dead_or_closed(None)
@@ -384,6 +384,13 @@ class WorkdayFiller:
                     report["status"] = "auth_failed"
                     return
                 continue
+
+            # Wait up to 8s for the step's form fields and footer navigation button to finish rendering out of Workday's skeleton loader
+            for _ in range(16):
+                footer_btn = page.locator("button[data-automation-id='pageFooterNextButton'], button[data-automation-id='bottom-navigation-next-button']").first
+                if footer_btn.count() > 0 and footer_btn.is_visible():
+                    break
+                page.wait_for_timeout(500)
 
             # If a previously saved draft opens directly on Review on iteration 0 and is missing our 4 roles, 00000 ZIP, correct Resume PDF, or tailored PDF role bullets,
             # step back to Step 1 (My Information) so the draft gets updated completely!
@@ -459,11 +466,18 @@ class WorkdayFiller:
                 if next_btn.count() > 0 and next_btn.is_visible():
                     next_btn.scroll_into_view_if_needed()
                     next_btn.click()
-                    page.wait_for_timeout(5000)
-                    if self._is_workday_submitted(page):
-                        report["status"] = "submitted"
-                        self._record_workday_application_success(url, company=company)
-                        return
+                    # Poll up to 15s for Workday confirmation redirect to settle (avoids falling through to staged_ready & leaving browser open!)
+                    for _poll in range(15):
+                        page.wait_for_timeout(1000)
+                        if self._is_workday_submitted(page, url=url, job_title=job_title):
+                            report["status"] = "submitted"
+                            self._record_workday_application_success(url, company=company)
+                            return
+                        try:
+                            if _poll >= 3 and page.locator("[data-automation-id='errorMessage']").count() > 0:
+                                break
+                        except Exception:
+                            pass
                 break
             else:
                 # Generic step handler for Application Questions, Voluntary Disclosures, Self Identify
@@ -892,17 +906,12 @@ class WorkdayFiller:
             pass
         return False
 
-    def _check_and_handle_email_verification(
-        self, page: Page, report: Dict[str, Any], force_poll: bool = False
-    ) -> bool:
-        """
-        Detects if Workday is presenting an email verification or OTP gate (or if Create Account
-        just completed without an error and awaits email activation), and polls Gmail (CLI + IMAP)
-        filtered to this specific Workday tenant host to complete verification.
-        """
+    @staticmethod
+    def _has_verification_prompt(page: Page) -> bool:
+        """Returns True if the current Workday page displays an email verification or security code prompt."""
         try:
             body_txt = (page.locator("body").text_content() or "").lower()
-            needs_verify = force_poll or any(phrase in body_txt for phrase in [
+            return any(phrase in body_txt for phrase in (
                 "check your email",
                 "verify your email",
                 "verify your account",
@@ -913,7 +922,20 @@ class WorkdayFiller:
                 "sent a verification link",
                 "enter the code",
                 "security code",
-            ])
+            ))
+        except Exception:
+            return False
+
+    def _check_and_handle_email_verification(
+        self, page: Page, report: Dict[str, Any], force_poll: bool = False
+    ) -> bool:
+        """
+        Detects if Workday is presenting an email verification or OTP gate (or if Create Account
+        just completed with positive confirmation and awaits email activation), and polls Gmail (CLI + IMAP)
+        filtered to this specific Workday tenant host to complete verification.
+        """
+        try:
+            needs_verify = force_poll or self._has_verification_prompt(page)
             if not needs_verify:
                 return False
 
@@ -1128,6 +1150,62 @@ class WorkdayFiller:
                 pass
             return False
 
+        def _collect_auth_error_text() -> str:
+            """
+            Collects visible Workday authentication error messages while ignoring
+            verification-email-sent banners that Workday renders inside [role='alert'].
+            """
+            collected: List[str] = []
+            err_loc = page.locator("[data-automation-id='errorMessage'], [data-automation-id='errorHeading'], [role='alert'], .css-error")
+            for i in range(min(err_loc.count(), 6)):
+                try:
+                    el = err_loc.nth(i)
+                    if not el.is_visible():
+                        continue
+                    txt = (el.text_content() or "").strip().lower()
+                    if not txt:
+                        continue
+                    if any(vp in txt for vp in (
+                        "an email has been sent to you",
+                        "please verify your account",
+                        "verify your email",
+                        "verify your candidate account",
+                        "check your email",
+                        "verification email sent",
+                    )):
+                        continue
+                    collected.append(txt)
+                except Exception:
+                    pass
+            return " ".join(collected).strip()
+
+        def _detect_min_password_length(curr_scope) -> int:
+            """
+            Inspects the visible Password Requirements block on the Create Account view
+            for explicit character length rules (e.g. 'A minimum of 12 characters', 'At least 12 characters').
+            """
+            min_len = 8
+            try:
+                txt = ""
+                try:
+                    txt = (curr_scope.text_content() or "")
+                except Exception:
+                    txt = ""
+                if not txt or "password" not in txt.lower():
+                    txt = (page.locator("body").text_content() or "")
+                for pat in (
+                    r"(?:minimum(?:\s+of)?|at\s+least|min\.?)\s*(\d+)\s*characters?",
+                    r"(\d+)\s*(?:\+|or\s+more|minimum)\s*characters?",
+                    r"between\s*(\d+)\s*(?:and|-|to)\s*\d+\s*characters?",
+                ):
+                    for m in re.finditer(pat, txt, flags=re.IGNORECASE):
+                        val = int(m.group(1))
+                        if 8 <= val <= 64 and val > min_len:
+                            min_len = val
+            except Exception:
+                pass
+            return min_len
+
         auth_email_sel = "input[data-automation-id='email'], input#email, input[type='email'], input[name*='email' i]:not([data-automation-id='beecatcher'])"
         pw_first_sel = "input[data-automation-id='password'], input[type='password'], input[id*='password' i], input[name*='password' i]"
         pw_verify_sel = "input[data-automation-id='verifyPassword'], input[id*='verify' i], input[name*='verify' i], input[id*='confirm' i], input[name*='confirm' i]"
@@ -1136,6 +1214,61 @@ class WorkdayFiller:
         # Look up ONLY the credentials explicitly saved for this Workday tenant in workday_accounts.json!
         # If this company/tenant is NOT in workday_accounts.json, candidate_logins is empty [] and we skip Sign In completely!
         candidate_logins: List[Tuple[str, str]] = self._get_vault_credentials_for_url(page.url, company=company)
+
+        def _complete_sign_in_after_verification(
+            email_val: str, pw_candidates: List[str], label_text: str = "Workday Portal Authentication (Verified & Signed In)"
+        ) -> bool:
+            if self._is_authenticated(page):
+                chosen_pw = pw_candidates[0] if pw_candidates else self.workday_password
+                self._save_working_credential_to_vault(page.url, email_val, chosen_pw, company=company)
+                report["fields_filled"].append({
+                    "field": "workday_auth",
+                    "label": label_text,
+                    "value": f"{email_val} ({chosen_pw})",
+                    "type": "auth"
+                })
+                return True
+            _click_email_sso_if_present()
+            curr_scope = self._get_active_auth_scope(page)
+            if is_create_account_active(curr_scope):
+                switch_to_sign_in()
+                page.wait_for_timeout(1200)
+                curr_scope = self._get_active_auth_scope(page)
+            for pw_try in pw_candidates:
+                if not pw_try:
+                    continue
+                curr_scope = self._get_active_auth_scope(page)
+                if is_sign_in_active(curr_scope) or curr_scope.locator(auth_email_sel).count() > 0:
+                    safe_fill_input(curr_scope.locator(auth_email_sel), email_val)
+                    safe_fill_input(curr_scope.locator(pw_first_sel), pw_try)
+                    page.wait_for_timeout(350)
+                    self._click_auth_submit_button(curr_scope, page, is_sign_in=True)
+                    page.wait_for_timeout(4500)
+                if self._is_authenticated(page):
+                    self._save_working_credential_to_vault(page.url, email_val, pw_try, company=company)
+                    report["fields_filled"].append({
+                        "field": "workday_auth",
+                        "label": label_text,
+                        "value": f"{email_val} ({pw_try})",
+                        "type": "auth"
+                    })
+                    return True
+            return False
+
+        # 0. If the page is ALREADY displaying 'An email has been sent to you. Please verify your account.'
+        # (e.g. on a second auth check right after account creation), handle verification & sign-in immediately!
+        if self._has_verification_prompt(page):
+            fallback_pws: List[str] = []
+            for _, v_pw in candidate_logins:
+                if v_pw not in fallback_pws:
+                    fallback_pws.append(v_pw)
+            for d_pw in (self.workday_password, self.workday_fallback_password):
+                if d_pw and d_pw not in fallback_pws:
+                    fallback_pws.append(d_pw)
+            verify_email = candidate_logins[0][0] if candidate_logins else preferred_email
+            if self._check_and_handle_email_verification(page, report, force_poll=True):
+                if _complete_sign_in_after_verification(verify_email, fallback_pws):
+                    return
 
         # 1. Scope active authentication UI (dialog modal if present, else page)
         scope = self._get_active_auth_scope(page)
@@ -1177,10 +1310,9 @@ class WorkdayFiller:
                         })
                         return
 
-                    # Check if email verification gate was presented
+                    # Check if email verification gate was presented after Sign In attempt
                     if self._check_and_handle_email_verification(page, report):
-                        if self._is_authenticated(page):
-                            self._save_working_credential_to_vault(page.url, try_email, try_pw, company=company)
+                        if _complete_sign_in_after_verification(try_email, [try_pw]):
                             return
 
         # 4. Create Account flow (runs immediately if tenant is not in workday_accounts.json, or if saved login failed)
@@ -1192,114 +1324,129 @@ class WorkdayFiller:
                 scope = self._get_active_auth_scope(page)
 
             create_email = preferred_email
-            create_pw = self.workday_password
+            # Pre-detect if this Workday tenant requires 12+ character passwords on Create Account:
+            # - Standard tenants (< 11 chars required): try WORKDAY_PASSWORD first, fall back to WORKDAY_FALLBACK_PASSWORD on password validation error.
+            # - 12+ char tenants (e.g. Fiserv, Northrop Grumman): start directly with WORKDAY_FALLBACK_PASSWORD (17 chars).
+            req_min_len = _detect_min_password_length(scope)
+            if req_min_len > len(self.workday_password):
+                create_pw_candidates = [self.workday_fallback_password, self.workday_password]
+            else:
+                create_pw_candidates = [self.workday_password, self.workday_fallback_password]
+            # Deduplicate while preserving order
+            seen_pws = set()
+            ordered_create_pws: List[str] = []
+            for p_cand in create_pw_candidates:
+                if p_cand and p_cand not in seen_pws:
+                    seen_pws.add(p_cand)
+                    ordered_create_pws.append(p_cand)
 
-            # 4a. Email
-            em_loc = scope.locator(auth_email_sel)
-            safe_fill_input(em_loc, create_email)
-
-            # 4b. Password (first password input)
-            all_pws = scope.locator("input[data-automation-id='password'], input[type='password'], input[id*='password' i]")
-            pw_loc = scope.locator("input[data-automation-id='password']").first
-            if pw_loc.count() == 0 or not pw_loc.is_visible():
-                pw_loc = all_pws.first if all_pws.count() > 0 else pw_loc
-            safe_fill_input(pw_loc, create_pw)
-
-            # 4c. Verify Password (second password input)
-            vpw_loc = scope.locator(pw_verify_sel).first
-            if vpw_loc.count() == 0 or not vpw_loc.is_visible():
-                vpw_loc = all_pws.nth(1) if all_pws.count() >= 2 else vpw_loc
-            safe_fill_input(vpw_loc, create_pw)
-
-            # 4d. Terms / Account Checkbox
-            cb = scope.locator(ca_cb_sel).first
-            if cb.count() > 0:
-                try:
-                    if not cb.is_checked():
-                        cb.check(force=True)
-                except Exception:
-                    pass
-                try:
-                    if not cb.is_checked():
-                        scope.locator("[data-automation-id='createAccountCheckbox'] ~ label, label:has(input[data-automation-id='createAccountCheckbox']), [data-automation-id='createAccountCheckbox']").first.click(force=True)
-                except Exception:
-                    pass
-
-            page.wait_for_timeout(400)
-
-            # 4e. Submit Create Account
-            self._click_auth_submit_button(scope, page, is_sign_in=False)
-
-            # Wait up to 9s for Workday's post-Create-Account loading spinner to settle into either the wizard, a verification prompt, or an error
-            for _ in range(9):
-                page.wait_for_timeout(1000)
+            err_txt = ""
+            for create_pw in ordered_create_pws:
                 if self._is_authenticated(page):
                     break
-                if page.locator("[data-automation-id='errorMessage'], [role='alert'], .css-error").count() > 0:
-                    break
-                b_txt_check = (page.locator("body").text_content() or "").strip().lower()
-                if any(k in b_txt_check for k in ("verify", "check your email", "email has been sent", "sign in")):
+                scope = self._get_active_auth_scope(page)
+                if not is_create_account_active(scope):
                     break
 
-            if self._is_authenticated(page):
-                self._save_working_credential_to_vault(page.url, create_email, create_pw, company=company)
-                report["fields_filled"].append({
-                    "field": "workday_auth",
-                    "label": "Workday Portal Authentication (Account Created)",
-                    "value": f"{create_email} ({create_pw})",
-                    "type": "auth"
-                })
-                return
+                # 4a. Email
+                em_loc = scope.locator(auth_email_sel)
+                safe_fill_input(em_loc, create_email)
 
-            # 4f. Inspect any error message after Create Account
-            err_txt = ""
-            err_loc = page.locator("[data-automation-id='errorMessage'], [role='alert'], .css-error")
-            if err_loc.count() > 0:
-                for i in range(min(err_loc.count(), 4)):
+                # 4b. Password (first password input)
+                all_pws = scope.locator("input[data-automation-id='password'], input[type='password'], input[id*='password' i]")
+                pw_loc = scope.locator("input[data-automation-id='password']").first
+                if pw_loc.count() == 0 or not pw_loc.is_visible():
+                    pw_loc = all_pws.first if all_pws.count() > 0 else pw_loc
+                safe_fill_input(pw_loc, create_pw)
+
+                # 4c. Verify Password (second password input)
+                vpw_loc = scope.locator(pw_verify_sel).first
+                if vpw_loc.count() == 0 or not vpw_loc.is_visible():
+                    vpw_loc = all_pws.nth(1) if all_pws.count() >= 2 else vpw_loc
+                safe_fill_input(vpw_loc, create_pw)
+
+                # 4d. Terms / Account Checkbox
+                cb = scope.locator(ca_cb_sel).first
+                if cb.count() > 0:
                     try:
-                        err_txt += " " + (err_loc.nth(i).text_content() or "").strip().lower()
+                        if not cb.is_checked():
+                            cb.check(force=True)
+                    except Exception:
+                        pass
+                    try:
+                        if not cb.is_checked():
+                            scope.locator("[data-automation-id='createAccountCheckbox'] ~ label, label:has(input[data-automation-id='createAccountCheckbox']), [data-automation-id='createAccountCheckbox']").first.click(force=True)
                     except Exception:
                         pass
 
-            has_pw_or_already_err = any(
-                k in err_txt for k in ("already exists", "invalid", "requirement", "match", "must contain", "weak")
-            )
-            # If Create Account submitted without a password/already-exists error, the account was created on this tenant!
-            # Persist (create_email, create_pw) to workday_accounts.json immediately and poll for email verification.
-            if not has_pw_or_already_err:
-                self._save_working_credential_to_vault(page.url, create_email, create_pw, company=company)
+                page.wait_for_timeout(400)
 
-            if self._check_and_handle_email_verification(page, report, force_poll=(not has_pw_or_already_err)):
-                if not self._is_authenticated(page):
-                    _click_email_sso_if_present()
-                    scope = self._get_active_auth_scope(page)
-                    if is_create_account_active(scope):
-                        switch_to_sign_in()
-                        page.wait_for_timeout(1200)
-                        scope = self._get_active_auth_scope(page)
-                    if is_sign_in_active(scope) or scope.locator(auth_email_sel).count() > 0:
-                        safe_fill_input(scope.locator(auth_email_sel), create_email)
-                        safe_fill_input(scope.locator(pw_first_sel), create_pw)
-                        page.wait_for_timeout(350)
-                        self._click_auth_submit_button(scope, page, is_sign_in=True)
-                        page.wait_for_timeout(4500)
+                # 4e. Submit Create Account
+                self._click_auth_submit_button(scope, page, is_sign_in=False)
+
+                # Wait up to 9s for Workday's post-Create-Account loading spinner to settle into either the wizard, a verification prompt, or an error
+                for _ in range(9):
+                    page.wait_for_timeout(1000)
+                    if self._is_authenticated(page):
+                        break
+                    if self._has_verification_prompt(page):
+                        break
+                    if _collect_auth_error_text():
+                        break
+                    b_txt_check = (page.locator("body").text_content() or "").strip().lower()
+                    if "sign in" in b_txt_check and not is_create_account_active(self._get_active_auth_scope(page)):
+                        break
+
                 if self._is_authenticated(page):
                     self._save_working_credential_to_vault(page.url, create_email, create_pw, company=company)
                     report["fields_filled"].append({
                         "field": "workday_auth",
-                        "label": "Workday Portal Authentication (Verified & Signed In)",
+                        "label": "Workday Portal Authentication (Account Created)",
                         "value": f"{create_email} ({create_pw})",
                         "type": "auth"
                     })
                     return
 
-            if "already exists" in err_txt or "sign in" in err_txt or "log in" in err_txt:
+                # 4f. Positive Confirmation Gate:
+                # NEVER write a credential to workday_accounts.json or poll Gmail unless Create Account
+                # positively succeeded (either an email verification prompt appeared, OR the form transitioned
+                # out of Create Account with zero auth error alerts).
+                scope = self._get_active_auth_scope(page)
+                err_txt = _collect_auth_error_text()
+                verify_prompt_visible = self._has_verification_prompt(page)
+                still_on_create = is_create_account_active(scope)
+                create_accepted = verify_prompt_visible or (not still_on_create and not err_txt)
+
+                if create_accepted:
+                    self._save_working_credential_to_vault(page.url, create_email, create_pw, company=company)
+                    if self._check_and_handle_email_verification(page, report, force_poll=True):
+                        if _complete_sign_in_after_verification(create_email, [create_pw]):
+                            return
+                    break
+
+                # If Create Account failed because the account already exists, stop trying Create Account passwords and switch to Sign In
+                if any(k in err_txt for k in ("already exists", "already registered", "sign in", "log in")):
+                    break
+
+                # Otherwise (Create Account remained active with a password validation error such as 12-char minimum),
+                # loop to the next password in ordered_create_pws (WORKDAY_FALLBACK_PASSWORD) immediately.
+
+            if any(k in err_txt for k in ("already exists", "already registered", "sign in", "log in")):
                 if switch_to_sign_in():
                     page.wait_for_timeout(1500)
                     scope = self._get_active_auth_scope(page)
-                    for pw_try in [self.workday_password, self.workday_fallback_password]:
+                    sign_in_pw_tries: List[str] = []
+                    for _, c_pw in candidate_logins:
+                        if c_pw and c_pw not in sign_in_pw_tries:
+                            sign_in_pw_tries.append(c_pw)
+                    for d_pw in (self.workday_password, self.workday_fallback_password):
+                        if d_pw and d_pw not in sign_in_pw_tries:
+                            sign_in_pw_tries.append(d_pw)
+
+                    for pw_try in sign_in_pw_tries:
                         if self._is_authenticated(page):
                             break
+                        scope = self._get_active_auth_scope(page)
                         safe_fill_input(scope.locator(auth_email_sel), create_email)
                         safe_fill_input(scope.locator(pw_first_sel), pw_try)
                         page.wait_for_timeout(350)
@@ -1315,23 +1462,22 @@ class WorkdayFiller:
                             })
                             return
                         if self._check_and_handle_email_verification(page, report):
-                            if not self._is_authenticated(page):
-                                _click_email_sso_if_present()
-                                scope = self._get_active_auth_scope(page)
-                                safe_fill_input(scope.locator(auth_email_sel), create_email)
-                                safe_fill_input(scope.locator(pw_first_sel), pw_try)
-                                page.wait_for_timeout(350)
-                                self._click_auth_submit_button(scope, page, is_sign_in=True)
-                                page.wait_for_timeout(4000)
-                            if self._is_authenticated(page):
-                                self._save_working_credential_to_vault(page.url, create_email, pw_try, company=company)
-                                report["fields_filled"].append({
-                                    "field": "workday_auth",
-                                    "label": "Workday Portal Authentication (Verified & Signed In)",
-                                    "value": f"{create_email} ({pw_try})",
-                                    "type": "auth"
-                                })
+                            if _complete_sign_in_after_verification(create_email, [pw_try]):
                                 return
+
+        # Final check: if a verification banner appeared late (e.g. user manually submitted Create Account in the window),
+        # poll Gmail and complete Sign In rather than exiting with auth_failed.
+        if not self._is_authenticated(page) and self._has_verification_prompt(page):
+            final_pws: List[str] = []
+            for _, v_pw in candidate_logins:
+                if v_pw and v_pw not in final_pws:
+                    final_pws.append(v_pw)
+            for d_pw in (self.workday_fallback_password, self.workday_password):
+                if d_pw and d_pw not in final_pws:
+                    final_pws.append(d_pw)
+            if self._check_and_handle_email_verification(page, report, force_poll=True):
+                if _complete_sign_in_after_verification(preferred_email, final_pws):
+                    return
 
         if not self._is_authenticated(page):
             try:

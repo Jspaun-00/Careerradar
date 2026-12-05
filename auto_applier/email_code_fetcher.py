@@ -144,7 +144,9 @@ def fetch_greenhouse_code_via_imap(max_age_sec: int = 300) -> Optional[str]:
         if not user or not app_pw:
             continue
         try:
-            mail = imaplib.IMAP4_SSL(imap_host)
+            mail = imaplib.IMAP4_SSL(imap_host, timeout=15)
+            if getattr(mail, "sock", None) is not None:
+                mail.sock.settimeout(15)
             mail.login(user, app_pw)
             # Select [Gmail]/All Mail if available so codes filed into 'Careers/ATS Automated' are still read
             sel_status, _ = mail.select('"[Gmail]/All Mail"')
@@ -321,7 +323,9 @@ def organize_ats_inbox(label_name: str = "Careers/ATS Automated") -> dict:
     moved_count = 0
     starred_count = 0
     try:
-        conn = imaplib.IMAP4_SSL(imap_host)
+        conn = imaplib.IMAP4_SSL(imap_host, timeout=15)
+        if getattr(conn, "sock", None) is not None:
+            conn.sock.settimeout(15)
         conn.login(user, app_pw)
         for lbl in (label_name, "Careers/Action Needed"):
             try:
@@ -436,7 +440,9 @@ def fetch_workday_verification_link_or_code(max_wait_seconds: int = 55, tenant_h
         # 2. Poll Gmail IMAP ([Gmail]/All Mail and INBOX so organized emails are never missed)
         if user and app_pw:
             try:
-                conn = imaplib.IMAP4_SSL(imap_host)
+                conn = imaplib.IMAP4_SSL(imap_host, timeout=15)
+                if getattr(conn, "sock", None) is not None:
+                    conn.sock.settimeout(15)
                 conn.login(user, app_pw)
                 for mbox in ('"[Gmail]/All Mail"', "INBOX"):
                     sel_st, _ = conn.select(mbox)

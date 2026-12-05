@@ -10,9 +10,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 COMPILED_DIR = os.path.join(BASE_DIR, "compiled_resumes")
 DOWNLOADS_DIR = os.path.expanduser("~/Downloads")
 
-DEFAULT_APPS_SCRIPT_WEBHOOK = (
-    "***REMOVED_APPS_SCRIPT_WEBHOOK_URL***"
-)
+DEFAULT_APPS_SCRIPT_WEBHOOK = os.getenv("APPS_SCRIPT_WEBHOOK_URL", "").strip()
 
 
 def format_clean_job_title(company: str, job_title: str) -> str:

@@ -145,8 +145,8 @@ def api_tailor_prompt(payload: dict = Body(...)):
     
     # Fetch job from DB
     import sqlite3
-    from database import DB_PATH
-    with sqlite3.connect(DB_PATH) as conn:
+    from database import _connect_db
+    with _connect_db() as conn:
         conn.row_factory = sqlite3.Row
         row = conn.execute("SELECT * FROM jobs WHERE dedup_key = ?", (dedup_key,)).fetchone()
     
@@ -208,13 +208,18 @@ async def api_compile_resume_pdf(payload: dict = Body(...)):
     markdown_text = payload.get("markdown", "").strip()
     override_webhook_url = payload.get("webhook_url", "").strip()
 
-    DEFAULT_APPS_SCRIPT_WEBHOOK = "***REMOVED_APPS_SCRIPT_WEBHOOK_URL***"
+    DEFAULT_APPS_SCRIPT_WEBHOOK = os.getenv("APPS_SCRIPT_WEBHOOK_URL", "").strip()
     cfg = get_config()
     saved_url = cfg.get("apps_script_webhook_url", "").strip()
     if not saved_url or "example.com" in saved_url or "YOUR_APPS_SCRIPT" in saved_url:
         saved_url = DEFAULT_APPS_SCRIPT_WEBHOOK
 
     webhook_url = override_webhook_url or saved_url or DEFAULT_APPS_SCRIPT_WEBHOOK
+    if not webhook_url:
+        return JSONResponse(
+            status_code=500,
+            content={"status": "error", "message": "APPS_SCRIPT_WEBHOOK_URL is not set in .env."}
+        )
 
     if not markdown_text:
         return JSONResponse(
@@ -361,7 +366,7 @@ async def api_auto_apply(payload: dict = Body(...)):
     import sqlite3
     import sys
     from fastapi.responses import JSONResponse
-    from database import DB_PATH
+    import database as _db_mod
 
     dedup_key = payload.get("dedup_key")
     submit_mode = "stage" if payload.get("dry_run") is True else payload.get("submit_mode", "submit")  # 'submit' (default) or 'stage'
@@ -371,7 +376,7 @@ async def api_auto_apply(payload: dict = Body(...)):
     if not dedup_key:
         return JSONResponse(status_code=400, content={"status": "error", "message": "Missing dedup_key"})
 
-    with sqlite3.connect(DB_PATH) as conn:
+    with _db_mod._connect_db() as conn:
         conn.row_factory = sqlite3.Row
         row = conn.execute("SELECT * FROM jobs WHERE dedup_key = ?", (dedup_key,)).fetchone()
         if not row:
@@ -380,33 +385,28 @@ async def api_auto_apply(payload: dict = Body(...)):
         comp_name = (job.get("company") or "").strip()
         job_title_str = (job.get("title") or "").strip()
         job_url_str = (job.get("url") or "").strip()
+        job_orig_url_str = (job.get("original_url") or "").strip()
 
-        # Hard Guard: Never re-apply to a job that has already been submitted!
-        already_applied_row = conn.execute(
-            """
-            SELECT dedup_key FROM jobs
-            WHERE status = 'APPLIED'
-              AND (
-                (url != '' AND url = ?)
-                OR (LOWER(company) = LOWER(?) AND LOWER(title) = LOWER(?))
-              )
-            LIMIT 1
-            """,
-            (job_url_str, comp_name, job_title_str),
-        ).fetchone()
-        if job.get("status") == "APPLIED" or already_applied_row:
-            update_job_status(dedup_key, "APPLIED")
+        # Hard Guard (Single Source of Truth): Req-ID-aware check across BOTH applied_jobs_ledger.json & SQLite!
+        dup_check = _db_mod.is_already_applied(
+            company=comp_name,
+            title=job_title_str,
+            url=job_url_str,
+            original_url=job_orig_url_str,
+        )
+        if job.get("status") == "APPLIED" or dup_check.get("applied"):
+            _db_mod.update_job_status(dedup_key, "APPLIED")
             return {
                 "status": "ok",
                 "job_status": "APPLIED",
                 "pacing_hold_reason": "",
                 "report": {
-                    "status": "submitted",
+                    "status": "already_applied",
                     "company": comp_name,
                     "job_title": job_title_str,
                     "url": job_url_str,
                     "fields_filled": [],
-                    "warnings": ["Skipped: This role was already submitted previously."],
+                    "warnings": [f"Skipped: Already submitted previously ({dup_check.get('reason') or 'db_status'})."],
                     "errors": [],
                 },
                 "screenshot_url": "",
@@ -463,7 +463,8 @@ async def api_auto_apply(payload: dict = Body(...)):
     def _run_sync():
         if _PATCHRIGHT_SEQUENTIAL_LOCK.locked():
             _signal_abort_previous_wait()
-        with _PATCHRIGHT_SEQUENTIAL_LOCK:
+        acquired = _PATCHRIGHT_SEQUENTIAL_LOCK.acquire(timeout=180)
+        try:
             # Clear abort signal once we own the lock
             try:
                 sig_path = os.path.join(applier_dir, "logs", "abort_previous_wait.signal")
@@ -482,6 +483,12 @@ async def api_auto_apply(payload: dict = Body(...)):
             except Exception:
                 pass
             return rep
+        finally:
+            if acquired:
+                try:
+                    _PATCHRIGHT_SEQUENTIAL_LOCK.release()
+                except Exception:
+                    pass
 
     report = await asyncio.to_thread(_run_sync)
     if pacing_hold_reason:
@@ -597,7 +604,7 @@ def api_set_portal_email_mode(payload: dict = Body(...)):
 def api_extension_autofill_bundle(payload: dict = Body(...)):
     """
     Provides the Chrome Extension ('ats_filler.js' inside job-to-gemini) with:
-      1. Canonical applicant_profile.json + Workday credentials (***REMOVED_WORKDAY_PASSWORD***)
+      1. Canonical applicant_profile.json + Workday credentials (from .env)
       2. Base64-encoded compiled Resume PDF (for DataTransfer file upload with zero Playwright)
       3. Tailored Phase 7 Workday role descriptions (matching the compiled PDF 1:1)
       4. Deterministic QuestionEngine answers for every DOM field sent in payload['fields']
@@ -639,7 +646,7 @@ def api_extension_autofill_bundle(payload: dict = Body(...)):
 
     qe = QuestionEngine()
     env = _load_env_vars()
-    workday_pw = env.get("WORKDAY_PASSWORD", "***REMOVED_WORKDAY_PASSWORD***").strip()
+    workday_pw = env.get("WORKDAY_PASSWORD", "").strip()
     workday_vault_creds = []
     tailored_skills = []
     try:
@@ -765,19 +772,49 @@ async def api_auto_apply_by_url(payload: dict = Body(...)):
     import asyncio
     import importlib
     import sys
-    applier_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "auto_applier")
-    if applier_dir not in sys.path:
-        sys.path.insert(0, applier_dir)
-    import playwright_fillers
-    import generate_review_dashboard
-    importlib.reload(playwright_fillers)
-    importlib.reload(generate_review_dashboard)
-    from playwright_fillers import AutoApplierEngine
-    from generate_review_dashboard import build_dashboard
+    import database as _db_mod
 
     url = (payload.get("url") or "").strip()
     company = (payload.get("company") or "").strip()
     title = (payload.get("title") or "").strip()
+
+    # Hard Guard (Single Source of Truth): Never re-apply via direct URL endpoint either!
+    dup_check = _db_mod.is_already_applied(company=company, title=title, url=url)
+    if dup_check.get("applied"):
+        _db_mod.mark_url_applied_in_db(company=company, title=title, url=url, reason="already_applied")
+        return {
+            "status": "ok",
+            "job_status": "APPLIED",
+            "report": {
+                "status": "already_applied",
+                "company": company,
+                "job_title": title,
+                "url": url,
+                "fields_filled": [],
+                "warnings": [f"Skipped: Already submitted previously ({dup_check.get('reason')})."],
+                "errors": [],
+            },
+        }
+
+    applier_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "auto_applier")
+    if applier_dir not in sys.path:
+        sys.path.insert(0, applier_dir)
+    import ollama_helper
+    import question_engine
+    import self_healer
+    import universal_filler
+    import workday_filler
+    import playwright_fillers
+    import generate_review_dashboard
+    importlib.reload(ollama_helper)
+    importlib.reload(question_engine)
+    importlib.reload(self_healer)
+    importlib.reload(universal_filler)
+    importlib.reload(workday_filler)
+    importlib.reload(playwright_fillers)
+    importlib.reload(generate_review_dashboard)
+    from playwright_fillers import AutoApplierEngine
+    from generate_review_dashboard import build_dashboard
 
     def _run():
         with _PATCHRIGHT_SEQUENTIAL_LOCK:
@@ -790,7 +827,11 @@ async def api_auto_apply_by_url(payload: dict = Body(...)):
             return rep
 
     report = await asyncio.to_thread(_run)
-    return {"status": "ok", "report": report}
+    resolved_job_status = None
+    if report.get("status") in ("submitted", "already_applied"):
+        _db_mod.mark_url_applied_in_db(company=company, title=title, url=url, reason=report.get("status", "submitted"))
+        resolved_job_status = "APPLIED"
+    return {"status": "ok", "job_status": resolved_job_status, "report": report}
 
 
 if __name__ == "__main__":

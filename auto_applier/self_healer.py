@@ -275,22 +275,155 @@ class SelfHealer:
         field_label: str = ""
     ) -> TupleResult:
         """
-        Interacts with React-Select / Aria Comboboxes using real Playwright mouse events:
+        Interacts with React-Select, Aria, and Shadow-DOM (SmartRecruiters <spl-select>/<spl-autocomplete>)
+        Comboboxes using real Playwright mouse events:
         1. Excludes hidden phone prefix options (li.iti__country).
         2. Clicks the combobox input to open the menu.
-        3. If the target option is already in the static menu, clicks it directly with Playwright's
-           native mouse .click() so React-Select fires onMouseDown and commits state with zero errors.
-        4. If the menu is an async search box (e.g. School* or Location), types target_text, waits
-           for async options to load, and clicks the matching option with Playwright's native mouse.
+        3. Collects all visible options across BOTH Light DOM and open Shadow DOM roots.
+        4. If the target option is in the open menu (or resolved via QuestionEngine / Ollama with live options),
+           clicks it directly with Playwright's native mouse (or JS click fallback inside shadow roots).
+        5. If the menu is an async search box (e.g. School*, Major*, Location), types a clean search query,
+           waits for async options to load across Light + Shadow DOM, and clicks the matching option.
         """
-        option_selector = ".select__option, [id^='react-select-'][role='option'], [role='listbox'] [role='option']:not(.iti__country), [role='option']:not(.iti__country):not([aria-disabled='true']), .fab-MenuOption"
+        option_selector = (
+            ".select__option, [id^='react-select-'][role='option'], "
+            "[role='listbox'] [role='option']:not(.iti__country), "
+            "[role='option']:not(.iti__country):not([aria-disabled='true']), "
+            ".fab-MenuOption, .spl-autocomplete-option, .spl-select-option, "
+            "spl-option, spl-select-option"
+        )
+        collect_opts_js = """(sel) => {
+            const collectAll = (root, s) => {
+                let found = [];
+                try { found = Array.from(root.querySelectorAll(s)); } catch(e) {}
+                const allNodes = Array.from(root.querySelectorAll('*'));
+                for (const n of allNodes) {
+                    if (n.shadowRoot) found.push(...collectAll(n.shadowRoot, s));
+                }
+                return found;
+            };
+            const isInPhoneField = (node) => {
+                let cur = node;
+                for (let d = 0; d < 10 && cur; d++) {
+                    if (cur.tagName && (cur.tagName === 'SPL-PHONE-FIELD' || cur.tagName === 'OC-PHONE-NUMBER')) return true;
+                    cur = cur.parentElement || (cur.getRootNode && cur.getRootNode().host) || null;
+                }
+                return false;
+            };
+            const isVis = (el) => {
+                if (!el || isInPhoneField(el)) return false;
+                const r = el.getBoundingClientRect();
+                if (r.width <= 0 || r.height <= 0) return false;
+                const st = window.getComputedStyle(el);
+                return st.display !== 'none' && st.visibility !== 'hidden' && st.opacity !== '0';
+            };
+            const els = collectAll(document, sel).filter(isVis);
+            const out = [];
+            const seen = new Set();
+            for (const el of els) {
+                const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+                if (!t || t.includes('✕') || t.includes('×') || el.closest('[class*="chip"], [class*="tag"], [class*="pill"], [class*="selected-value"]')) continue;
+                if (!seen.has(t)) {
+                    seen.add(t);
+                    out.push(t);
+                }
+            }
+            return out;
+        }"""
+        click_opt_js = """({sel, idx, targetText}) => {
+            const collectAll = (root, s) => {
+                let found = [];
+                try { found = Array.from(root.querySelectorAll(s)); } catch(e) {}
+                const allNodes = Array.from(root.querySelectorAll('*'));
+                for (const n of allNodes) {
+                    if (n.shadowRoot) found.push(...collectAll(n.shadowRoot, s));
+                }
+                return found;
+            };
+            const isInPhoneField = (node) => {
+                let cur = node;
+                for (let d = 0; d < 10 && cur; d++) {
+                    if (cur.tagName && (cur.tagName === 'SPL-PHONE-FIELD' || cur.tagName === 'OC-PHONE-NUMBER')) return true;
+                    cur = cur.parentElement || (cur.getRootNode && cur.getRootNode().host) || null;
+                }
+                return false;
+            };
+            const isVis = (el) => {
+                if (!el || isInPhoneField(el)) return false;
+                const r = el.getBoundingClientRect();
+                if (r.width <= 0 || r.height <= 0) return false;
+                const st = window.getComputedStyle(el);
+                return st.display !== 'none' && st.visibility !== 'hidden' && st.opacity !== '0';
+            };
+            collectAll(document, '[data-agy-opt-target]').forEach(e => e.removeAttribute('data-agy-opt-target'));
+            const els = collectAll(document, sel).filter(isVis);
+            const uniq = [];
+            const seen = new Set();
+            for (const el of els) {
+                const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+                if (!t || t.includes('✕') || t.includes('×') || el.closest('[class*="chip"], [class*="tag"], [class*="pill"], [class*="selected-value"]')) continue;
+                if (!seen.has(t)) {
+                    seen.add(t);
+                    uniq.push(el);
+                }
+            }
+            let chosenEl = uniq[idx] || null;
+            if (!chosenEl && targetText) {
+                const tLow = targetText.trim().toLowerCase();
+                chosenEl = uniq.find(e => (e.innerText || e.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase() === tLow) || null;
+            }
+            if (!chosenEl) return null;
+            chosenEl.setAttribute('data-agy-opt-target', '1');
+            chosenEl.scrollIntoView({ block: 'nearest' });
+            const r = chosenEl.getBoundingClientRect();
+            const inShadow = Boolean(chosenEl.getRootNode && chosenEl.getRootNode() !== document);
+            if (inShadow) {
+                const cb = chosenEl.querySelector('input[type="checkbox"], input[type="radio"]');
+                if (cb && !cb.checked) cb.click();
+            }
+            return { x: r.x + r.width * 0.5, y: r.y + r.height * 0.5, width: r.width, height: r.height, inShadow };
+        }"""
         try:
+            if target_text == "__NEEDS_LIVE_OPTIONS__":
+                target_text = ""
+
             loc = page.locator(selector).first
             if loc.count() == 0:
                 return False, "locator_not_found", []
 
             loc.scroll_into_view_if_needed(timeout=3000)
             page.wait_for_timeout(random.randint(140, 280))
+            # If this is a SmartRecruiters <spl-select> with a stale weak selection (e.g. 'I have not had...'), click its clear button first so all options open
+            if ats == "smartrecruiters" and not target_text:
+                try:
+                    page.evaluate("""(sel) => {
+                        const collectAll = (root, s) => {
+                            let found = [];
+                            try { found = Array.from(root.querySelectorAll(s)); } catch(e) {}
+                            const allNodes = Array.from(root.querySelectorAll('*'));
+                            for (const n of allNodes) {
+                                if (n.shadowRoot) found.push(...collectAll(n.shadowRoot, s));
+                            }
+                            return found;
+                        };
+                        const inp = collectAll(document, sel)[0];
+                        if (!inp) return;
+                        let cur = inp;
+                        for (let d = 0; d < 6 && cur; d++) {
+                            if (cur.tagName === 'SPL-SELECT' && cur.shadowRoot) {
+                                const txt = (cur.shadowRoot.innerText || cur.shadowRoot.textContent || inp.value || '').toLowerCase();
+                                if (txt.includes('have not had') || txt.includes('have not led') || txt.includes('no formal')) {
+                                    const clr = cur.shadowRoot.querySelector('button[aria-label*="clear" i], [class*="clear"], spl-icon[name*="cross"], spl-icon[name*="close"]');
+                                    if (clr) clr.click();
+                                }
+                                break;
+                            }
+                            cur = cur.parentElement || (cur.getRootNode && cur.getRootNode().host) || null;
+                        }
+                    }""", selector)
+                    page.wait_for_timeout(150)
+                except Exception:
+                    pass
             try:
                 box = loc.bounding_box(timeout=1500)
                 if box:
@@ -304,47 +437,63 @@ class SelfHealer:
                 loc.click(timeout=2500)
             except Exception:
                 loc.click(force=True, timeout=3000)
-            page.wait_for_timeout(random.randint(320, 480))
+            page.wait_for_timeout(random.randint(340, 520))
 
-            visible_opts_loc = page.locator(option_selector).filter( visible=True ) if hasattr(page.locator(option_selector), "filter") else page.locator(option_selector)
-            options_data = page.evaluate("""(sel) => {
-                const els = Array.from(document.querySelectorAll(sel)).filter(el => el.offsetParent !== null);
-                return els.map(el => (el.innerText || '').trim());
-            }""", option_selector)
+            options_data = page.evaluate(collect_opts_js, option_selector)
+
+            # SmartRecruiters <spl-select> stale-draft recovery: ONLY when unresolved (target_text == "") and the open menu
+            # is filtered down to a single stale/weak option (e.g. persisted draft 'I have not had...'), clear via keyboard & re-harvest!
+            weak_draft_cues = ("have not had", "haven't had", "have not led", "not led", "no formal", "no significant")
+            if (
+                ats == "smartrecruiters"
+                and not target_text
+                and options_data
+                and len(options_data) <= 1
+                and any(c in options_data[0].lower() for c in weak_draft_cues)
+            ):
+                try:
+                    loc.click(timeout=2000)
+                    loc.press("Meta+A")
+                    loc.press("Backspace")
+                    page.wait_for_timeout(350)
+                    re_opts = page.evaluate(collect_opts_js, option_selector)
+                    if re_opts and len(re_opts) > len(options_data):
+                        options_data = re_opts
+                except Exception:
+                    pass
 
             if not options_data:
                 loc.press("ArrowDown")
-                page.wait_for_timeout(320)
-                options_data = page.evaluate("""(sel) => {
-                    const els = Array.from(document.querySelectorAll(sel)).filter(el => el.offsetParent !== null);
-                    return els.map(el => (el.innerText || '').trim());
-                }""", option_selector)
+                page.wait_for_timeout(350)
+                options_data = page.evaluate(collect_opts_js, option_selector)
 
             # Step A: Check if target option is ALREADY in the open static menu
-            match_idx = self._pick_best_option_index(options_data, target_text)
-            is_fallback_choice = False
-            if match_idx is None and options_data and field_label:
-                # Re-evaluate deterministic QuestionEngine WITH the newly discovered live options_data from the open drawer!
+            if options_data and field_label:
+                # Evaluate deterministic QuestionEngine WITH the newly discovered live options_data from the open drawer FIRST!
                 try:
                     from question_engine import QuestionEngine
                 except ImportError:
                     from auto_applier.question_engine import QuestionEngine
                 try:
+                    clean_fl = re.sub(r"^(?:select|choose)\s+", "", (field_label or "").strip(), flags=re.I)
                     det_re_ans = QuestionEngine().answer_question(
-                        label=field_label,
+                        label=clean_fl,
                         field_type="select",
                         options=options_data,
                         company=company,
                         required=True,
                     )
-                    if det_re_ans:
+                    if det_re_ans and det_re_ans != "__NEEDS_LIVE_OPTIONS__":
                         match_idx = self._pick_best_option_index(options_data, det_re_ans)
+                    else:
+                        match_idx = self._pick_best_option_index(options_data, target_text) if target_text else None
                 except Exception:
-                    pass
+                    match_idx = self._pick_best_option_index(options_data, target_text) if target_text else None
+            else:
+                match_idx = self._pick_best_option_index(options_data, target_text) if target_text else None
             is_country_drawer = bool(options_data and options_data[0].strip().lower() == "afghanistan")
             if match_idx is None and options_data and not is_country_drawer:
-                # Live Drawer Fallback: If the static dropdown drawer is open on screen with options_data,
-                # ask local Ollama (qwen2.5:3b) to pick the best option directly from the open drawer!
+                # Live Drawer Fallback: ask local Ollama (qwen2.5:3b) to pick the best option directly from the open drawer!
                 try:
                     from ollama_helper import ask_ollama_question_fallback
                 except ImportError:
@@ -357,95 +506,153 @@ class SelfHealer:
                 )
                 if ol_choice:
                     match_idx = self._pick_best_option_index(options_data, ol_choice)
-                    is_fallback_choice = True
-            if match_idx is not None:
+            if match_idx is None and options_data and not is_country_drawer:
+                # Safe non-negative option fallback when menu is open on screen (blocks both prefix & mid-sentence negations)
+                mid_neg_cues = ("have not", "haven't", "not had", "not led", "no significant", "no formal", "do not agree", "don't agree", "i decline")
+                for idx_fb, opt_fb in enumerate(options_data):
+                    ol_fb = opt_fb.strip().lower()
+                    if not ol_fb.startswith(("no", "none", "never", "0", "decline", "prefer not")) and not any(mn in ol_fb for mn in mid_neg_cues):
+                        match_idx = idx_fb
+                        break
+                if match_idx is None:
+                    match_idx = 0
+
+            if match_idx is not None and match_idx < len(options_data):
                 chosen_text = options_data[match_idx]
-                # Tag the visible option element at match_idx and click it with real Playwright mouse!
-                page.evaluate("""({sel, idx}) => {
-                    document.querySelectorAll('[data-agy-opt-target]').forEach(e => e.removeAttribute('data-agy-opt-target'));
-                    const els = Array.from(document.querySelectorAll(sel)).filter(el => el.offsetParent !== null);
-                    if (els[idx]) els[idx].setAttribute('data-agy-opt-target', '1');
-                }""", {"sel": option_selector, "idx": match_idx})
-                target_opt_loc = page.locator("[data-agy-opt-target='1']").first
-                if target_opt_loc.count() > 0:
-                    try:
-                        target_opt_loc.scroll_into_view_if_needed(timeout=1500)
-                        obox = target_opt_loc.bounding_box(timeout=1200)
-                        if obox:
-                            page.mouse.move(
-                                obox["x"] + obox["width"] * random.uniform(0.3, 0.7),
-                                obox["y"] + obox["height"] * random.uniform(0.3, 0.7),
-                                steps=random.randint(8, 14)
-                            )
-                            page.wait_for_timeout(random.randint(70, 150))
-                    except Exception:
-                        pass
-                    target_opt_loc.click(timeout=3000)
-                    page.wait_for_timeout(random.randint(360, 650))
-                    self.log_event(ats, company, field_label or selector, "playwright_native_option_click", True, f"Selected '{chosen_text}'")
-                    return True, chosen_text, options_data
-
-            # Step B: Async lookup or filterable combobox (e.g. School*, Discipline*, Location)
-            if target_text and len(target_text) <= 65:
-                if "State University" in target_text.lower():
-                    type_query = "State University"
-                elif target_text.strip().lower() in ("austin, tx", "austin, texas", "austin"):
-                    type_query = "Austin, Texas"
-                else:
-                    type_query = target_text
-                loc.fill("", timeout=2000)
-                loc.press_sequentially(type_query, delay=random.randint(45, 90))
-                is_async = any(k in (selector + " " + field_label).lower() for k in ("school", "discipline", "location"))
-                page.wait_for_timeout(1150 if is_async else 420)
-
-                filtered_opts = page.evaluate("""(sel) => {
-                    const els = Array.from(document.querySelectorAll(sel)).filter(el => el.offsetParent !== null);
-                    return els.map(el => (el.innerText || '').trim());
-                }""", option_selector)
-
-                f_idx = self._pick_best_option_index(filtered_opts, target_text)
-                if f_idx is None and filtered_opts:
-                    # Never blindly pick 'Afghanistan' if the dropdown is a country list!
-                    if filtered_opts[0].strip().lower() == "afghanistan":
-                        for i_c, opt_c in enumerate(filtered_opts):
-                            if opt_c.strip().lower() in ("n/a", "not applicable", "none", "united states", "united states of america", "us", "usa"):
-                                f_idx = i_c
-                                break
-                    else:
-                        f_idx = 0
-
-                if f_idx is not None and f_idx < len(filtered_opts):
-                    chosen_text = filtered_opts[f_idx]
-                    page.evaluate("""({sel, idx}) => {
-                        document.querySelectorAll('[data-agy-opt-target]').forEach(e => e.removeAttribute('data-agy-opt-target'));
-                        const els = Array.from(document.querySelectorAll(sel)).filter(el => el.offsetParent !== null);
-                        if (els[idx]) els[idx].setAttribute('data-agy-opt-target', '1');
-                    }""", {"sel": option_selector, "idx": f_idx})
-                    target_opt_loc = page.locator("[data-agy-opt-target='1']").first
-                    if target_opt_loc.count() > 0:
+                click_info = page.evaluate(click_opt_js, {"sel": option_selector, "idx": match_idx, "targetText": chosen_text})
+                if click_info:
+                    if click_info.get("inShadow"):
+                        # Click using real Playwright mouse coordinates on the scrolled shadow option so Lit/Stencil web components commit selection!
                         try:
-                            obox = target_opt_loc.bounding_box(timeout=1200)
-                            if obox:
-                                page.mouse.move(
-                                    obox["x"] + obox["width"] * random.uniform(0.3, 0.7),
-                                    obox["y"] + obox["height"] * random.uniform(0.3, 0.7),
-                                    steps=random.randint(8, 14)
-                                )
-                                page.wait_for_timeout(random.randint(70, 150))
+                            cx = float(click_info.get("x", 0))
+                            cy = float(click_info.get("y", 0))
+                            if cx > 0 and cy > 0:
+                                page.mouse.move(cx, cy, steps=random.randint(6, 12))
+                                page.wait_for_timeout(80)
+                                page.mouse.click(cx, cy)
                         except Exception:
                             pass
-                        target_opt_loc.click(timeout=3000)
+                        page.wait_for_timeout(240)
+                        if "select all that apply" in (field_label or "").lower():
+                            loc.press("Escape")
+                    else:
+                        target_opt_loc = page.locator("[data-agy-opt-target='1']").first
+                        if target_opt_loc.count() > 0:
+                            try:
+                                target_opt_loc.scroll_into_view_if_needed(timeout=1500)
+                                obox = target_opt_loc.bounding_box(timeout=1200)
+                                if obox:
+                                    page.mouse.move(
+                                        obox["x"] + obox["width"] * random.uniform(0.3, 0.7),
+                                        obox["y"] + obox["height"] * random.uniform(0.3, 0.7),
+                                        steps=random.randint(8, 14)
+                                    )
+                                    page.wait_for_timeout(random.randint(70, 150))
+                            except Exception:
+                                pass
+                            target_opt_loc.click(timeout=3000)
+                page.wait_for_timeout(random.randint(360, 650))
+                self.log_event(ats, company, field_label or selector, "playwright_native_option_click", True, f"Selected '{chosen_text}'")
+                return True, chosen_text, options_data
+
+            # Step B: Async lookup or filterable combobox (e.g. School*, Major*, Discipline*, Location)
+            lbl_low = (field_label or "").lower()
+            if not target_text:
+                if any(k in lbl_low for k in ("major", "field of study", "discipline")):
+                    target_text = "Business Administration"
+                elif any(k in lbl_low for k in ("school", "university", "college", "institution")):
+                    target_text = "State University"
+                elif any(k in lbl_low for k in ("degree", "highest level of education")):
+                    target_text = "Master of Business Administration"
+                elif any(k in lbl_low for k in ("location", "city")):
+                    target_text = "Austin, Texas"
+
+            # Never type literal "Yes" or "No" into a search combobox unless the question is a polar Yes/No question
+            if target_text and target_text.strip().lower() in ("yes", "no") and options_data:
+                loc.press("Escape")
+                return False, "refused_yesno_typeahead_on_non_binary_menu", options_data
+
+            if target_text and len(target_text) <= 65:
+                if "State University" in target_text.lower():
+                    type_queries = ["State University", "State University"]
+                elif target_text.strip().lower() in ("austin, tx", "austin, texas", "austin"):
+                    type_queries = ["Austin, Texas", "Austin, TX", "Austin"]
+                elif "business administration" in target_text.lower() or "mba" in target_text.lower():
+                    if any(k in lbl_low for k in ("major", "field of study", "discipline")) and "highest level" not in lbl_low:
+                        type_queries = ["Business Administration", "Business", "Management"]
+                    else:
+                        type_queries = [target_text, "Master's Degree", "Master", "MBA", "Business Administration"]
+                else:
+                    type_queries = [target_text]
+
+                is_async = any(k in (selector + " " + lbl_low) for k in ("school", "discipline", "major", "study", "education", "location", "spl"))
+                for t_q in type_queries:
+                    if t_q.strip().lower() in ("yes", "no") and not lbl_low.startswith(("do you ", "have you ", "are you ", "will you ", "can you ", "did you ")):
+                        continue
+                    loc.fill("", timeout=2000)
+                    loc.press_sequentially(t_q, delay=random.randint(45, 85))
+                    page.wait_for_timeout(1050 if is_async else 450)
+
+                    filtered_opts = page.evaluate(collect_opts_js, option_selector)
+                    if not filtered_opts:
+                        continue
+
+                    f_idx = self._pick_best_option_index(filtered_opts, t_q)
+                    if f_idx is None:
+                        f_idx = self._pick_best_option_index(filtered_opts, target_text)
+                    if f_idx is None and filtered_opts:
+                        if filtered_opts[0].strip().lower() == "afghanistan":
+                            for i_c, opt_c in enumerate(filtered_opts):
+                                if opt_c.strip().lower() in ("n/a", "not applicable", "none", "united states", "united states of america", "us", "usa"):
+                                    f_idx = i_c
+                                    break
+                        else:
+                            f_idx = 0
+
+                    if f_idx is not None and f_idx < len(filtered_opts):
+                        chosen_text = filtered_opts[f_idx]
+                        click_info = page.evaluate(click_opt_js, {"sel": option_selector, "idx": f_idx, "targetText": chosen_text})
+                        if click_info:
+                            if click_info.get("inShadow"):
+                                try:
+                                    cx = float(click_info.get("x", 0))
+                                    cy = float(click_info.get("y", 0))
+                                    if cx > 0 and cy > 0:
+                                        page.mouse.move(cx, cy, steps=random.randint(6, 12))
+                                        page.wait_for_timeout(80)
+                                        page.mouse.click(cx, cy)
+                                except Exception:
+                                    pass
+                                page.wait_for_timeout(220)
+                                if "select all that apply" in lbl_low:
+                                    loc.press("Escape")
+                            else:
+                                target_opt_loc = page.locator("[data-agy-opt-target='1']").first
+                                if target_opt_loc.count() > 0:
+                                    try:
+                                        obox = target_opt_loc.bounding_box(timeout=1200)
+                                        if obox:
+                                            page.mouse.move(
+                                                obox["x"] + obox["width"] * random.uniform(0.3, 0.7),
+                                                obox["y"] + obox["height"] * random.uniform(0.3, 0.7),
+                                                steps=random.randint(8, 14)
+                                            )
+                                            page.wait_for_timeout(random.randint(70, 150))
+                                    except Exception:
+                                        pass
+                                    target_opt_loc.click(timeout=3000)
                         page.wait_for_timeout(random.randint(360, 650))
                         self.log_event(ats, company, field_label or selector, "playwright_async_option_click", True, f"Selected '{chosen_text}'")
                         return True, chosen_text, filtered_opts
 
-                # Final keyboard fallback
-                loc.press("ArrowDown")
-                loc.press("Enter")
-                page.wait_for_timeout(150)
-                loc.press("Escape")
-                self.log_event(ats, company, field_label or selector, "react_combobox_enter_key", True, f"Typed '{target_text}' + Enter")
-                return True, target_text, options_data
+                # Final keyboard fallback ONLY if we didn't type a bogus 'Yes'/'No' into a non-binary field
+                if target_text.strip().lower() not in ("yes", "no") or lbl_low.startswith(("do you ", "have you ", "are you ", "will you ")):
+                    loc.press("ArrowDown")
+                    loc.press("Enter")
+                    page.wait_for_timeout(150)
+                    loc.press("Escape")
+                    self.log_event(ats, company, field_label or selector, "react_combobox_enter_key", True, f"Typed '{target_text}' + Enter")
+                    return True, target_text, options_data
 
             return False, "no_target_text", options_data
         except Exception as e:

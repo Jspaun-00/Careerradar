@@ -1441,6 +1441,12 @@
       setActiveJob(dedupKey);
       const savedY = window.scrollY;
       const job = state.jobs.find(j => j.dedup_key === dedupKey);
+      // Confirm before un-marking an APPLIED job back to NEW so applied records aren't accidentally cleared
+      if (job && job.status === "APPLIED" && status === "APPLIED") {
+        if (!confirm(`"${job.company} — ${job.title}" is marked APPLIED.\n\nUn-mark it and move it back to your active feed?`)) {
+          return;
+        }
+      }
       // Allow toggling SAVED or APPLIED off back to NEW when clicked again
       const nextStatus = (job && job.status === status && (status === "SAVED" || status === "APPLIED")) ? "NEW" : status;
       await fetch("/api/job/status", {
@@ -1571,7 +1577,7 @@
         if (uKey) seenQueueKeys.add(uKey);
         seenQueueKeys.add(ctKey);
         return true;
-      });
+      }).sort((a, b) => (b.resume_catered ? 1 : 0) - (a.resume_catered ? 1 : 0));
     }
 
     function updateBatchQueueCounter() {
@@ -1805,11 +1811,12 @@
             <td>
               <span class="badge">${getDetectedAtsLabel(j)}</span>
               ${hasVaultLogin(j) ? `<div style="margin-top:4px;"><span class="badge" style="border-color: var(--amber); color: var(--amber); font-size: 10px;">🔑 Vault Login</span></div>` : ""}
+              ${(j.blocked_count > 0 && j.status !== "APPLIED") ? `<div style="margin-top:4px;"><span class="badge" style="border-color: #ef4444; color: #f87171; font-size: 10px;" title="${(j.last_attempt_error || j.last_attempt_status || 'Previous attempt blocked').replace(/"/g, '&quot;')}">⚠️ ${j.last_attempt_status === 'staged_ready' ? 'Staged' : 'Blocked'} (${j.blocked_count}x)</span></div>` : ""}
             </td>
             <td>
               <div class="action-cluster">
                 ${isLowFrictionJob(j) ? `
-                  <button id="autoApplyBtn_${j.dedup_key}" class="btn-auto-apply" onclick="setActiveJob('${j.dedup_key}'); triggerAutoApply('${j.dedup_key}')" title="End-to-End Auto-Apply: Generates Resume in Gemini Gem (if needed) -> Compiles PDF -> Fills & Submits ATS Form">
+                  <button id="autoApplyBtn_${j.dedup_key}" class="btn-auto-apply" ${j.status === "APPLIED" ? 'disabled style="opacity:0.55;cursor:not-allowed;border-color:var(--emerald);color:var(--emerald);"' : ""} onclick="setActiveJob('${j.dedup_key}'); triggerAutoApply('${j.dedup_key}')" title="${j.status === "APPLIED" ? "Already Applied — duplicate submission blocked" : "End-to-End Auto-Apply: Generates Resume in Gemini Gem (if needed) -> Compiles PDF -> Fills & Submits ATS Form"}">
                     ${j.status === "APPLIED" ? "✓ Applied" : "⚡ Auto-Apply"}
                   </button>
                 ` : ""}
@@ -2114,15 +2121,17 @@
         const rep = data.report || {};
         const filledCount = (rep.fields_filled || []).length;
 
-        if (rep.status === "submitted" || rep.status === "already_applied") {
+        if (rep.status === "submitted" || rep.status === "already_applied" || data.job_status === "APPLIED") {
           job.status = "APPLIED";
+          job.blocked_count = 0;
           state.jobs.forEach(other => {
-            if (other.url === job.url || (other.company === job.company && other.title === job.title)) {
+            if (other.dedup_key === job.dedup_key || (job.url && other.url === job.url)) {
               other.status = "APPLIED";
+              other.blocked_count = 0;
             }
           });
           if (autoBtn) {
-            autoBtn.disabled = false;
+            autoBtn.disabled = true;
             autoBtn.style.borderColor = "var(--emerald)";
             autoBtn.style.color = "var(--emerald)";
             autoBtn.textContent = rep.status === "already_applied" ? `✅ Already Applied` : `🚀 Applied! (${filledCount}f)`;
@@ -2131,7 +2140,7 @@
         } else if (rep.status === "closed_or_expired" || rep.status === "rate_limited" || rep.status === "custom_auth_wall" || data.job_status === "HIDDEN") {
           job.status = "HIDDEN";
           state.jobs.forEach(other => {
-            if (other.url === job.url || (other.company === job.company && other.title === job.title)) {
+            if (other.dedup_key === job.dedup_key || (job.url && other.url === job.url)) {
               other.status = "HIDDEN";
             }
           });
@@ -2159,19 +2168,27 @@
             autoBtn.textContent = `⏭️ Skipped: Cover Letter Req`;
           }
         } else if (rep.status === "staged_ready" || rep.status === "staged_captcha_gate") {
+          job.blocked_count = (job.blocked_count || 0) + 1;
+          job.last_attempt_status = rep.status;
+          job.last_attempt_error = rep.error_summary || (rep.errors || [])[0] || rep.status;
           if (autoBtn) {
             autoBtn.disabled = false;
             autoBtn.style.borderColor = "#60a5fa";
             autoBtn.style.color = "#60a5fa";
             autoBtn.textContent = `🛡️ Staged Only (${filledCount}f)`;
           }
+          render(window.scrollY);
         } else {
+          job.blocked_count = (job.blocked_count || 0) + 1;
+          job.last_attempt_status = rep.status || "validation_blocked";
+          job.last_attempt_error = rep.error_summary || (rep.errors || [])[0] || rep.status || "Blocked";
           if (autoBtn) {
             autoBtn.disabled = false;
             autoBtn.style.borderColor = "#ef4444";
             autoBtn.style.color = "#ef4444";
             autoBtn.textContent = `⚠️ ${rep.status || "Check Log"} (${filledCount}f)`;
           }
+          render(window.scrollY);
         }
         updateBatchQueueCounter();
         return data;

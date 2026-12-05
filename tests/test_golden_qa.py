@@ -636,6 +636,54 @@ class TestGoldenQAAndPlumbing(unittest.TestCase):
             wf.fill_workday(_NoPage(), "https://acme.wd1.myworkdayjobs.com/x/job/123", "Acme", "PM", "/tmp/r.pdf", report)
         self.assertEqual(report["status"], "already_applied")
 
+    # --- 20. A12: IMAP connections are always logged out, and the Workday poller logs in once per wait ---
+    def test_imap_connections_closed_and_reused(self):
+        import email_code_fetcher as ecf
+        stats = {"opened": 0, "login": 0, "logout": 0}
+
+        class _FakeIMAP:
+            fail_search = False
+            def __init__(self, host, timeout=None):
+                stats["opened"] += 1
+                self.sock = None
+            def login(self, u, p):
+                stats["login"] += 1
+            def logout(self):
+                stats["logout"] += 1
+            def select(self, mbox):
+                return "OK", [b"0"]
+            def search(self, *a):
+                if _FakeIMAP.fail_search:
+                    raise OSError("connection reset")
+                return "OK", [b""]
+            def create(self, *a):
+                return "OK", []
+            def uid(self, *a):
+                return "OK", [b""]
+            def expunge(self):
+                return "OK", []
+
+        env = {"GMAIL_USER": "u@example.com", "GMAIL_APP_PASSWORD": "pw", "IMAP_HOST": "imap.example"}
+        clock = {"t": 1000.0}
+        with patch.object(ecf.imaplib, "IMAP4_SSL", _FakeIMAP), \
+             patch.object(ecf, "_load_env_vars", return_value=env), \
+             patch.object(ecf.subprocess, "run", side_effect=FileNotFoundError), \
+             patch.object(ecf.time, "time", side_effect=lambda: clock["t"]), \
+             patch.object(ecf.time, "sleep", side_effect=lambda sec: clock.__setitem__("t", clock["t"] + sec)):
+            # Error mid-session: still logged out.
+            _FakeIMAP.fail_search = True
+            self.assertIsNone(ecf.fetch_greenhouse_code_via_imap())
+            self.assertEqual(stats["login"], stats["logout"])
+            # Organizer: logged out on the success path too.
+            _FakeIMAP.fail_search = False
+            self.assertTrue(ecf.organize_ats_inbox()["ok"])
+            self.assertEqual(stats["login"], stats["logout"])
+            # Workday poller: ~6 polls over 18 s, but a single login and a single logout.
+            before = stats["login"]
+            self.assertIsNone(ecf.fetch_workday_verification_link_or_code(max_wait_seconds=18))
+            self.assertEqual(stats["login"] - before, 1)
+            self.assertEqual(stats["login"], stats["logout"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,5 +1,6 @@
 import email
 import imaplib
+from contextlib import contextmanager
 import os
 import re
 import subprocess
@@ -48,6 +49,37 @@ def _load_env_vars() -> dict:
         except Exception:
             pass
     return env_map
+
+
+def _imap_open(host: str, user: str, app_pw: str) -> imaplib.IMAP4_SSL:
+    conn = imaplib.IMAP4_SSL(host, timeout=15)
+    try:
+        if getattr(conn, "sock", None) is not None:
+            conn.sock.settimeout(15)
+        conn.login(user, app_pw)
+        return conn
+    except Exception:
+        _imap_close(conn)
+        raise
+
+
+def _imap_close(conn) -> None:
+    if conn is None:
+        return
+    try:
+        conn.logout()
+    except Exception:
+        pass
+
+
+@contextmanager
+def _imap_session(host: str, user: str, app_pw: str):
+    """Logged-in IMAP connection that is always logged out, even when the caller raises or returns early."""
+    conn = _imap_open(host, user, app_pw)
+    try:
+        yield conn
+    finally:
+        _imap_close(conn)
 
 
 def extract_8char_code_from_text(body_text: str) -> Optional[str]:
@@ -144,75 +176,69 @@ def fetch_greenhouse_code_via_imap(max_age_sec: int = 300) -> Optional[str]:
         if not user or not app_pw:
             continue
         try:
-            mail = imaplib.IMAP4_SSL(imap_host, timeout=15)
-            if getattr(mail, "sock", None) is not None:
-                mail.sock.settimeout(15)
-            mail.login(user, app_pw)
-            # Select [Gmail]/All Mail if available so codes filed into 'Careers/ATS Automated' are still read
-            sel_status, _ = mail.select('"[Gmail]/All Mail"')
-            if sel_status != "OK":
-                mail.select("INBOX")
+            with _imap_session(imap_host, user, app_pw) as mail:
+                # Select [Gmail]/All Mail if available so codes filed into 'Careers/ATS Automated' are still read
+                sel_status, _ = mail.select('"[Gmail]/All Mail"')
+                if sel_status != "OK":
+                    mail.select("INBOX")
 
-            # Search recent emails from greenhouse or with 'verification code' / 'security code'
-            status, data = mail.search(None, '(OR FROM "greenhouse" SUBJECT "code")')
-            if status != "OK" or not data or not data[0]:
-                mail.logout()
-                continue
-
-            msg_ids = data[0].split()
-            # Check last 5 matching messages newest-first
-            for mid in reversed(msg_ids[-5:]):
-                res, msg_data = mail.fetch(mid, "(RFC822)")
-                if res != "OK" or not msg_data:
+                # Search recent emails from greenhouse or with 'verification code' / 'security code'
+                status, data = mail.search(None, '(OR FROM "greenhouse" SUBJECT "code")')
+                if status != "OK" or not data or not data[0]:
                     continue
-                for part in msg_data:
-                    if isinstance(part, tuple):
-                        msg = email.message_from_bytes(part[1])
-                        subj_raw = msg.get("Subject", "")
-                        subj_parts = decode_header(subj_raw)
-                        subj = "".join(
-                            (p.decode(enc or "utf-8", errors="ignore") if isinstance(p, bytes) else str(p))
-                            for p, enc in subj_parts
-                        )
-                        from_hdr = str(msg.get("From", "")).lower()
-                        if "greenhouse" not in from_hdr and "code" not in subj.lower() and "application" not in subj.lower():
-                            continue
 
-                        # Ignore emails older than max_age_sec so we never reuse a stale code
-                        date_hdr = msg.get("Date")
-                        if date_hdr and max_age_sec > 0:
-                            try:
-                                msg_dt = parsedate_to_datetime(date_hdr)
-                                age_sec = time.time() - msg_dt.timestamp()
-                                if age_sec > max_age_sec:
-                                    continue
-                            except Exception:
-                                pass
+                msg_ids = data[0].split()
+                # Check last 5 matching messages newest-first
+                for mid in reversed(msg_ids[-5:]):
+                    res, msg_data = mail.fetch(mid, "(RFC822)")
+                    if res != "OK" or not msg_data:
+                        continue
+                    for part in msg_data:
+                        if isinstance(part, tuple):
+                            msg = email.message_from_bytes(part[1])
+                            subj_raw = msg.get("Subject", "")
+                            subj_parts = decode_header(subj_raw)
+                            subj = "".join(
+                                (p.decode(enc or "utf-8", errors="ignore") if isinstance(p, bytes) else str(p))
+                                for p, enc in subj_parts
+                            )
+                            from_hdr = str(msg.get("From", "")).lower()
+                            if "greenhouse" not in from_hdr and "code" not in subj.lower() and "application" not in subj.lower():
+                                continue
 
-                        body = ""
-                        if msg.is_multipart():
-                            for sub in msg.walk():
-                                ctype = sub.get_content_type()
-                                if ctype in ("text/plain", "text/html"):
-                                    payload = sub.get_payload(decode=True)
-                                    if payload:
-                                        text_chunk = payload.decode(errors="ignore")
-                                        if ctype == "text/html":
-                                            text_chunk = re.sub(r"<[^>]+>", " ", text_chunk)
-                                        body += "\n" + text_chunk
-                        else:
-                            payload = msg.get_payload(decode=True)
-                            if payload:
-                                body = payload.decode(errors="ignore")
-                                body = re.sub(r"<[^>]+>", " ", body)
+                            # Ignore emails older than max_age_sec so we never reuse a stale code
+                            date_hdr = msg.get("Date")
+                            if date_hdr and max_age_sec > 0:
+                                try:
+                                    msg_dt = parsedate_to_datetime(date_hdr)
+                                    age_sec = time.time() - msg_dt.timestamp()
+                                    if age_sec > max_age_sec:
+                                        continue
+                                except Exception:
+                                    pass
 
-                        code = extract_8char_code_from_text(body)
-                        if code and code != _get_last_used_code():
-                            mark_code_used(code)
-                            mail.logout()
-                            return code
+                            body = ""
+                            if msg.is_multipart():
+                                for sub in msg.walk():
+                                    ctype = sub.get_content_type()
+                                    if ctype in ("text/plain", "text/html"):
+                                        payload = sub.get_payload(decode=True)
+                                        if payload:
+                                            text_chunk = payload.decode(errors="ignore")
+                                            if ctype == "text/html":
+                                                text_chunk = re.sub(r"<[^>]+>", " ", text_chunk)
+                                            body += "\n" + text_chunk
+                            else:
+                                payload = msg.get_payload(decode=True)
+                                if payload:
+                                    body = payload.decode(errors="ignore")
+                                    body = re.sub(r"<[^>]+>", " ", body)
 
-            mail.logout()
+                            code = extract_8char_code_from_text(body)
+                            if code and code != _get_last_used_code():
+                                mark_code_used(code)
+                                return code
+
         except Exception as e:
             print(f"[IMAP Code Fetcher] Error ({user}): {e}")
 
@@ -323,50 +349,46 @@ def organize_ats_inbox(label_name: str = "Careers/ATS Automated") -> dict:
     moved_count = 0
     starred_count = 0
     try:
-        conn = imaplib.IMAP4_SSL(imap_host, timeout=15)
-        if getattr(conn, "sock", None) is not None:
-            conn.sock.settimeout(15)
-        conn.login(user, app_pw)
-        for lbl in (label_name, "Careers/Action Needed"):
-            try:
-                conn.create(f'"{lbl}"')
-            except Exception:
-                pass
-        conn.select("INBOX")
-        for sender in ats_senders:
-            typ, data = conn.uid("SEARCH", None, f'(FROM "{sender}")')
-            if typ == "OK" and data and data[0]:
-                for uid in data[0].split():
-                    is_actionable = False
-                    try:
-                        htyp, hdata = conn.uid("FETCH", uid, "(BODY.PEEK[HEADER.FIELDS (SUBJECT FROM REPLY-TO)])")
-                        if htyp == "OK" and hdata and isinstance(hdata[0], tuple):
-                            hdr_msg = email.message_from_bytes(hdata[0][1])
-                            raw_s = hdr_msg.get("Subject", "")
-                            sparts = decode_header(raw_s)
-                            subj = "".join(
-                                (p.decode(enc or "utf-8", errors="ignore") if isinstance(p, bytes) else str(p))
-                                for p, enc in sparts
-                            ).lower()
-                            reply_to = (hdr_msg.get("Reply-To") or "").lower()
-                            has_human_reply = bool(reply_to) and not any(nr in reply_to for nr in ("no-reply", "noreply", "donotreply"))
-                            if any(ic in subj for ic in interview_cues) or has_human_reply or not any(rc in subj for rc in receipt_cues):
-                                is_actionable = True
-                    except Exception:
-                        pass
+        with _imap_session(imap_host, user, app_pw) as conn:
+            for lbl in (label_name, "Careers/Action Needed"):
+                try:
+                    conn.create(f'"{lbl}"')
+                except Exception:
+                    pass
+            conn.select("INBOX")
+            for sender in ats_senders:
+                typ, data = conn.uid("SEARCH", None, f'(FROM "{sender}")')
+                if typ == "OK" and data and data[0]:
+                    for uid in data[0].split():
+                        is_actionable = False
+                        try:
+                            htyp, hdata = conn.uid("FETCH", uid, "(BODY.PEEK[HEADER.FIELDS (SUBJECT FROM REPLY-TO)])")
+                            if htyp == "OK" and hdata and isinstance(hdata[0], tuple):
+                                hdr_msg = email.message_from_bytes(hdata[0][1])
+                                raw_s = hdr_msg.get("Subject", "")
+                                sparts = decode_header(raw_s)
+                                subj = "".join(
+                                    (p.decode(enc or "utf-8", errors="ignore") if isinstance(p, bytes) else str(p))
+                                    for p, enc in sparts
+                                ).lower()
+                                reply_to = (hdr_msg.get("Reply-To") or "").lower()
+                                has_human_reply = bool(reply_to) and not any(nr in reply_to for nr in ("no-reply", "noreply", "donotreply"))
+                                if any(ic in subj for ic in interview_cues) or has_human_reply or not any(rc in subj for rc in receipt_cues):
+                                    is_actionable = True
+                        except Exception:
+                            pass
 
-                    if is_actionable:
-                        conn.uid("STORE", uid, "+FLAGS", "(\\Flagged)")
-                        conn.uid("STORE", uid, "-FLAGS", "(\\Seen)")
-                        conn.uid("COPY", uid, '"Careers/Action Needed"')
-                        starred_count += 1
+                        if is_actionable:
+                            conn.uid("STORE", uid, "+FLAGS", "(\\Flagged)")
+                            conn.uid("STORE", uid, "-FLAGS", "(\\Seen)")
+                            conn.uid("COPY", uid, '"Careers/Action Needed"')
+                            starred_count += 1
 
-                    cp_res = conn.uid("COPY", uid, f'"{label_name}"')
-                    if cp_res[0] == "OK":
-                        conn.uid("STORE", uid, "+FLAGS", "(\\Deleted)")
-                        moved_count += 1
-        conn.expunge()
-        conn.logout()
+                        cp_res = conn.uid("COPY", uid, f'"{label_name}"')
+                        if cp_res[0] == "OK":
+                            conn.uid("STORE", uid, "+FLAGS", "(\\Deleted)")
+                            moved_count += 1
+            conn.expunge()
         return {"ok": True, "moved": moved_count, "starred": starred_count, "label": label_name, "account": user}
     except Exception as e:
         return {"ok": False, "moved": moved_count, "starred": starred_count, "error": str(e)}
@@ -415,91 +437,97 @@ def fetch_workday_verification_link_or_code(max_wait_seconds: int = 55, tenant_h
             return True
         return False
 
-    start_time = time.time()
-    while time.time() - start_time < max_wait_seconds:
-        # 1. Try Official Gmail Plugin CLI (OAuth2, reads across All Mail)
-        for cli in ("gmail", GMAIL_CLI_BIN):
-            try:
-                q_str = f"Verify your candidate account {tenant_slug}".strip() if tenant_slug else "Verify your candidate account"
-                proc = subprocess.run(
-                    [cli, "readonly", "read", q_str, "--max", "4"],
-                    capture_output=True,
-                    text=True,
-                    timeout=10,
-                )
-                if proc.returncode == 0 and proc.stdout:
-                    urls = re.findall(r'https?://[a-zA-Z0-9.-]*myworkday[a-zA-Z0-9.-]*/[^\s"\'<>]+', proc.stdout)
-                    for u in urls:
-                        u_clean = u.rstrip('.,)>]"\'')
-                        if any(k in u_clean.lower() for k in ("verify", "activate", "confirm", "token", "auth")) and _url_matches_tenant(u_clean):
-                            _record_used_url(u_clean)
-                            return {"type": "url", "value": u_clean}
-            except Exception:
-                pass
-
-        # 2. Poll Gmail IMAP ([Gmail]/All Mail and INBOX so organized emails are never missed)
-        if user and app_pw:
-            try:
-                conn = imaplib.IMAP4_SSL(imap_host, timeout=15)
-                if getattr(conn, "sock", None) is not None:
-                    conn.sock.settimeout(15)
-                conn.login(user, app_pw)
-                for mbox in ('"[Gmail]/All Mail"', "INBOX"):
-                    sel_st, _ = conn.select(mbox)
-                    if sel_st != "OK":
+    def _scan_imap(conn) -> Optional[dict]:
+        for mbox in ('"[Gmail]/All Mail"', "INBOX"):
+            sel_st, _ = conn.select(mbox)
+            if sel_st != "OK":
+                continue
+            typ, data = conn.search(None, '(OR FROM "workday" SUBJECT "Verify")')
+            if typ == "OK" and data and data[0]:
+                uids = data[0].split()
+                for uid in reversed(uids[-15:]):
+                    ftyp, fdata = conn.fetch(uid, '(BODY.PEEK[])')
+                    if ftyp != "OK" or not fdata or not isinstance(fdata[0], tuple):
                         continue
-                    typ, data = conn.search(None, '(OR FROM "workday" SUBJECT "Verify")')
-                    if typ == "OK" and data and data[0]:
-                        uids = data[0].split()
-                        for uid in reversed(uids[-15:]):
-                            ftyp, fdata = conn.fetch(uid, '(BODY.PEEK[])')
-                            if ftyp != "OK" or not fdata or not isinstance(fdata[0], tuple):
+                    msg = email.message_from_bytes(fdata[0][1])
+                    sender = (msg.get("From") or "").lower()
+                    subj = (msg.get("Subject") or "").lower()
+
+                    # Skip emails older than 24 hours
+                    date_hdr = msg.get("Date")
+                    if date_hdr:
+                        try:
+                            msg_dt = parsedate_to_datetime(date_hdr)
+                            if time.time() - msg_dt.timestamp() > 86400:
                                 continue
-                            msg = email.message_from_bytes(fdata[0][1])
-                            sender = (msg.get("From") or "").lower()
-                            subj = (msg.get("Subject") or "").lower()
+                        except Exception:
+                            pass
 
-                            # Skip emails older than 24 hours
-                            date_hdr = msg.get("Date")
-                            if date_hdr:
-                                try:
-                                    msg_dt = parsedate_to_datetime(date_hdr)
-                                    if time.time() - msg_dt.timestamp() > 86400:
-                                        continue
-                                except Exception:
-                                    pass
-
-                            if any(w in sender for w in ("workday", "myworkday", "myworkdayjobs")) or any(w in subj for w in ("verify", "workday", "activate", "confirm")):
-                                body = ""
-                                if msg.is_multipart():
-                                    for part in msg.walk():
-                                        ctype = part.get_content_type()
-                                        if ctype in ("text/plain", "text/html"):
-                                            payload = part.get_payload(decode=True)
-                                            if payload:
-                                                body += "\n" + payload.decode(errors="ignore")
-                                else:
-                                    payload = msg.get_payload(decode=True)
+                    if any(w in sender for w in ("workday", "myworkday", "myworkdayjobs")) or any(w in subj for w in ("verify", "workday", "activate", "confirm")):
+                        body = ""
+                        if msg.is_multipart():
+                            for part in msg.walk():
+                                ctype = part.get_content_type()
+                                if ctype in ("text/plain", "text/html"):
+                                    payload = part.get_payload(decode=True)
                                     if payload:
-                                        body = payload.decode(errors="ignore")
+                                        body += "\n" + payload.decode(errors="ignore")
+                        else:
+                            payload = msg.get_payload(decode=True)
+                            if payload:
+                                body = payload.decode(errors="ignore")
 
-                                urls = re.findall(r'https?://[a-zA-Z0-9.-]*myworkday[a-zA-Z0-9.-]*/[^\s"\'<>]+', body)
-                                for u in urls:
-                                    u_clean = u.rstrip('.,)>]"\'')
-                                    if any(k in u_clean.lower() for k in ("verify", "activate", "confirm", "token", "auth")) and _url_matches_tenant(u_clean):
-                                        _record_used_url(u_clean)
-                                        conn.logout()
-                                        return {"type": "url", "value": u_clean}
+                        urls = re.findall(r'https?://[a-zA-Z0-9.-]*myworkday[a-zA-Z0-9.-]*/[^\s"\'<>]+', body)
+                        for u in urls:
+                            u_clean = u.rstrip('.,)>]"\'')
+                            if any(k in u_clean.lower() for k in ("verify", "activate", "confirm", "token", "auth")) and _url_matches_tenant(u_clean):
+                                _record_used_url(u_clean)
+                                return {"type": "url", "value": u_clean}
 
-                                if not host_low or tenant_slug in sender or tenant_slug in body.lower():
-                                    m_code = re.search(r'\b(\d{6,8})\b', body)
-                                    if m_code:
-                                        conn.logout()
-                                        return {"type": "code", "value": m_code.group(1)}
-                conn.logout()
-            except Exception:
-                pass
-        time.sleep(3)
+                        if not host_low or tenant_slug in sender or tenant_slug in body.lower():
+                            m_code = re.search(r'\b(\d{6,8})\b', body)
+                            if m_code:
+                                return {"type": "code", "value": m_code.group(1)}
+        return None
+
+    conn = None  # one IMAP login for the whole wait instead of a fresh login every 3 s
+    start_time = time.time()
+    try:
+        while time.time() - start_time < max_wait_seconds:
+            # 1. Try Official Gmail Plugin CLI (OAuth2, reads across All Mail)
+            for cli in ("gmail", GMAIL_CLI_BIN):
+                try:
+                    q_str = f"Verify your candidate account {tenant_slug}".strip() if tenant_slug else "Verify your candidate account"
+                    proc = subprocess.run(
+                        [cli, "readonly", "read", q_str, "--max", "4"],
+                        capture_output=True,
+                        text=True,
+                        timeout=10,
+                    )
+                    if proc.returncode == 0 and proc.stdout:
+                        urls = re.findall(r'https?://[a-zA-Z0-9.-]*myworkday[a-zA-Z0-9.-]*/[^\s"\'<>]+', proc.stdout)
+                        for u in urls:
+                            u_clean = u.rstrip('.,)>]"\'')
+                            if any(k in u_clean.lower() for k in ("verify", "activate", "confirm", "token", "auth")) and _url_matches_tenant(u_clean):
+                                _record_used_url(u_clean)
+                                return {"type": "url", "value": u_clean}
+                except Exception:
+                    pass
+
+            # 2. Poll Gmail IMAP ([Gmail]/All Mail and INBOX so organized emails are never missed)
+            if user and app_pw:
+                try:
+                    if conn is None:
+                        conn = _imap_open(imap_host, user, app_pw)
+                    found = _scan_imap(conn)
+                    if found:
+                        return found
+                except Exception:
+                    _imap_close(conn)  # reconnect on the next poll
+                    conn = None
+            time.sleep(3)
+    finally:
+        _imap_close(conn)
     return None
 
 

@@ -819,5 +819,27 @@ class TestGoldenQAAndPlumbing(unittest.TestCase):
             want = next(o for o in opts if o.lower() in qe_mod._TZ_TOKENS[tz])
             self.assertEqual(ask("What time zone are you located in?", opts), want)
 
+    # --- 25. Record/background claims never default to Yes; military-spouse and associate-status come from the profile ---
+    def test_background_claims_default_to_no(self):
+        import persona
+        ask = lambda label, opts: self.qe.answer_question(
+            label=label, field_type="select", options=opts, company="Walmart", job_title="Senior Manager", required=True)
+        for label in (
+            "Do you currently have any pending criminal charges?*",
+            "Have you ever been found guilty of, or disciplined, terminated, or otherwise penalized by a regulator?",
+            "Were you referred to this position by a Walmart employee?*",
+            "Have you worked 2+ years at a top-tier consulting firm (McKinsey, Bain, BCG, or similar)?",
+            "Do you have any other employment (including Consultancy or Executive/Board of Director roles)?",
+        ):
+            self.assertEqual(ask(label, ["Yes", "No"]), "No", label)
+        self.assertEqual(ask("Do you meet the Preferred Qualifications for this role as specified in the job description?", ["Yes", "No"]), "Yes")
+        fam = str((self.qe.profile.get("eeo_demographics") or {}).get("veteran_spouse_or_family") or "").lower()
+        if not fam.startswith(("yes", "true", "i am")):
+            spouse = ["Yes - My Spouse/Partner is Active Duty", "Yes - My Spouse/Partner is a Veteran", "No"]
+            self.assertEqual(ask("Are you the Spouse/Partner of someone in the Uniformed Services of the United States?", spouse), "No")
+        if not any("walmart" in p for p in persona.prior_employers()):
+            status = ["Current associate", "Previous associate", "Never been an associate"]
+            self.assertEqual(ask("Please select your Walmart Associate Status/Affiliation:*", status), "Never been an associate")
+
 if __name__ == "__main__":
     unittest.main()

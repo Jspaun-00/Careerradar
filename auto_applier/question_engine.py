@@ -737,6 +737,31 @@ class QuestionEngine:
                 return options[0]
             return contact["state_full"]
 
+        # --- 2a. Military spouse/partner/dependent status (profile eeo_demographics.veteran_spouse_or_family) ---
+        if re.search(r"\b(?:spouse|partner|dependent|family member)\b", short_low) and re.search(
+            r"uniformed services|armed forces|military|active duty|service member|servicemember|veteran", low
+        ):
+            fam = str(eeo.get("veteran_spouse_or_family") or "").strip()
+            fam_yes = fam.lower().startswith(("yes", "true", "i am"))
+            if options:
+                if fam_yes:
+                    hit = self.match_option(fam, options)
+                    if hit:
+                        return hit
+                no_opt = next((o for o in options if re.match(r"\s*no\b", o.strip().lower()) or "not a military" in o.lower() or "not the spouse" in o.lower()), None)
+                return no_opt or next((o for o in options if _is_decline_option(o.strip().lower())), None) or ""
+            return "Yes" if fam_yes else "No"
+
+        # --- 2a2. "Associate status / affiliation with <company>" option lists: never / former / current from work history ---
+        if options and len(options) >= 2 and re.search(r"associate status|employment status with|affiliation|current or former (?:employee|associate)|relationship (?:to|with) (?:the company|us)", short_low):
+            never_opt = next((o for o in options if re.search(r"\bnever\b|\bnot (?:a |an )?(?:current|former|previous)\b|\bnone\b|have not (?:worked|been)|no (?:prior|previous) ", o.lower())), None)
+            if company_matches((company or "").lower()):
+                former = next((o for o in options if re.search(r"\b(?:former|previous|past)\b", o.lower())), None)
+                if former:
+                    return former
+            elif never_opt:
+                return never_opt
+
         # --- 2b. Country lists / other nationality / time zone (answers come from the profile's contact block) ---
         other_country_q = bool(_OTHER_COUNTRY_RE.search(low))
         if options and _looks_like_country_list(options):
@@ -2105,6 +2130,12 @@ class QuestionEngine:
                 "national guard", "reserves", "active duty", "ever held a security clearance",
                 "cuba", "iran", "syria", "north korea", "dprk", "pakistan", "crimea", "donetsk", "luhansk", "sudan", "belarus", "sanctioned", "embargoed",
                 "lgbtiq", "lgbtq", "caregiving", "neurodiverse", "health condition",
+                "spouse", "domestic partner", "dependent of", "uniformed services",
+                # factual claims about the candidate's record and background: never default them to Yes
+                "criminal", "pending charge", "charges", "arrested", "guilty", "misdemeanor", "disciplin", "terminated",
+                "served in", "serving in", "military", "armed forces",
+                "were you referred", "been referred", "referred by", "referred to this", "referral", "other employment", "engagements with", "board of directors", "shareholder",
+                "consulting firm", "investment bank", "manufacturing plant", "languages other than",
                 "tax credit", "wotc", "work opportunity", "snap benefits", "(snap", "food stamps", "tanf", "afdc",
                 "supplemental security", "unemployment", "vocational rehabilitation", "ticket to work",
                 "empowerment zone", "rural renewal", "targeted group"

@@ -1320,7 +1320,14 @@ class QuestionEngine:
             or ("with or without" in low and "accommodation" in low)
             or ("able to perform" in low and "accommodation" in low)
         )
-        if not is_essential_functions_q and ("accommodation" in low or "adjustments to the recruitment" in low or "adjustments we can make" in low):
+        # Only when the question itself is about accommodation, not a side note ("If you need an accommodation, we'll
+        # partner with you... Are you able to commit to the office on Anchor Days?")
+        _q_sentences = [x for x in re.split(r"(?<=[.!?])\s+", short_low) if x.strip()]
+        _last_q = next((x for x in reversed(_q_sentences) if x.strip().endswith("?")), _q_sentences[-1] if _q_sentences else short_low)
+        accommodation_is_the_question = "accommodation" in _last_q or not re.search(
+            r"\b(?:commit|office|offices|onsite|on-site|in person|in-person|relocat\w*|able to work|adhere|agree|acknowledge|confirm|available)\b", _last_q
+        )
+        if not is_essential_functions_q and accommodation_is_the_question and ("accommodation" in low or "adjustments to the recruitment" in low or "adjustments we can make" in low):
             if not options and any(w in low for w in ("if yes", "please describe", "please specify", "describe the", "specify the", "what accommodation", "details")):
                 return ""
             if options:

@@ -935,5 +935,15 @@ class TestGoldenQAAndPlumbing(unittest.TestCase):
             self.assertEqual(ask("Acme", "Program Manager"), "No")
             self.assertEqual(ask("Globex", "Program Manager"), "No")
 
+    # --- 29. An accommodation side note does not turn an office-attendance question into "do you need one?" ---
+    def test_accommodation_side_note(self):
+        yn = ["Yes", "No"]
+        anchor = ("We work from our offices on Mondays, Tuesdays, and Thursdays (Anchor Days). If you need an accommodation, "
+                  "we'll partner with you to find a solution. Are you able to commit to working from one of our offices on Anchor Days each week?*")
+        self.assertEqual(self.qe.answer_question(anchor, "select", yn, "Notion", "PM", True), "Yes")
+        for q in ("Do you require any accommodations during the interview process?",
+                  "If you require an accommodation to complete this application, please let us know. Do you need one?"):
+            self.assertEqual(self.qe.answer_question(q, "select", yn, "Acme", "PM", True), "No")
+
 if __name__ == "__main__":
     unittest.main()

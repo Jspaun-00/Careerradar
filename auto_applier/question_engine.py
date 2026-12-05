@@ -617,7 +617,8 @@ class QuestionEngine:
             return self.match_option(contact["state_full"], options) or self.match_option(contact["state"], options) if options else contact["state_full"]
         if is_text and ("city and state" in sl or "city, state" in sl) and any(w in sl for w in ("residence", "reside", "live", "based")):
             return f"{contact['city']}, {contact['state']}"
-        if is_text and sl in ("your location", "current location", "where are you located", "location (city, state)"):
+        if is_text and (sl in ("your location", "current location", "where are you located", "location (city, state)", "city of residence", "home location")
+                        or re.match(r"^what (?:location|city) do you (?:intend|plan) to work from$", sl)):
             return contact.get("location_string") or f"{contact['city']}, {contact['state']}"
         if "country" in sl and not _YN_LEAD.match(sl) and not any(w in sl for w in (
             "other", "citizen", "birth", "nationalit", "phone", "passport", "visa", "authori", "eligible", "sponsor", "legally", "permit"
@@ -627,6 +628,12 @@ class QuestionEngine:
             if options:
                 return _home_country_option(contact.get("country") or "United States", options)
             return contact.get("country") or "United States"
+
+        if prefs.get("is_us_citizen") and is_text and (sl in ("passport country", "country of citizenship", "citizenship")
+                                                      or re.match(r"^please list all countries of which you are a citizen", sl)):
+            return "United States"
+        if prefs.get("is_us_citizen") and options and sl in ("passport country", "country of citizenship", "citizenship"):
+            return _home_country_option("United States", options)
 
         # current / last employer, title, school
         if is_text and re.match(r"^(?:current\s*/\s*(?:last|most recent)|most recent|current or (?:last|most recent)|last) (?:company|employer)$", sl) or sl in ("where have you most recently worked", "where do you currently work"):
@@ -668,6 +675,8 @@ class QuestionEngine:
 
         # formalities: a required single choice, certifications of truth, camera on, drug-free workplace
         yn = len(opts_low) == 2 and "yes" in opts_low and "no" in opts_low
+        if field_type == "checkbox" and not any(opts_low) and re.search(r"^(?:.{0,200}\b)?i (?:confirm|agree|acknowledge|certify|attest)\b", sl):
+            return "Yes"
         if len(options) == 1 and opts_low[0] and re.search(r"\b(?:yes|agree|acknowledge|confirm|understand|accept|i have reviewed)", opts_low[0]):
             return options[0]
         if yn and re.search(r"\b(?:i certify|true and correct|true, complete|true and complete|accurate and complete)\b", low):

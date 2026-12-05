@@ -15,7 +15,7 @@ except ImportError:
     from playwright.sync_api import Page
 
 from email_code_fetcher import _load_env_vars
-from question_engine import QuestionEngine
+from question_engine import QuestionEngine, company_matches
 from self_healer import SelfHealer
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -1611,7 +1611,7 @@ class WorkdayFiller:
         # 2. Previous worker = Yes ONLY for Amazon/Boeing/employer-b/Employer C; No for all other companies
         try:
             comp_low = (company or "").strip().lower()
-            is_prior = any(emp in comp_low for emp in ("amazon", "aws", "boeing", "employer-b", "Employer C"))
+            is_prior = company_matches(comp_low)
             target_idx = 0 if is_prior else 1
             r_btn = page.locator("input[name='candidateIsPreviousWorker']").nth(target_idx)
             if r_btn.count() > 0:

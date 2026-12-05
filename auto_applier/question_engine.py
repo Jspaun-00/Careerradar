@@ -47,6 +47,18 @@ def earliest_start_date(fmt: str = "%m/%d/%Y") -> str:
     return future_dt.strftime(fmt)
 
 
+_PRIOR_EMPLOYER_PATTERNS = {
+    "amazon": r"\bamazon\b", "aws": r"\baws\b", "boeing": r"\bboeing\b",
+    "employer-b": r"\bemployer-b\b", "Employer C": r"\bEmployer C\b",
+}
+
+
+def company_matches(company: str, names=("amazon", "aws", "boeing", "employer-b", "Employer C")) -> bool:
+    """Whole-word match of a company name against prior employers ("Lawson" is not "aws")."""
+    comp_low = (company or "").lower()
+    return any(re.search(_PRIOR_EMPLOYER_PATTERNS[n], comp_low) for n in names)
+
+
 class QuestionEngine:
     """
     Deterministic + Heuristic + Canonical Narrative Question Engine.
@@ -1524,7 +1536,7 @@ class QuestionEngine:
                 )
             )
             is_current_contractor_q = "current contractor" in low or "currently working as a contractor" in low or "as a contract" in low or "provided services" in low
-            is_amazon_target = (not named_non_amazon) and (not is_current_contractor_q) and any(emp in comp_low for emp in ("amazon", "aws"))
+            is_amazon_target = (not named_non_amazon) and (not is_current_contractor_q) and company_matches(comp_low, ("amazon", "aws"))
             ans = "Yes" if is_amazon_target else "No"
             return self.match_option(ans, options) if options else ans
 
@@ -1566,7 +1578,7 @@ class QuestionEngine:
             comp_low = (company or "").strip().lower()
             named_other = any(other_co in low for other_co in ("alphabet", "google", "capital one", "deloitte", "pwc", "kpmg", "ernst", "deutsche telekom", "softbank", "authorized dealer", "northrop", "expedia", "anduril", "crowdstrike", "visa", "amgen", "adyen", "thomson reuters", "cushman", "t-mobile", "3m", "epic", "pricewaterhouse"))
             is_current_contractor_q = "current contractor" in low or "currently working as a contractor" in low or "as a contract" in low or "provided services" in low or "provide services" in low
-            is_prior_employer = (not named_other) and (not is_current_contractor_q) and any(emp in comp_low for emp in ("amazon", "aws", "boeing", "employer-b", "Employer C"))
+            is_prior_employer = (not named_other) and (not is_current_contractor_q) and company_matches(comp_low)
             ans = "Yes" if is_prior_employer else "No"
             return self.match_option(ans, options) if options else ans
 

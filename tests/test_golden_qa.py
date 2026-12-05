@@ -530,6 +530,15 @@ class TestGoldenQAAndPlumbing(unittest.TestCase):
         qe = self.qe
         self.assertEqual(qe.answer_question("What is your earliest available start date?"), expected)
 
+    # --- 15. A7: prior-employer detection is whole-word ("Lawson" does not contain employer "aws") ---
+    def test_prior_employer_match_is_whole_word(self):
+        from question_engine import company_matches
+        for c in ("Amazon", "Amazon Web Services (AWS)", "AWS", "The Boeing Company", "Employer B", "Employer C"):
+            self.assertTrue(company_matches(c), c)
+        for c in ("Lawson Products", "Dawson Logistics", "Hawsons", "Mohawk Industries", ""):
+            self.assertFalse(company_matches(c), c)
+        self.assertFalse(company_matches("Boeing", ("amazon", "aws")))
+
 
 if __name__ == "__main__":
     unittest.main()

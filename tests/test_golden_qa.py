@@ -945,5 +945,14 @@ class TestGoldenQAAndPlumbing(unittest.TestCase):
                   "If you require an accommodation to complete this application, please let us know. Do you need one?"):
             self.assertEqual(self.qe.answer_question(q, "select", yn, "Acme", "PM", True), "No")
 
+    # --- 30. "Have you worked at X?" with statement options: "No" is the single first-person negation ---
+    def test_no_maps_to_negative_statement(self):
+        dd = ["I am a previous employee", "I am a previous contractor", "I am a previous DoorDash Dasher", "I am a current contractor",
+              "I am a current DoorDash Dasher", "I am a current DoorDash employee", "I have not worked at DoorDash"]
+        self.assertEqual(self.qe.answer_question("Have you worked at DoorDash?*", "select", dd, "DoorDash", "TPM", True),
+                         "I have not worked at DoorDash")
+        self.assertEqual(self.qe.match_option("No", ["Current employee", "Former employee", "Never employed by Acme"]), "Never employed by Acme")
+        self.assertIsNone(self.qe.match_option("No", ["I have used it daily", "I have not used it", "I am not sure"]))
+
 if __name__ == "__main__":
     unittest.main()

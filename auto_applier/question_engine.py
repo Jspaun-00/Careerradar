@@ -479,6 +479,13 @@ class QuestionEngine:
                     or "neither" in low
                 ):
                     return raw
+            # Statement options ("I am a current employee" / ... / "I have not worked at DoorDash"): a "No" is the one
+            # option written as a first-person negation. Only when exactly one option reads that way.
+            _neg = [raw for raw, low in clean_opts if re.match(
+                r"^(?:i\s+(?:have|had|am|was|do|did)\s+(?:not|never)\b|i\s+(?:haven't|haven’t|hav\s*not|am\s+not|'m\s+not|’m\s+not|don't|don’t|didn't|didn’t|never)\b|"
+                r"i've\s+never\b|i’ve\s+never\b|i'm\s+not\b|i’m\s+not\b|never\b|not\s+(?:a\s+)?(?:current|former|previous|an?\s+)?\s*(?:employee|contractor|worked|employed)\b)", low)]
+            if len(_neg) == 1:
+                return _neg[0]
 
         # 3-6. EEO self-identification options (veteran, disability, gender, race): symmetric matchers in eeo_match.py
         _eeo_opts = list(clean_opts)

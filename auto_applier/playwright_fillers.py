@@ -956,11 +956,7 @@ class AutoApplierEngine:
             })
 
         # 2. Fill Standard Lever Profile Fields
-        portal_email = (
-            self.qe.profile["contact"].get("portal_email", "junk@example.com")
-            if self.qe.profile["contact"].get("use_junk_for_portals")
-            else self.qe.profile["contact"]["email"]
-        )
+        portal_email = self.qe.portal_email()
         standard_lever = [
             ("input[name='name']", "Full name", self.qe.profile["identity"]["full_name"]),
             ("input[name='email']", "Email", portal_email),
@@ -1560,11 +1556,7 @@ class AutoApplierEngine:
             })
 
         # 2. Fill Personal Information Shadow-DOM Inputs
-        portal_email = (
-            contact.get("portal_email", "junk@example.com")
-            if contact.get("use_junk_for_portals")
-            else contact["email"]
-        )
+        portal_email = self.qe.portal_email()
         sr_fields = [
             ("input#first-name-input", "First name", ident["first_name"]),
             ("input#last-name-input", "Last name", ident["last_name"]),

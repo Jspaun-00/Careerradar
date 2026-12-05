@@ -454,6 +454,16 @@ class QuestionEngine:
 
         return clean_opts[0][0] if len(clean_opts) == 1 else None
 
+    def portal_email(self) -> str:
+        """Email to type into ATS portals, honoring the dashboard's portal_email_mode (main / junk / careers)."""
+        contact = self.profile["contact"]
+        pmode = (contact.get("portal_email_mode") or "").lower()
+        if pmode == "careers":
+            return contact.get("careers_email", "user@example.com")
+        if pmode == "junk" or contact.get("use_junk_for_portals"):
+            return contact.get("portal_email", "junk@example.com")
+        return contact["email"]
+
     def answer_question(
         self,
         label: str,
@@ -587,12 +597,7 @@ class QuestionEngine:
             return self.match_option(ident["pronouns"], options) if options else ident["pronouns"]
 
         if fname in ("email", "_systemfield_email") or short_low in ("email", "email address", "e-mail"):
-            pmode = (contact.get("portal_email_mode") or "").lower()
-            if pmode == "careers":
-                return contact.get("careers_email", "user@example.com")
-            if pmode == "junk" or contact.get("use_junk_for_portals"):
-                return contact.get("portal_email", "junk@example.com")
-            return contact["email"]
+            return self.portal_email()
         if "country phone code" in short_low or "phone code" in short_low:
             if options:
                 for opt in options:

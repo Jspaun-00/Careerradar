@@ -603,6 +603,23 @@ class TestGoldenQAAndPlumbing(unittest.TestCase):
         self.assertEqual(len([f for f in report["fields_filled"] if f["field"] == "resume"]), 1)
         self.assertTrue(needs_cover)
 
+    # --- 18. A10: every portal-email path (incl. Lever / SmartRecruiters) honors "careers" mode ---
+    def test_portal_email_mode_careers_is_honored(self):
+        import copy
+        qe = QuestionEngine(memory_path=os.path.join(self._tmp.name, "qa_a10.json"))
+        qe.profile = copy.deepcopy(qe.profile)
+        c = qe.profile["contact"]
+        c.update({"email": "main@example.com", "careers_email": "careers@example.com",
+                  "portal_email": "junk@example.com", "use_junk_for_portals": False})
+        for mode, expected in (("careers", "careers@example.com"), ("junk", "junk@example.com"), ("main", "main@example.com")):
+            c["portal_email_mode"] = mode
+            self.assertEqual(qe.portal_email(), expected, mode)
+            self.assertEqual(qe.answer_question("Email", "text"), expected, mode)
+        import inspect, playwright_fillers
+        src = inspect.getsource(playwright_fillers.AutoApplierEngine)
+        self.assertNotIn('if contact.get("use_junk_for_portals")', src)
+        self.assertGreaterEqual(src.count("self.qe.portal_email()"), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

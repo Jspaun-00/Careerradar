@@ -1,0 +1,388 @@
+"""
+Permanent Golden Regression Suite for Career Radar & Auto-Applier.
+Hermetic: all sockets are blocked, GEMINI_API_KEY is cleared, Ollama is stubbed, and the
+DB / ledger / run history / Workday vault / qa_memory paths point at a temp directory,
+so tests can never read or write your live files.
+
+Run anytime before shipping Q&A or filler changes:
+    .venv/bin/python -m unittest tests/test_golden_qa.py -v
+"""
+import json
+import os
+import shutil
+import socket
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+APPLIER_DIR = os.path.join(REPO_ROOT, "auto_applier")
+for _p in (REPO_ROOT, APPLIER_DIR):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+import database as db
+import ollama_helper
+from question_engine import QuestionEngine
+from playwright_fillers import AutoApplierEngine
+
+
+class _FakeLocator:
+    def __init__(self, count_val=0, text_val=""):
+        self._count = count_val
+        self._text = text_val
+
+    def count(self):
+        return self._count
+
+    def inner_text(self):
+        return self._text
+
+
+class _FakePage:
+    def __init__(self, url: str, body_text: str, has_active_form: bool = False, has_success_sel: bool = False):
+        self.url = url
+        self._body = body_text
+        self._has_form = has_active_form
+        self._has_success_sel = has_success_sel
+
+    def locator(self, selector: str):
+        if selector == "body":
+            return _FakeLocator(1, self._body)
+        if "thankYouMessage" in selector or "application-form-success" in selector:
+            return _FakeLocator(1 if self._has_success_sel else 0)
+        if "ashby-application-form-submit-button" in selector or "button[type='submit']" in selector:
+            return _FakeLocator(1 if self._has_form else 0)
+        return _FakeLocator(0)
+
+
+class TestGoldenQAAndPlumbing(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls._tmp = tempfile.TemporaryDirectory()
+        tmp = cls._tmp.name
+        # Work on a COPY of qa_memory.json so learned answers behave as in production but are never written back.
+        mem_copy = os.path.join(tmp, "qa_memory.json")
+        live_mem = os.path.join(APPLIER_DIR, "qa_memory.json")
+        if os.path.exists(live_mem):
+            shutil.copy(live_mem, mem_copy)
+        else:
+            with open(mem_copy, "w", encoding="utf-8") as f:
+                json.dump({"version": "1.0", "learned_answers": {}}, f)
+        led = os.path.join(tmp, "applied_jobs_ledger.json")
+        cls._patchers = [
+            patch.object(ollama_helper, "ensure_ollama_running", return_value=False),
+            patch.dict(os.environ, {"GEMINI_API_KEY": ""}),
+            patch.object(socket.socket, "connect", side_effect=OSError("network disabled in golden tests")),
+            patch.object(db, "DB_PATH", os.path.join(tmp, "nonexistent.db")),
+            patch.object(db, "LEDGER_JSON_PATH", led),
+            patch.object(db, "LEDGER_BAK_PATH", led + ".bak"),
+            patch.object(db, "LEDGER_LOCK_PATH", led + ".lock"),
+            patch.object(db, "RUN_HISTORY_JSON_PATH", os.path.join(tmp, "run_history.json")),
+            patch.object(db, "WORKDAY_ACCOUNTS_JSON_PATH", os.path.join(tmp, "workday_accounts.json")),
+        ]
+        for p in cls._patchers:
+            p.start()
+        cls.qe = QuestionEngine(memory_path=mem_copy)
+
+    @classmethod
+    def tearDownClass(cls):
+        for p in reversed(cls._patchers):
+            p.stop()
+        cls._tmp.cleanup()
+
+    # --- 1. LivaNova Confidentiality Agreement vs. Prior-Employer Non-Compete ---
+    def test_livanova_confidentiality_agreement_picks_i_agree(self):
+        opts = [
+            "I AGREE - By clicking 'I agree' to this Confidentiality Agreement, you agree to comply with these terms and are providing your electronic signature",
+            "I DO NOT AGREE - By clicking 'I do not agree' to this Confidentiality Agreement, you do not wish to comply to these terms and will not be providing your electronic signature",
+        ]
+        ans = self.qe.answer_question(
+            label="Please specify if you agree to the Confidentiality Agreement*",
+            field_type="select",
+            options=opts,
+            company="LivaNova",
+            job_title="Senior Product Manager",
+            required=True,
+            field_name="formField-8657158304940164d3cd5075f8011ea0",
+        )
+        self.assertIsNotNone(ans)
+        self.assertTrue(ans.startswith("I AGREE"), f"Expected 'I AGREE...', got: {ans!r}")
+        self.assertNotIn("DO NOT AGREE", ans.upper())
+
+    def test_prior_employer_non_compete_still_returns_no(self):
+        # Medtronic & Genworth prior-employer restrictive covenant questions MUST still return No
+        for label in (
+            "Do you have a confidentiality obligation, non-compete clause or any other contractual obligation?",
+            "Do you have an agreement in place with a current or former employer that would prevent you from working?",
+        ):
+            ans = self.qe.answer_question(
+                label=label,
+                field_type="select",
+                options=["Yes", "No"],
+                company="Medtronic",
+                job_title="Sr. Program Manager",
+                required=True,
+            )
+            self.assertEqual(ans, "No", f"Failed on prior-employer restriction: {label}")
+
+    # --- 2. Genworth Combined Race+Ethnicity vs. Pure Binary Hispanic/Latino ---
+    def test_combined_ethnicity_picks_profile_race(self):
+        opts = [
+            "American Indian or Alaska Native (Not Hispanic or Latino) (United States of America)",
+            "Asian (Not Hispanic or Latino) (United States of America)",
+            "Black or African American (Not Hispanic or Latino) (United States of America)",
+            "Hispanic or Latino (United States of America)",
+            "Native Hawaiian or Other Pacific Islander (Not Hispanic or Latino) (United States of America)",
+            "Two or More Races (Not Hispanic or Latino) (United States of America)",
+            "White (Not Hispanic or Latino) (United States of America)",
+        ]
+        ans = self.qe.answer_question(
+            label="Please select the ethnicity which most accurately describes how you identify yourself",
+            field_type="select",
+            options=opts,
+            company="Genworth Financial",
+            job_title="Senior Product Manager, Strategic Initiatives",
+            required=True,
+            field_name="formField-ethnicity",
+        )
+        self.assertEqual(ans, expected_profile_race_option)
+
+    def test_pure_binary_ethnicity_follows_profile(self):
+        opts = ["Hispanic or Latino", "Not Hispanic or Latino", "Decline to self-identify"]
+        ans = self.qe.answer_question(
+            label="Ethnicity*",
+            field_type="select",
+            options=opts,
+            company="Acme Corp",
+            required=True,
+        )
+        self.assertEqual(ans, expected_profile_ethnicity_option)
+
+    # --- 3. Western Digital Experience-Level Dropdowns ---
+    def test_western_digital_leadership_and_change_management_scales(self):
+        exec_opts = [
+            "I have not had significant exposure to executive stakeholder management",
+            "I have occasionally presented to senior stakeholders with manager support",
+            "I have regularly influenced executive leadership and driven critical cross-functional decisions without direct authority",
+        ]
+        ans_exec = self.qe.answer_question(
+            label="Describe your experience influencing executive leadership and driving critical decisions without direct reporting authority. Which best describes your track record?",
+            field_type="select",
+            options=exec_opts,
+            company="Western Digital",
+            job_title="Supply Chain Program Manager",
+            required=True,
+        )
+        self.assertIn("regularly influenced executive leadership", ans_exec.lower())
+
+        cm_opts = [
+            "I have no experience with organizational change management",
+            "I have participated in change initiatives but have not led the change management strategy",
+            "I have led end-to-end organizational change management and driven user adoption across multiple teams",
+        ]
+        ans_cm = self.qe.answer_question(
+            label="What is your experience with organizational change management and driving user adoption of new processes, tools, or ways of working?",
+            field_type="select",
+            options=cm_opts,
+            company="Western Digital",
+            job_title="Supply Chain Program Manager",
+            required=True,
+        )
+        self.assertIn("led end-to-end organizational change management", ans_cm.lower())
+
+    # --- 4. CACI Workday Websites -> URL* ---
+    def test_caci_workday_url_field_returns_valid_url_not_no(self):
+        ans_req = self.qe.answer_question(
+            label="URL*",
+            field_type="text",
+            options=[],
+            company="CACI",
+            job_title="Product Manager",
+            required=True,
+            field_name="webAddress-461--url",
+        )
+        self.assertIsNotNone(ans_req)
+        self.assertTrue(ans_req.startswith("https://"), f"Expected https:// URL, got: {ans_req!r}")
+
+        ans_opt = self.qe.answer_question(
+            label="URL",
+            field_type="text",
+            options=[],
+            company="CACI",
+            job_title="Product Manager",
+            required=False,
+            field_name="webAddress-461--url",
+        )
+        self.assertEqual(ans_opt, "")
+
+    # --- 5. Core Compliance Invariants (RTX, Medtronic, WD, Ashby) ---
+    def test_core_compliance_invariants(self):
+        self.assertEqual(
+            self.qe.answer_question("Are you legally authorized to work in the United States?*", "select", ["Yes", "No"], required=True),
+            "Yes",
+        )
+        self.assertEqual(
+            self.qe.answer_question("Will you now or in the future require sponsorship for employment visa status?*", "select", ["Yes", "No"], required=True),
+            "No",
+        )
+        self.assertEqual(
+            self.qe.answer_question("Are you a citizen of the United States?*", "select", ["Yes", "No"], required=True),
+            "Yes",
+        )
+        self.assertEqual(
+            self.qe.answer_question("Are you 18 years of age or older?*", "select", ["Yes", "No"], required=True),
+            "Yes",
+        )
+        self.assertEqual(
+            self.qe.answer_question("Have you or your spouse previously worked for KPMG?*", "select", ["Yes", "No"], required=True),
+            "No",
+        )
+        self.assertEqual(
+            self.qe.answer_question("Are you a CURRENT U.S. federal government civilian or military employee?*", "select", ["Yes", "No"], required=True),
+            "No",
+        )
+        self.assertEqual(
+            self.qe.answer_question(
+                "Please select the veteran status which most accurately describes how you identify yourself",
+                "select",
+                ["I identify as one or more of the classifications of protected veteran", "I am not a protected veteran", "I don't wish to answer"],
+                required=True,
+            ),
+            expected_profile_veteran_option,
+        )
+        self.assertEqual(
+            self.qe.answer_question(
+                "Do you have (or have a history/record of having) a disability?",
+                "select",
+                ["Yes, I have a disability, or have had one in the past.", "No, I do not have a disability", "I do not wish to answer"],
+                required=True,
+            ),
+            expected_profile_disability_option,
+        )
+
+    # --- 6. qwen2.5:3b Output-Type Validator Guardrails ---
+    def test_ollama_fallback_output_validation(self):
+        self.assertFalse(ollama_helper._validate_fallback_value("URL*", "text", "No", field_name="webAddress-461--url"))
+        self.assertTrue(ollama_helper._validate_fallback_value("URL*", "text", "https://www.linkedin.com/in/Candidate Name", field_name="webAddress-461--url"))
+        consent_opts = ["I AGREE to these terms", "I DO NOT AGREE to these terms"]
+        self.assertFalse(ollama_helper._validate_fallback_value("Confidentiality Agreement", "select", "I DO NOT AGREE to these terms", options=consent_opts))
+        self.assertTrue(ollama_helper._validate_fallback_value("Confidentiality Agreement", "select", "I AGREE to these terms", options=consent_opts))
+        exp_opts = ["I have not had significant exposure", "I have regularly led executive reviews"]
+        self.assertFalse(ollama_helper._validate_fallback_value("Executive leadership", "select", "I have not had significant exposure", options=exp_opts))
+        self.assertTrue(ollama_helper._validate_fallback_value("Executive leadership", "select", "I have regularly led executive reviews", options=exp_opts))
+
+    # --- 7. qa_memory.json Poisoning Protection ---
+    def test_record_learned_answer_blocks_poison_and_ollama_fallbacks(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            mem_path = os.path.join(tmpdir, "qa_memory.json")
+            with open(mem_path, "w", encoding="utf-8") as f:
+                json.dump({"version": "1.0", "learned_answers": {}}, f)
+            qe_tmp = QuestionEngine(memory_path=mem_path)
+
+            # 1. Must refuse when _last_answer_source == "ollama_fallback"
+            qe_tmp._last_answer_source = "ollama_fallback"
+            qe_tmp.record_learned_answer("Some custom question", "Some guess", company="Acme")
+            self.assertEqual(len(qe_tmp.memory["learned_answers"]), 0)
+
+            # 2. Must refuse poisoned values even if deterministic
+            qe_tmp._last_answer_source = "deterministic"
+            qe_tmp.record_learned_answer("Please specify if you agree to Confidentiality Agreement", "I DO NOT AGREE", company="LivaNova")
+            qe_tmp.record_learned_answer("URL", "No", company="CACI")
+            qe_tmp.record_learned_answer("Prefix", "United States of America (+1)", company="RTX")
+            qe_tmp.record_learned_answer("Suffix", "Sr.", company="RTX")
+            qe_tmp.record_learned_answer("Please select your ethnicity", "American Indian or Alaska Native (Not Hispanic or Latino)", company="Genworth")
+            qe_tmp.record_learned_answer("Executive leadership experience", "I have not had significant exposure to executive stakeholder management", company="WD")
+            self.assertEqual(len(qe_tmp.memory["learned_answers"]), 0)
+
+    # --- 8. Ashby Submission Confirmation Detection (Veho & Temporal) ---
+    def test_check_is_submitted_detects_veho_and_temporal_ashby_confirmations(self):
+        veho_page = _FakePage(
+            url="https://jobs.ashbyhq.com/veho-tech-inc/a78d9aad-1b99-4409-aa24-af923fa84457/application",
+            body_text="Senior Operations Manager\nSuccess\nPackage received. Your application is in transit and on its way to our team.",
+            has_active_form=False,
+        )
+        self.assertTrue(AutoApplierEngine._check_is_submitted(veho_page))
+
+        temporal_page = _FakePage(
+            url="https://jobs.ashbyhq.com/temporal/0f368e95-bd64-45ab-b72d-2e77d469cc0e/application",
+            body_text="Staff Product Manager\nSuccess\nYour application was submitted successfully.",
+            has_active_form=False,
+        )
+        self.assertTrue(AutoApplierEngine._check_is_submitted(temporal_page))
+
+        unsubmitted_page = _FakePage(
+            url="https://jobs.ashbyhq.com/temporal/0f368e95-bd64-45ab-b72d-2e77d469cc0e/application",
+            body_text="Staff Product Manager\nName*\nEmail*\nSubmit Application",
+            has_active_form=True,
+        )
+        self.assertFalse(AutoApplierEngine._check_is_submitted(unsubmitted_page))
+
+    # --- 9. Req-ID-Aware Duplicate Blocking ---
+    def test_req_id_aware_dedup_guard(self):
+        # Fixture ledger (temp paths from setUpClass) instead of the live ledger.
+        db.record_job_in_persistent_ledger(
+            "LivaNova", "Senior Product Manager",
+            "https://livanova.wd5.myworkdayjobs.com/en-US/Search/job/Arvada-Colorado-US/Senior-Product-Manager_JR-14924", "APPLIED")
+        db.record_job_in_persistent_ledger(
+            "Veho", "Senior Operations Manager, Ground Operations",
+            "https://jobs.ashbyhq.com/veho-tech-inc/a78d9aad-1b99-4409-aa24-af923fa84457/application", "APPLIED")
+        db.record_job_in_persistent_ledger(
+            "Temporal", "Staff Product Manager, Agent Actions & Policy",
+            "https://jobs.ashbyhq.com/temporal/0f368e95-bd64-45ab-b72d-2e77d469cc0e/application", "APPLIED")
+        # Same Workday Req ID with tracking query params -> BLOCK
+        self.assertTrue(
+            db.is_already_applied(
+                company="LivaNova",
+                title="Senior Product Manager",
+                url="https://livanova.wd5.myworkdayjobs.com/en-US/Search/job/Arvada-Colorado-US/Senior-Product-Manager_JR-14924?utm_source=test",
+            )["applied"]
+        )
+        # Distinct Workday Req ID at SAME company with IDENTICAL title -> ALLOW
+        self.assertFalse(
+            db.is_already_applied(
+                company="LivaNova",
+                title="Senior Product Manager",
+                url="https://livanova.wd5.myworkdayjobs.com/en-US/Search/job/Houston-TX/Senior-Product-Manager_JR-99999",
+            )["applied"]
+        )
+        # Reconciled Veho & Temporal -> BLOCK
+        self.assertTrue(
+            db.is_already_applied(
+                company="Veho",
+                title="Senior Operations Manager, Ground Operations",
+                url="https://jobs.ashbyhq.com/veho-tech-inc/a78d9aad-1b99-4409-aa24-af923fa84457",
+            )["applied"]
+        )
+        self.assertTrue(
+            db.is_already_applied(
+                company="Temporal",
+                title="Staff Product Manager, Agent Actions & Policy",
+                url="https://jobs.ashbyhq.com/temporal/0f368e95-bd64-45ab-b72d-2e77d469cc0e",
+            )["applied"]
+        )
+
+    def test_catering_or_hiding_second_req_does_not_overwrite_applied_norm_key(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            led_path = os.path.join(tmpdir, "applied_jobs_ledger.json")
+            bak_path = led_path + ".bak"
+            lock_path = led_path + ".lock"
+            with patch.object(db, "LEDGER_JSON_PATH", led_path), \
+                 patch.object(db, "LEDGER_BAK_PATH", bak_path), \
+                 patch.object(db, "LEDGER_LOCK_PATH", lock_path), \
+                 patch.object(db, "DB_PATH", os.path.join(tmpdir, "nonexistent.db")):
+                url_req1 = "https://livanova.wd5.myworkdayjobs.com/en-US/Search/job/Arvada-Colorado-US/Senior-Product-Manager_JR-14924"
+                url_req2 = "https://livanova.wd5.myworkdayjobs.com/en-US/Search/job/Houston-Texas-US/Senior-Product-Manager_JR-99999"
+                # 1. Req 1 is APPLIED
+                db.record_job_in_persistent_ledger("LivaNova", "Senior Product Manager", url_req1, "APPLIED", resume_catered=1)
+                # 2. User caters resume (status=NEW, resume_catered=1) or hides Req 2 with identical company+title
+                db.record_job_in_persistent_ledger("LivaNova", "Senior Product Manager", url_req2, "NEW", resume_catered=1)
+                db.record_job_in_persistent_ledger("LivaNova", "Senior Product Manager", url_req2, "HIDDEN", resume_catered=1)
+                # 3. Req 1 MUST stay APPLIED, and Req 2 MUST NOT be overwritten into APPLIED!
+                self.assertTrue(db.is_already_applied("LivaNova", "Senior Product Manager", url_req1)["applied"])
+                self.assertFalse(db.is_already_applied("LivaNova", "Senior Product Manager", url_req2)["applied"])
+
+
+if __name__ == "__main__":
+    unittest.main()

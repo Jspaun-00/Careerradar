@@ -1028,6 +1028,14 @@ class TestGoldenQAAndPlumbing(unittest.TestCase):
         hit = correspondence.match_application("Acme Recruiting", "greenhouse-mail.io", "Your Program Manager application", apps)
         self.assertTrue(hit and hit["title_named"])
         self.assertIsNone(correspondence.match_application("Globex", "globex.com", "Hello", apps))
+        # ATS platform senders: the employer is the address prefix, never the platform's name
+        wd = [{"company": c, "title": "", "norm": correspondence.norm_company(c)} for c in ("Workday", "Q2", "T. Rowe Price")]
+        self.assertEqual(correspondence.match_application("Workday Notification – Action May Be Required", "myworkday.com",
+                                                          "A Task Awaits You", wd, from_local="q2ebanking")["company"], "Q2")
+        self.assertEqual(correspondence.match_application("Workday_Notify troweprice", "myworkday.com", "Thank you",
+                                                          wd, from_local="troweprice")["company"], "T. Rowe Price")
+        self.assertEqual(cl("Northrop Grumman Application Experience Survey", "thank you for applying")[0], "other")
+        self.assertEqual(cl("Thank you for applying to Headway", "we have received your application. steps: a take home assignment")[0], "received")
         store = os.path.join(self._tmp.name, "corr_35.json")
         msg = lambda d, cat: {"date": d, "company": "Acme Corp", "title": "", "category": cat, "subject": cat, "cue": ""}
         atomic_write_json(store, {"messages": {"1": msg("2026-10-01T00:00:00+00:00", "received"), "2": msg("2026-10-05T00:00:00+00:00", "rejected"),

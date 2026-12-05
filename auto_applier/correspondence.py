@@ -66,7 +66,7 @@ CATEGORIES: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
                   "application was received", "application was submitted", "application has been submitted", "we've received",
                   "we have received", "thank you for your application", "thanks for your application", "thank you for your interest",
                   "application received", "application confirmation", "successfully applied", "successfully submitted",
-                  "is in transit", "on its way", "we review every application", "will reach out if")),
+                  "is in transit", "on its way", "we review every application", "will reach out if", "is complete!")),
 )
 # Interview cues inside conditional receipt boilerplate ("if your background matches, we'll reach out to schedule an
 # interview") are not interviews. Only counted when the subject says so, or no receipt cue is present.
@@ -116,6 +116,8 @@ def classify(subject: str, body: str) -> Tuple[str, str]:
     """(category, deciding phrase). Category 'other' when nothing matches."""
     subj = (subject or "").lower()
     text = f"{subj} {(body or '').lower()}"
+    if re.search(r"\b(?:love your feedback|survey about|candidate experience survey|application experience)\b", subj) and "eeo" not in subj:
+        return "other", ""  # satisfaction surveys are not replies about the application
     received_cue = next((c for c in dict(CATEGORIES)["received"] if c in text), None)
     for cat, cues in CATEGORIES:
         if cat == "action":  # requests always say so in the subject; receipts mention "complete your application" in passing
@@ -128,6 +130,8 @@ def classify(subject: str, body: str) -> Tuple[str, str]:
             continue
         if cat == "interview" and received_cue and not any(w in subj for w in ("interview", "schedule", "invitation", "next step", "availability", "call")):
             continue  # "we'll reach out to schedule an interview if..." inside a receipt
+        if cat == "assessment" and received_cue and not any(w in subj for w in ("assessment", "challenge", "assignment", "test", "hackerrank", "codesignal", "hirevue")):
+            continue  # a receipt that describes the hiring process ("...then a take home assignment...")
         if cat == "rejected" and cue == "unfortunately" and not re.search(
                 r"unfortunately[^.]{0,160}\b(?:not|won't|will not|unable|other candidates|decided|move forward|filled|another candidate|direction|better fit|closely)", text):
             continue  # "unfortunately" about something else (an outage, a delay)
@@ -141,31 +145,51 @@ def applied_companies(ledger_path: str = LEDGER_PATH) -> List[Dict[str, str]]:
     for e in (led.get("by_norm_key") or {}).values():
         if str(e.get("status") or "APPLIED").upper() != "APPLIED":
             continue
-        n = norm_company(e.get("company") or "")
-        if len(n) < 2:
-            continue
-        out.append({"company": e.get("company") or "", "title": e.get("title") or "", "norm": n})
-        seen.add(n)
+        company = e.get("company") or ""
+        # "RTX (Raytheon)" / "Salesforce (Tableau)": the whole name and each part identify the employer
+        names = [company] + [x for x in re.split(r"[()]", company) if x.strip() and x.strip() != company]
+        for nm in names:
+            n = norm_company(nm)
+            if len(n) < 2 or (n, e.get("title")) in seen:
+                continue
+            out.append({"company": company, "title": e.get("title") or "", "norm": n})
+            seen.add((n, e.get("title")))
     return out
 
 
-def match_application(from_name: str, from_domain: str, subject: str, apps: List[Dict[str, str]]) -> Optional[Dict[str, str]]:
-    """The application a message is about: company named in the sender, sender domain or subject (whole words).
-    Several roles at one company: the one whose title appears in the subject, else the company's first."""
+# Words ATS platforms put in sender names ("Workday Notification – Action May Be Required", "RS.Workday medtronic"):
+# they name the platform, not the employer, so they never identify a company.
+_PLATFORM_WORDS = re.compile(r"\b(?:workday|greenhouse|lever|ashby|icims|smartrecruiters|taleo|jobvite|successfactors|eightfold|"
+                             r"notifications?|notify|action|may|be|required|no reply|noreply|do not reply|rs)\b", re.I)
+
+
+def match_application(from_name: str, from_domain: str, subject: str, apps: List[Dict[str, str]],
+                      from_local: str = "") -> Optional[Dict[str, Any]]:
+    """The application a message is about, scored by evidence:
+    3 = the employer's own domain, or the employer prefix of an ATS address (q2ebanking@myworkday.com);
+    2 = the employer named in the sender name (platform words removed);
+    1 = the employer named in the subject.
+    Several roles at one company: +2 for the one whose title appears in the subject."""
     dom = (from_domain or "").lower()
     dom_root = dom.split(".")[-2] if dom.count(".") >= 1 else dom
-    hay_from = norm_company(from_name)
+    on_ats = any(x in dom for x in _ATS_DOMAINS)
+    local = re.sub(r"[^a-z0-9]", "", (from_local or "").lower())
+    hay_from = norm_company(_PLATFORM_WORDS.sub(" ", from_name or ""))
+    from_tokens = set(hay_from.split())
     hay_subj = norm_company(subject)
-    best: Optional[Dict[str, str]] = None
+    best: Optional[Dict[str, Any]] = None
     best_score = 0
     for a in apps:
         n = a["norm"]
         rx = r"\b" + re.escape(n) + r"\b"
         squeezed = n.replace(" ", "")
         score = 0
-        if dom not in _FREEMAIL and not any(x in dom for x in _ATS_DOMAINS) and len(squeezed) >= 3 and (squeezed == dom_root or dom_root.startswith(squeezed)):
+        if dom not in _FREEMAIL and not on_ats and len(squeezed) >= 3 and (squeezed == dom_root or dom_root.startswith(squeezed)):
             score = 3
-        elif re.search(rx, hay_from):
+        elif on_ats and len(squeezed) >= 2 and local and local not in ("noreply", "donotreply", "notifications", "no") and (
+                local == squeezed or (local.startswith(squeezed) and (len(squeezed) >= 4 or not local[len(squeezed):len(squeezed) + 1].isdigit()))):
+            score = 3
+        elif hay_from and (re.search(rx, hay_from) or (len(squeezed) >= 4 and squeezed in from_tokens)):
             score = 2
         elif len(n) >= 4 and re.search(rx, hay_subj):
             score = 1
@@ -234,7 +258,7 @@ def scan(days: int = 45, max_per_account: int = 1500, store_path: str = STORE_PA
                             name, addr = parseaddr(_decode(h.get("From")))
                             dom = addr.split("@")[-1].lower() if "@" in addr else ""
                             subj = _decode(h.get("Subject"))
-                            app = match_application(name, dom, subj, apps)
+                            app = match_application(name, dom, subj, apps, from_local=addr.split("@")[0] if "@" in addr else "")
                             # weak matches (company only named in subject/sender) must also look like hiring mail
                             if not app or not uid_m or (app["score"] < 3 and not _HIRING_RX.search(f"{subj} {name}")):
                                 continue

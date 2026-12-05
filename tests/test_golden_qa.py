@@ -833,6 +833,16 @@ class TestGoldenQAAndPlumbing(unittest.TestCase):
         ):
             self.assertEqual(ask(label, ["Yes", "No"]), "No", label)
         self.assertEqual(ask("Do you meet the Preferred Qualifications for this role as specified in the job description?", ["Yes", "No"]), "Yes")
+        # named-acronym experience/certification claims must appear in the candidate's record; current role must match
+        import question_engine as qe_mod
+        corpus = qe_mod._candidate_corpus(self.qe.profile)
+        for acr in ("GRC", "TPRM", "PMP"):
+            if acr.lower() not in corpus:
+                self.assertEqual(ask(f"Do you have {acr} experience?", ["Yes", "No"]), "No", acr)
+        cur = str((self.qe.profile.get("current_employment") or {}).get("title") or "").lower()
+        if "product manager" not in cur:
+            self.assertEqual(ask("Are you currently working as a Product Manager for an external platform?", ["Yes", "No"]), "No")
+        self.assertEqual(ask("Do you have experience leading high-performing CS or operations teams?", ["Yes", "No"]), "Yes")
         # residency questions are answered from the profile's location, never the polar-question default
         for place in ("Mainland China", "any European Country, the United Kingdom, Argentina, Brazil, Switzerland or Turkey"):
             self.assertEqual(ask(f"Are you a resident of {place}?", ["Yes", "No"]), "No", place)

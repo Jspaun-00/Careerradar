@@ -130,6 +130,30 @@ _US_STATE_TZ = {
 }
 
 
+_COMMON_ACRONYMS = {"US", "USA", "U", "S", "UK", "EU", "AI", "ML", "IT", "HR", "PM", "TPM", "OR", "AND", "I", "A", "II", "III", "IV", "LLC", "INC", "CEO", "VP", "KPI", "KPIS", "OKR", "OKRS", "B2B", "B2C", "SAAS", "API", "APIS", "PST", "EST", "CST", "NYC", "SF", "LA", "DC", "TX", "CA", "NY", "WA", "CO",
+                     "BI", "CS", "CX", "UX", "UI", "PMO", "QA", "QBR", "QBRS", "GTM", "ROI", "SOP", "SOPS", "SLA", "SLAS", "CRM", "P&L", "PNL"}
+_CORPUS_CACHE: Dict[str, Any] = {}
+
+
+def _candidate_corpus(profile: Dict[str, Any]) -> str:
+    """Lower-cased text of everything the candidate has documented: profile, STAR stories, knowledge bank."""
+    try:
+        mt = os.path.getmtime(STAR_STORIES_PATH) if os.path.exists(STAR_STORIES_PATH) else 0
+    except OSError:
+        mt = 0
+    key = f"{id(profile)}:{mt}"
+    if _CORPUS_CACHE.get("key") != key:
+        parts = [json.dumps(profile)]
+        try:
+            with open(STAR_STORIES_PATH, "r", encoding="utf-8") as f:
+                parts.append(f.read())
+        except Exception:
+            pass
+        parts.append(str(persona.private("knowledge_bank_text") or ""))
+        _CORPUS_CACHE.update(key=key, text=" ".join(parts).lower())
+    return _CORPUS_CACHE["text"]
+
+
 class QuestionEngine:
     """
     Deterministic + Heuristic + Canonical Narrative Question Engine.
@@ -2168,6 +2192,26 @@ class QuestionEngine:
                 "empowerment zone", "rural renewal", "targeted group"
             )
             ans = "No" if any(nc in low for nc in neg_cues) else "Yes"
+            if ans == "Yes":
+                # "Are you currently working as a <role>?": compare with the current title
+                m_role = re.match(r"are you currently (?:working|employed|serving) as an? ([a-z][a-z /&-]{2,40}?)(?:\s+(?:for|at|in|on|with)\b|[?,(]|$)", short_low)
+                if m_role:
+                    cur_title = str((curr or {}).get("title") or "").lower()
+                    ans = "Yes" if m_role.group(1).strip() in cur_title else "No"
+                # "Do you have GRC / TPRM / SOX experience?": named acronyms must appear somewhere in the candidate's record
+                elif re.search(r"\b(?:experience|familiar|knowledge|background|exposure|worked with|used|certifi\w*|certified|licen[sc]\w*|credential)\b", short_low) and not re.search(
+                    r"\bor\s+(?![A-Z]{2})[A-Za-z]{3,}", clean_label
+                ):
+                    acronyms = [a for a in re.findall(r"\b[A-Z][A-Z0-9&]{1,6}\b", clean_label) if a not in _COMMON_ACRONYMS]
+                    if acronyms:
+                        corpus = _candidate_corpus(self.profile)
+                        def _known(a: str) -> bool:
+                            if re.search(r"\b" + re.escape(a.lower()) + r"\b", corpus):
+                                return True
+                            m_exp = re.search(r"((?:[A-Za-z]+[\s-]+){1,5})\(\s*" + re.escape(a) + r"\s*\)", clean_label)
+                            return bool(m_exp and m_exp.group(1).strip().lower() in corpus)
+                        if not any(_known(a) for a in acronyms):
+                            ans = "No"
             return self.match_option(ans, options) if options else ans
 
         # --- 14. Multi-Pass Semantic Question Understanding Engine (Strictly for open-ended text/textarea fields, NEVER combobox/select/radio) ---

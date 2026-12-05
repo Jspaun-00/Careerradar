@@ -780,10 +780,25 @@ class TestGoldenQAAndPlumbing(unittest.TestCase):
         cfg = copy.deepcopy(taxonomy.DEFAULT_CONFIG)
         cfg["lookback_hours"] = 48
         cfg["profiles"] = [dict(cfg["profiles"][0], enabled=True)]
+        import browser_eightfold
+        import source_health
+
+        def no_browser(*a, **k):
+            r = scrapers.ScanResult()
+            r.add_fetched([])
+            return r
+
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        # no live sites, no live source-health history
         with patch.object(scrapers, "ATS_TARGETS", {"eightfold": []}), \
              patch.object(scrapers, "scrape_amazon_direct", empty_source), \
-             patch.object(scrapers, "_run_hub_jobspy_sweep", jobspy_sweep):
+             patch.object(scrapers, "_run_hub_jobspy_sweep", jobspy_sweep), \
+             patch.object(browser_eightfold, "scan_site", no_browser), \
+             patch.object(source_health, "PATH", os.path.join(tmp, "source_health.json")):
             jobs, health = asyncio.run(scrapers.run_all_scrapers(cfg, "ALL"))
+        self.assertEqual({h["source"] for h in health if "careers site" in h["source"]},
+                         {"Microsoft careers site", "Starbucks careers site", "Qualcomm careers site"})
         titles = {j["title"] for j in jobs}
         self.assertIn("Program Manager Undated", titles)       # unknown date is kept, not dropped
         self.assertNotIn("Program Manager Old", titles)
@@ -1179,8 +1194,9 @@ class TestGoldenQAAndPlumbing(unittest.TestCase):
 
         cfg = {"role_keywords": [f"K{i}" for i in range(12)], "lookback_hours": 24}
         profile = {"id": "us_national", "name": "US", "primary_location": "United States"}
+        anchors = dict(scrapers.ATS_TARGETS, blocked_direct_anchors={"us_national": ["Microsoft", "Qualcomm"]})
         with patch.object(scrapers, "scrape_jobs", fake_scrape), patch.object(scrapers.httpx, "get", lambda *a, **k: Resp()), \
-                patch.object(scrapers, "SWEEP_PAUSE_S", 0):
+                patch.object(scrapers, "SWEEP_PAUSE_S", 0), patch.object(scrapers, "ATS_TARGETS", anchors):
             res = scrapers._run_hub_jobspy_sweep(profile, cfg)
         self.assertEqual(calls[0], ["indeed", "linkedin"])
         self.assertTrue(all(c == ["indeed"] for c in calls[1:]), calls)   # circuit breaker after the first 429

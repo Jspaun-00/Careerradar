@@ -694,17 +694,14 @@ def normalize_company(raw_name: str):
 
 # Direct Multi-ATS Endpoints Across Seattle, Denver, Portland, Austin, & National Tech Leaders
 ATS_TARGETS = {
-    "eightfold": [  # off: Eightfold's /api/apply/v2 returns 403 since Dec 2026; their PCSX API needs a browser session
+    "eightfold": [  # off: Eightfold's /api/apply/v2 returns 403 since Dec 2026. Read in a browser instead: browser_eightfold.py
         # {"name": "Microsoft", "host": "apply.careers.microsoft.com", "domain": "microsoft.com"},
         # {"name": "Starbucks", "host": "starbucks.eightfold.ai", "domain": "starbucks.com"},
         # {"name": "Qualcomm", "host": "qualcomm.eightfold.ai", "domain": "qualcomm.com"}
     ],
-    # Employers whose own careers API refuses automated reads (Eightfold 403 above). Their roles are searched by
-    # name on LinkedIn + Indeed instead, in the hub where they hire most.
-    "blocked_direct_anchors": {
-        "seattle_wa": ["Microsoft", "Starbucks"],
-        "us_national": ["Microsoft", "Qualcomm"],
-    },
+    # Employers whose careers site can't be read directly at all: searched by name on LinkedIn + Indeed instead.
+    # (Microsoft, Starbucks and Qualcomm moved to browser_eightfold.py.)  e.g. {"seattle_wa": ["Company"]}
+    "blocked_direct_anchors": {},
     "greenhouse": [
         "abbyy",
         "adyen",

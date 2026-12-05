@@ -736,6 +736,9 @@ def current_source_names(config: dict) -> set:
     for prefix, key in (("GH", "greenhouse"), ("LV", "lever"), ("Ashby", "ashby"), ("SR", "smartrecruiters")):
         names.update(f"{prefix}:{slug}" for slug in targets.get(key, []))
     names.update(f"WD:{wd['name']}" for wd in targets.get("workday", []))
+    if profiles:
+        import browser_eightfold
+        names.update(f"{site['name']} careers site" for site in browser_eightfold.SITES)
     return names
 
 
@@ -781,6 +784,12 @@ async def run_all_scrapers(config: dict, target_profile_id: str = "ALL"):
                 queue(lambda slug=slug: scrape_smartrecruiters(client, slug, active_profiles, config), f"SR:{slug}")
             for wd in targets.get("workday", []):
                 queue(lambda wd=wd: scrape_workday(client, wd, active_profiles, config), f"WD:{wd['name']}")
+
+            # Microsoft / Starbucks / Qualcomm: their job API refuses plain HTTP, so these read the careers pages in a browser
+            import browser_eightfold
+            for site in browser_eightfold.SITES:
+                queue(lambda site=site: asyncio.to_thread(browser_eightfold.scan_site, site, active_profiles, config),
+                      f"{site['name']} careers site")
 
         for p in active_profiles:
             queue(lambda p=p: asyncio.to_thread(_run_hub_jobspy_sweep, p, config), f"Enterprise & Startup LinkedIn+Indeed ({p['id']})")

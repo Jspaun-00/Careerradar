@@ -8,7 +8,7 @@ import time
 import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 
-from question_engine import QuestionEngine, scrub_prompt_injection
+from question_engine import QuestionEngine, earliest_start_date, scrub_prompt_injection
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 SCREENSHOTS_DIR = os.path.join(BASE_DIR, "staged_screenshots")
@@ -30,13 +30,13 @@ FORBIDDEN_OUTPUT_TOKENS = (
     "banana",
 )
 
-CANDIDATE_FACTS_COMPACT = (
+_CANDIDATE_FACTS_TEMPLATE = (
     "Candidate: Candidate Name | Location: Austin, TX 00000 (123 Example St) | "
     "Phone: 555-555-0100 | Email: user@example.com | LinkedIn: https://www.linkedin.com/in/Candidate Name | "
     "GitHub/Website: https://github.com/Jspaun-00 | "
     "U.S. Citizen: Yes | Authorized to work in US: Yes | Requires Visa Sponsorship now or future: No | "
     "Open to Relocation / Hybrid / In-Office / Travel: Yes | "
-    "Notice Period: Two weeks | Earliest Start Date: 11/30/2026 (Last day of month) | "
+    "Notice Period: Two weeks | Earliest Start Date: {start_date} (two weeks from today) | "
     "Experience: 10 years total (Program Manager at Amazon [2025-Present]; Head of Operations at Employer B [2023-2025]; "
     "Digital Program Manager at Employer C [2021-2023]; Program Coordinator at Boeing [2018-2020]) | "
     "Education: MBA (4.0 GPA), State University (2020-2022); Bachelor's Degree, College | "
@@ -45,6 +45,11 @@ CANDIDATE_FACTS_COMPACT = (
     "EEO: [see profile] | "
     "Prior Government/Military/Auditor/Felony/Non-Compete/Intellectual Property/Prior Inventions/Patents/Relatives at Company: No (None)."
 )
+
+
+def candidate_facts_compact() -> str:
+    """Candidate facts for LLM prompts, with the start date computed fresh (never a stale literal)."""
+    return _CANDIDATE_FACTS_TEMPLATE.format(start_date=earliest_start_date())
 
 
 def ensure_ollama_running() -> bool:
@@ -167,7 +172,7 @@ def ask_ollama_question_fallback(
 
     if options:
         prompt = (
-            f"{CANDIDATE_FACTS_COMPACT}\n\n"
+            f"{candidate_facts_compact()}\n\n"
             f"Company: {company}\nRole: {job_title}\n"
             f"Form Question: {clean_lbl}\nHelper Text: {clean_desc}\n"
             f"Available Dropdown/Radio Options: {json.dumps(options)}\n\n"
@@ -181,7 +186,7 @@ def ask_ollama_question_fallback(
         ):
             return None
         prompt = (
-            f"{CANDIDATE_FACTS_COMPACT}\n\n"
+            f"{candidate_facts_compact()}\n\n"
             f"Company: {company}\nRole: {job_title}\n"
             f"Field Type: {field_type}\n"
             f"Form Question: {clean_lbl}\nHelper Text: {clean_desc}\n\n"
@@ -489,7 +494,7 @@ def heal_unfilled_or_error_fields_with_vision(
     ]
 
     vision_prompt = (
-        f"{CANDIDATE_FACTS_COMPACT}\n\n"
+        f"{candidate_facts_compact()}\n\n"
         f"You are inspecting a job application form for {company} ({job_title}) that has unfilled required fields or validation errors.\n"
         f"Allowlisted Unfilled Fields:\n{json.dumps(field_summary, indent=2)}\n\n"
         f"For each field idx in Allowlisted Unfilled Fields, read the visual screenshot, context_text, and error_message to determine:\n"
@@ -1001,7 +1006,7 @@ def diagnose_blocking_error_with_vision(
 
     if ensure_ollama_running():
         prompt = (
-            f"{CANDIDATE_FACTS_COMPACT}\n\n"
+            f"{candidate_facts_compact()}\n\n"
             f"You are inspecting a blocked or failing job application form for {company} ({job_title}) on {ats}.\n"
             f"The application encountered errors or unfilled required fields preventing submission.\n\n"
             f"DOM Error Signals Detected:\n{json.dumps(dom_findings, indent=2)}\n\n"

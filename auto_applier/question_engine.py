@@ -37,6 +37,16 @@ def scrub_prompt_injection(text: str) -> str:
 GUESS_SOURCES = ("ollama_fallback", "fallback_guess")
 
 
+def earliest_start_date(fmt: str = "%m/%d/%Y") -> str:
+    """Two weeks from today, moved off a weekend to the following Monday."""
+    future_dt = datetime.now() + timedelta(days=14)
+    if future_dt.weekday() == 5:
+        future_dt += timedelta(days=2)
+    elif future_dt.weekday() == 6:
+        future_dt += timedelta(days=1)
+    return future_dt.strftime(fmt)
+
+
 class QuestionEngine:
     """
     Deterministic + Heuristic + Canonical Narrative Question Engine.
@@ -1360,15 +1370,7 @@ class QuestionEngine:
             or "start date" in short_low
             or "date available" in low
         ):
-            now_dt = datetime.now()
-            future_dt = now_dt + timedelta(days=14)
-            if future_dt.weekday() == 5:
-                future_dt += timedelta(days=2)
-            elif future_dt.weekday() == 6:
-                future_dt += timedelta(days=1)
-            if field_type == "date":
-                return future_dt.strftime("%Y-%m-%d")
-            return future_dt.strftime("%m/%d/%Y")
+            return earliest_start_date("%Y-%m-%d" if field_type == "date" else "%m/%d/%Y")
 
         if "deadline" in low or "timeline consideration" in low:
             return "No deadlines, available two weeks after offer."

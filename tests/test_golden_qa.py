@@ -517,6 +517,19 @@ class TestGoldenQAAndPlumbing(unittest.TestCase):
             hist = load_json(os.path.join(tmpdir, "run_history.json"), [])
             self.assertEqual(len(hist), 200)
             self.assertEqual(hist[-1]["i"], 204)
+    # --- 14. A5: the LLM fact sheet and the deterministic rule agree on a future start date ---
+    def test_llm_facts_start_date_is_never_stale(self):
+        from datetime import datetime
+        from question_engine import earliest_start_date
+        facts = ollama_helper.candidate_facts_compact()
+        self.assertNotIn("11/30/2026", facts)
+        expected = earliest_start_date()
+        self.assertIn(f"Earliest Start Date: {expected}", facts)
+        self.assertGreater(datetime.strptime(expected, "%m/%d/%Y"), datetime.now())
+        self.assertLess(datetime.strptime(expected, "%m/%d/%Y").weekday(), 5)
+        qe = self.qe
+        self.assertEqual(qe.answer_question("What is your earliest available start date?"), expected)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -721,6 +721,24 @@ def _is_older_than(posted_iso, cutoff: datetime) -> bool:
     except ValueError:
         return False
 
+def current_source_names(config: dict) -> set:
+    """Names of the sources a full scan would read now (same naming as the scan's health log)."""
+    try:
+        targets = discovered_targets.merged(ATS_TARGETS)
+    except Exception:
+        targets = ATS_TARGETS
+    profiles = [p for p in config.get("profiles", []) if p.get("enabled", True)]
+    names = set()
+    for p in profiles:
+        names.add(f"Amazon ({p['id']})")
+        names.update(f"{ef['name']} ({p['id']})" for ef in ATS_TARGETS["eightfold"])
+        names.add(f"Enterprise & Startup LinkedIn+Indeed ({p['id']})")
+    for prefix, key in (("GH", "greenhouse"), ("LV", "lever"), ("Ashby", "ashby"), ("SR", "smartrecruiters")):
+        names.update(f"{prefix}:{slug}" for slug in targets.get(key, []))
+    names.update(f"WD:{wd['name']}" for wd in targets.get("workday", []))
+    return names
+
+
 # MASTER PIPELINE
 async def run_all_scrapers(config: dict, target_profile_id: str = "ALL"):
     active_profiles = [

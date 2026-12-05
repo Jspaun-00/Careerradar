@@ -138,7 +138,12 @@ def api_get_state():
 def api_source_health():
     """Failing sources across scans, with a plain-language reason and what (if anything) to do."""
     import source_health
+    import database as _db_mod
+    from scrapers import current_source_names
     out = source_health.summary()
+    # boards removed from the target list since they failed are no longer scanned: don't report them
+    live = current_source_names(_db_mod.get_config())
+    out["rows"] = [r for r in out["rows"] if r["source"] in live]
     out["kinds"] = {k: {"title": t, "why": w} for k, (t, w) in source_health.KINDS.items()}
     return out
 

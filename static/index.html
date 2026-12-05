@@ -427,7 +427,9 @@
     /* Drawers (setup panels) */
     .drawer-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
     .src-rows { display: grid; gap: 8px; margin-top: 12px; }
-    .src-row { display: grid; grid-template-columns: minmax(160px, 1.1fr) 2.4fr auto; gap: 14px; align-items: start; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); font-size: 12.5px; }
+    .src-row { display: grid; gap: 10px; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius-sm); font-size: 12.5px; }
+    .src-list { display: flex; flex-wrap: wrap; gap: 6px 10px; }
+    .src-item { display: inline-flex; align-items: center; gap: 6px; }
     .src-row .src-name { font-weight: 600; word-break: break-word; }
     .src-row .src-why { color: var(--muted); line-height: 1.45; }
     .src-row .src-why b { color: var(--text); font-weight: 600; }
@@ -1400,19 +1402,29 @@
         box.append(p); return;
       }
       const fmt = iso => iso ? new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : "";
+      // one card per kind of failure: the explanation once, then the sources with where each one stands
+      const groups = new Map();
       for (const r of d.rows) {
-        const row = document.createElement("div"); row.className = "src-row";
-        const name = document.createElement("div"); name.className = "src-name"; name.textContent = r.source;
-        const why = document.createElement("div"); why.className = "src-why";
-        const t = document.createElement("b"); t.textContent = r.title + (r.partial ? " (some requests still worked)" : "") + ". ";
-        why.append(t, document.createTextNode(r.why));
-        if (r.last_error) why.title = r.last_error;
-        const state = document.createElement("span"); state.className = "src-state " + r.state;
-        state.textContent = r.state === "paused" ? `Paused · retry ${fmt(r.paused_until)}`
-          : r.state === "persistent" ? `Failing ${r.consecutive} scans`
-          : `${r.consecutive} of ${d.pause_after}` + (["gone", "blocked"].includes(r.kind) && !r.partial ? " before pause" : " · watching");
-        row.append(name, why, state);
-        box.append(row);
+        if (!groups.has(r.kind)) groups.set(r.kind, []);
+        groups.get(r.kind).push(r);
+      }
+      for (const [kind, rows] of groups) {
+        const card = document.createElement("div"); card.className = "src-row";
+        const head = document.createElement("div"); head.className = "src-why";
+        const t = document.createElement("b"); t.textContent = `${rows[0].title} · ${rows.length}. `;
+        head.append(t, document.createTextNode(rows[0].why));
+        const list = document.createElement("div"); list.className = "src-list";
+        for (const r of rows) {
+          const item = document.createElement("span"); item.className = "src-item";
+          const nm = document.createElement("span"); nm.className = "src-name"; nm.textContent = r.source;
+          const state = document.createElement("span"); state.className = "src-state " + r.state;
+          state.textContent = r.state === "paused" ? `paused · retry ${fmt(r.paused_until)}`
+            : r.state === "persistent" ? `failing ${r.consecutive} scans`
+            : (["gone", "blocked"].includes(kind) && !r.partial ? `${r.consecutive} of ${d.pause_after} before pause` : `${r.consecutive} of ${d.pause_after} · watching`);
+          if (r.last_error) item.title = r.last_error;
+          item.append(nm, state); list.append(item);
+        }
+        card.append(head, list); box.append(card);
       }
     }
 

@@ -990,5 +990,24 @@ class TestGoldenQAAndPlumbing(unittest.TestCase):
         finally:
             qe_mod._CORPUS_CACHE.clear()
 
+    # --- 33. Country of birth from the private persona; decline extra self-ID; interview logistics ---
+    def test_birth_country_selfid_logistics(self):
+        import question_engine as qe_mod
+        orig = qe_mod.persona.private
+        fake = lambda k, default=None: "Testland" if k == "country_of_birth" else orig(k, default)
+        ask = lambda q, ft="select", o=None: self.qe.answer_question(q, ft, o or [], "Acme", "PM", True)
+        with patch.object(qe_mod.persona, "private", side_effect=fake):
+            self.assertEqual(ask("What is the country of your birth?", "text"), "Testland")
+        self.assertEqual(ask("I identify as a first-generation professional (please select one):", "select", ["Yes", "No", "I don't wish to answer"]), "I don't wish to answer")
+        self.assertEqual(ask("I identify as:", "select", ["Cisgender", "Transgender", "I don't wish to answer"]), "I don't wish to answer")
+        self.assertEqual(ask("Interview Recording Consent", "select", ["Yes", "No"]), "Yes")
+        self.assertEqual(ask("Some roles require a live paired coding exercise in Python or Go. Which do you prefer?", "select", ["Go", "Python", "Either"]), "Python")
+
+    # --- 34. Jobs found on LinkedIn/Indeed that link to a native ATS are labelled as that ATS ---
+    def test_direct_ats_label(self):
+        self.assertEqual(discovered_targets.direct_ats_label("https://grnh.se/abc", "Indeed"), "Greenhouse Direct")
+        self.assertEqual(discovered_targets.direct_ats_label("https://wd1.myworkdaysite.com/en-US/recruiting/x/X/job/1", "Indeed"), "Workday Direct")
+        self.assertEqual(discovered_targets.direct_ats_label("https://www.indeed.com/viewjob?jk=1", "Indeed"), "Indeed")
+
 if __name__ == "__main__":
     unittest.main()

@@ -47,6 +47,25 @@ def extract_target(url: str) -> Tuple[Optional[str], Any]:
     return None, None
 
 
+_DIRECT_LABELS = (
+    (re.compile(r"greenhouse\.io|grnh\.se|[?&]gh_jid=", re.I), "Greenhouse Direct"),
+    (re.compile(r"jobs(?:\.eu)?\.lever\.co/", re.I), "Lever Direct"),
+    (re.compile(r"ashbyhq\.com/", re.I), "Ashby Direct"),
+    (re.compile(r"smartrecruiters\.com/", re.I), "SmartRecruiters Direct"),
+    (re.compile(r"myworkdayjobs\.com|myworkdaysite\.com", re.I), "Workday Direct"),
+    (re.compile(r"amazon\.jobs/", re.I), "Amazon Direct"),
+)
+
+
+def direct_ats_label(url: str, fallback: str) -> str:
+    """'Greenhouse Direct' etc. when a job found on LinkedIn/Indeed links straight to an employer ATS the applier
+    fills natively, so direct-only batches include it; otherwise the board label (fallback)."""
+    for rx, label in _DIRECT_LABELS:
+        if rx.search(url or ""):
+            return label
+    return fallback
+
+
 def _slug(ats: str, slug: str, keep_case: bool = False) -> Tuple[Optional[str], Any]:
     s = slug.strip()
     if not keep_case:

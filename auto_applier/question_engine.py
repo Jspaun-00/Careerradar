@@ -635,6 +635,11 @@ class QuestionEngine:
         if prefs.get("is_us_citizen") and options and sl in ("passport country", "country of citizenship", "citizenship"):
             return _home_country_option("United States", options)
 
+        if re.match(r"^(?:what is (?:the|your) )?country of (?:your )?birth$|^(?:in )?what country were you born(?: in)?$|^birth country$", sl):
+            cob = persona.private("country_of_birth")
+            if cob:
+                return (_home_country_option(cob, options) or self.match_option(cob, options)) if options else cob
+
         # current / last employer, title, school
         if is_text and re.match(r"^(?:current\s*/\s*(?:last|most recent)|most recent|current or (?:last|most recent)|last) (?:company|employer)$", sl) or sl in ("where have you most recently worked", "where do you currently work"):
             return curr.get("company") or None
@@ -672,6 +677,16 @@ class QuestionEngine:
             hubs = [h.lower() for h in contact.get("preferred_hub_locations") or [contact.get("city", "")]]
             # fillers tick one option per answer: the first hub (home city) that is offered
             return next((o for h in hubs if h for o, ol in zip(options, opts_low) if ol == h or ol.startswith(h + ",")), None)
+
+        # self-identification beyond the EEO profile (first-generation, cis/trans): decline
+        if options and (re.search(r"\bfirst[- ]generation (?:professional|college|student)", sl) or (
+                sl in ("i identify as", "i identify as:") and any(o in ("cisgender", "transgender") for o in opts_low))):
+            return next((o for o in options if _is_decline_option(o.lower())), None)
+        # interview logistics
+        if options and "recording" in sl and "interview" in sl and "consent" in sl:
+            return self.match_option("Yes", options) or next((o for o, ol in zip(options, opts_low) if re.match(r"^(?:i )?(?:consent|agree|accept)", ol)), None)
+        if options and re.search(r"\bpython or go\b", sl) and "coding exercise" in sl:
+            return next((o for o, ol in zip(options, opts_low) if ol == "python"), None)
 
         # formalities: a required single choice, certifications of truth, camera on, drug-free workplace
         yn = len(opts_low) == 2 and "yes" in opts_low and "no" in opts_low

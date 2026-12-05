@@ -70,5 +70,7 @@
       "certified": false,
       "basis": "<where you used it>"
     }
-  ]
+  ],
+  "country_of_birth": "<country>",
+  "place_of_birth": "<city, state, country>"
 }

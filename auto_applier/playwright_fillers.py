@@ -273,6 +273,31 @@ _SOURCE_NAMES = {
 }
 
 
+def _sr_radio_checked(page, r_key: str) -> Optional[bool]:
+    """Whether the SmartRecruiters radio tagged r_key is selected: True/False, or None when the state can't be read
+    (then the click is trusted, as before)."""
+    try:
+        return page.evaluate("""(rKey) => {
+            const all = (root) => { let f = []; try { f = Array.from(root.querySelectorAll('*')); } catch(e) {}
+                for (const n of [...f]) if (n.shadowRoot) f.push(...all(n.shadowRoot)); return f; };
+            const rEl = all(document).find(n => n.getAttribute && n.getAttribute('data-agy-sr-rkey') === rKey);
+            if (!rEl) return null;
+            const probes = [rEl];
+            if (rEl.shadowRoot) probes.push(...all(rEl.shadowRoot).filter(n => n.matches && n.matches('input[type="radio"], [role="radio"]')));
+            let known = false;
+            for (const p of probes) {
+                if (p.type === 'radio') { known = true; if (p.checked) return true; }
+                const ac = p.getAttribute && p.getAttribute('aria-checked');
+                if (ac !== null && ac !== undefined) { known = true; if (ac === 'true') return true; }
+                if (p.hasAttribute && (p.hasAttribute('checked') || p.hasAttribute('selected'))) return true;
+                if ('checked' in p && typeof p.checked === 'boolean') { known = true; if (p.checked) return true; }
+            }
+            return known ? false : null;
+        }""", r_key)
+    except Exception:
+        return None
+
+
 def _norm_label(text: str) -> str:
     return re.sub(r"\s+", " ", re.sub(r"[*✱]", "", str(text or ""))).strip().lower()
 
@@ -2032,6 +2057,27 @@ class AutoApplierEngine:
                             except Exception:
                                 pass
                         page.wait_for_timeout(160)
+                        state = _sr_radio_checked(page, r_key)
+                        if state is False:
+                            # Custom spl-radio components sometimes ignore synthetic clicks: select by keyboard once.
+                            try:
+                                page.evaluate("""(rKey) => {
+                                    const all = (root) => { let f = []; try { f = Array.from(root.querySelectorAll('*')); } catch(e) {}
+                                        for (const n of [...f]) if (n.shadowRoot) f.push(...all(n.shadowRoot)); return f; };
+                                    const rEl = all(document).find(n => n.getAttribute && n.getAttribute('data-agy-sr-rkey') === rKey);
+                                    if (!rEl) return;
+                                    const inner = (rEl.shadowRoot && rEl.shadowRoot.querySelector('input[type="radio"], [role="radio"]')) || rEl;
+                                    inner.focus();
+                                }""", r_key)
+                                page.keyboard.press("Space")
+                                page.wait_for_timeout(200)
+                            except Exception:
+                                pass
+                            state = _sr_radio_checked(page, r_key)
+                        if state is False:
+                            report["fields_skipped"].append({"field": rg.get("groupName", "radio"), "label": q_lbl[:200],
+                                                             "required": True, "reason": "radio click did not register"})
+                            continue
                         report["fields_filled"].append({
                             "field": rg.get("groupName", "radio"),
                             "label": q_lbl[:80],

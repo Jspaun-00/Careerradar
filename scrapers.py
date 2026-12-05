@@ -628,6 +628,7 @@ def _run_hub_jobspy_sweep(profile: dict, config: dict):
                         ats_label = "Indeed"
                     else:
                         ats_label = site_str.capitalize()
+                    ats_label = discovered_targets.direct_ats_label(str(row.get("job_url_direct") or ""), ats_label)
 
                     raw_desc = str(row.get("description", ""))
                     s_min, s_max = extract_raw_salary_bounds(raw_desc)

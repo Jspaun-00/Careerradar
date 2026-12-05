@@ -911,6 +911,16 @@ class TestGoldenQAAndPlumbing(unittest.TestCase):
         self.assertEqual(first["question"], long_q)
         self.assertEqual(vision["source"], "vision")
         self.assertIn(name["source"], ("rule", "profile"))
+        # experience brackets come from the record: unknown areas get the zero bracket, job-title areas the top one
+        import question_engine as qe_mod
+        brackets = ["No Prior Experience", "Less than 1 Year", "1-3 Years", "3-5 Years", "5+ Years"]
+        if "wireless" not in qe_mod._candidate_corpus(self.qe.profile):
+            self.assertEqual(self.qe.answer_question("Tell us how much experience you have working with Wireless Technology*",
+                                                     "select", brackets, "AT&T", "PM", True), "No Prior Experience")
+        first_title = str(((self.qe.profile.get("chronological_history") or [{}])[0]).get("title") or "").lower()
+        if "program manager" in first_title:
+            self.assertEqual(self.qe.answer_question("Tell us how much experience you have working with Program Management*",
+                                                     "select", brackets, "AT&T", "PM", True), "5+ Years")
 
 if __name__ == "__main__":
     unittest.main()

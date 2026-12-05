@@ -154,6 +154,46 @@ def _candidate_corpus(profile: Dict[str, Any]) -> str:
     return _CORPUS_CACHE["text"]
 
 
+_EXP_GENERIC = {"technology", "technologies", "operations", "management", "development", "engineering", "systems", "tools", "and", "the", "of"}
+
+
+def _experience_bracket(area: str, options: List[str], profile: Dict[str, Any]) -> Optional[str]:
+    """Top bracket when the area matches a job title, the lowest non-zero bracket when it only appears in the
+    candidate's record (stories, skills), and the zero bracket when it appears nowhere."""
+    def lower_bound(o: str) -> Optional[float]:
+        ol = o.lower()
+        if re.search(r"\b(?:no|none|zero)\b|no prior|not applicable|n/a", ol):
+            return 0.0
+        if re.search(r"less than|under|<", ol):
+            return 0.5
+        nums = re.findall(r"\d+(?:\.\d+)?", ol)
+        return float(nums[0]) if nums else None
+    graded = [(lower_bound(o), o) for o in options if o and o.strip()]
+    graded = [(b, o) for b, o in graded if b is not None]
+    if len(graded) < 2:
+        return None
+    graded.sort(key=lambda x: x[0])
+    titles = " ".join(str(r.get("title") or "") for r in (profile.get("chronological_history") or [])).lower()
+    corpus = _candidate_corpus(profile)
+    parts = [p.strip().lower() for p in re.split(r"\s*/\s*|\s*,\s*|\s+or\s+", area) if p.strip()]
+    phrases: List[str] = []
+    for p in parts:
+        if p in _EXP_GENERIC and phrases:  # "Product Management / Development" -> "product development"
+            p = phrases[0].split()[0] + " " + p
+        if p not in _EXP_GENERIC:
+            phrases.append(p)
+    titles = re.sub(r"\bmanager\b", "management", titles)
+    in_titles = any(p in titles for p in phrases)
+    in_record = any(re.search(r"\b" + re.escape(p) + r"\b", corpus) for p in phrases)
+    if in_titles:
+        return graded[-1][1]
+    if in_record:
+        nonzero = [o for b, o in graded if b > 0]
+        return nonzero[0] if nonzero else graded[-1][1]
+    zero = [o for b, o in graded if b == 0]
+    return zero[0] if zero else graded[0][1]
+
+
 class QuestionEngine:
     """
     Deterministic + Heuristic + Canonical Narrative Question Engine.
@@ -2249,6 +2289,13 @@ class QuestionEngine:
                 return essay_ans
             if not required and (field_type == "textarea" or is_positive_exp_followup):
                 return ""
+
+        # --- 14b. "How much experience do you have with <area>?" brackets, graded against the candidate's record ---
+        m_area = re.search(r"how (?:much|many years of) experience (?:do )?you have (?:working )?(?:with|in) (.+?)[\s?*.:]*$", short_low)
+        if m_area and options:
+            pick = _experience_bracket(m_area.group(1), options, self.profile)
+            if pick:
+                return pick
 
         # --- 15. Check Learned Memory Only for Short Factual Dropdown/Radio/Input Fields ---
         learned_map = self.memory.get("learned_answers", {})

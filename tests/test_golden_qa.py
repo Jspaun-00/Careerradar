@@ -620,6 +620,22 @@ class TestGoldenQAAndPlumbing(unittest.TestCase):
         self.assertNotIn('if contact.get("use_junk_for_portals")', src)
         self.assertGreaterEqual(src.count("self.qe.portal_email()"), 2)
 
+    # --- 19. A11: a Workday URL already in the vault/history is reported as already_applied, not submitted ---
+    def test_workday_repeat_url_reports_already_applied(self):
+        from workday_filler import WorkdayFiller
+
+        class _NoPage:
+            def set_default_timeout(self, ms):
+                pass
+            def __getattr__(self, name):
+                raise AssertionError(f"page.{name} should not be touched for an already-applied URL")
+
+        wf = WorkdayFiller.__new__(WorkdayFiller)
+        report = {"fields_filled": [], "errors": []}
+        with patch.object(WorkdayFiller, "_is_url_already_applied", return_value=True):
+            wf.fill_workday(_NoPage(), "https://acme.wd1.myworkdayjobs.com/x/job/123", "Acme", "PM", "/tmp/r.pdf", report)
+        self.assertEqual(report["status"], "already_applied")
+
 
 if __name__ == "__main__":
     unittest.main()

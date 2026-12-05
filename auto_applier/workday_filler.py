@@ -208,7 +208,7 @@ class WorkdayFiller:
 
         # Skip application if this job URL was already submitted previously
         if self._is_url_already_applied(url):
-            report["status"] = "submitted"
+            report["status"] = "already_applied"
             report.setdefault("warnings", []).append("Skipped: This Workday application URL was already submitted in historical logs.")
             return
 

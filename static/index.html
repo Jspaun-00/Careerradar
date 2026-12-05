@@ -2,976 +2,853 @@
 <html lang="en" data-theme="dark">
 <head>
   <meta charset="UTF-8" />
-  <title>Career Scanner — Multi-Hub ATS & Opportunity Command Center</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Career Radar</title>
+  <link rel="icon" href="/static/radar-mark.svg" type="image/svg+xml" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <style>
-    /* 1. Dark Grey (Default Executive Dark) */
-    :root, [data-theme="dark"] {
-      --bg: #121417;
-      --panel: #181b20;
-      --panel-secondary: #1e2228;
-      --border: #282d36;
-      --border-focus: #10b981;
-      --text: #f0f2f5;
-      --muted: #8c96a5;
-      --emerald: #10b981;
-      --blue: #3b82f6;
-      --amber: #f59e0b;
-      --purple: #a855f7;
-      --th-bg: #14171c;
-      --input-bg: #13161a;
-      --btn-bg: #1c2026;
-      --btn-hover: #262c35;
-      --card-hover: rgba(255, 255, 255, 0.035);
-      --link-color: #34d399;
-      --comp-color: #fde68a;
-      --badge-bg: #1e2228;
-      --badge-text: #e2e8f0;
-      --kpi-bg: #181b20;
-      --radius: 2px;
-    }
+    /* VOICE work: a job-search control room used for hours at a time
+       IDEA an air-traffic radar console: one quiet surface, the live list of targets is the picture
+       PICTURE the jobs table itself, opened at the top of the first screen under a modest title
+       COLOUR near-black / paper ground, neutral inks, emerald for the one primary action, status hues only for state
+       TYPE Inter for everything, four sizes (12 / 13.5 / 15 / 24)
+       LAYOUT laptop: fixed 248px sidebar (navigate, scan, set up) + main column (status, filters, queue, table); under 1000px the sidebar becomes a top block */
 
-    /* 2. Executive Light (Clean Paper & Subtle Slate) */
+    /* Themes. Old variable names are kept because generated rows use them inline. */
+    :root, [data-theme="dark"] {
+      --bg: #0c0e11;
+      --panel: #14171c;
+      --panel-secondary: #1a1e24;
+      --surface2: #1a1e24;
+      --border: #242931;
+      --border-strong: #313741;
+      --border-focus: #34d399;
+      --text: #e8ebf0;
+      --muted: #8a93a1;
+      --text-muted: #8a93a1;
+      --emerald: #34d399;
+      --accent-ink: #052e1f;
+      --blue: #60a5fa;
+      --amber: #fbbf24;
+      --purple: #a78bfa;
+      --danger: #f87171;
+      --th-bg: #14171c;
+      --input-bg: #0f1216;
+      --btn-bg: #1a1e24;
+      --btn-hover: #232830;
+      --card-hover: rgba(255, 255, 255, 0.025);
+      --link-color: #e8ebf0;
+      --comp-color: #e8ebf0;
+      --badge-bg: #1d2128;
+      --badge-text: #c9cfd8;
+      --kpi-bg: #14171c;
+      --sidebar: #101317;
+      --shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
+      --pop-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+      --radius: 8px;
+      --radius-sm: 6px;
+    }
     [data-theme="light"] {
       --bg: #f5f6f8;
       --panel: #ffffff;
-      --panel-secondary: #f0f2f5;
-      --border: #e1e4ea;
-      --border-focus: #2563eb;
-      --text: #0f172a;
-      --muted: #64748b;
-      --emerald: #059669;
-      --blue: #2563eb;
-      --amber: #d97706;
-      --purple: #7c3aed;
-      --th-bg: #f0f2f5;
+      --panel-secondary: #f3f4f7;
+      --surface2: #f3f4f7;
+      --border: #e3e6eb;
+      --border-strong: #d0d5dd;
+      --border-focus: #059669;
+      --text: #101828;
+      --muted: #5f6b7c;
+      --text-muted: #5f6b7c;
+      --emerald: #047857;
+      --accent-ink: #ffffff;
+      --blue: #1d4ed8;
+      --amber: #b45309;
+      --purple: #6d28d9;
+      --danger: #dc2626;
+      --th-bg: #ffffff;
       --input-bg: #ffffff;
-      --btn-bg: #f8fafc;
-      --btn-hover: #e2e8f0;
-      --card-hover: rgba(0, 0, 0, 0.02);
-      --link-color: #047857;
-      --comp-color: #b45309;
-      --badge-bg: #f1f5f9;
-      --badge-text: #1e293b;
+      --btn-bg: #ffffff;
+      --btn-hover: #f1f3f6;
+      --card-hover: rgba(16, 24, 40, 0.025);
+      --link-color: #101828;
+      --comp-color: #101828;
+      --badge-bg: #f1f3f6;
+      --badge-text: #344054;
       --kpi-bg: #ffffff;
-      --radius: 2px;
+      --sidebar: #ffffff;
+      --shadow: 0 1px 2px rgba(16, 24, 40, 0.05);
+      --pop-shadow: 0 12px 32px rgba(16, 24, 40, 0.14);
+      --radius: 8px;
+      --radius-sm: 6px;
     }
-
-    /* 3. Minimal Gray / Cool Modern */
     [data-theme="minimal-gray"] {
-      --bg: #e6e8eb;
+      --bg: #e9ebee;
       --panel: #fbfcfd;
       --panel-secondary: #f0f2f5;
-      --border: #cbd0d8;
-      --border-focus: #0284c7;
+      --surface2: #f0f2f5;
+      --border: #d3d8df;
+      --border-strong: #c1c7d0;
+      --border-focus: #0369a1;
       --text: #111827;
       --muted: #4b5563;
-      --emerald: #0d9488;
-      --blue: #0284c7;
-      --amber: #ea580c;
-      --purple: #6366f1;
-      --th-bg: #e3e6ea;
+      --text-muted: #4b5563;
+      --emerald: #0f766e;
+      --accent-ink: #ffffff;
+      --blue: #0369a1;
+      --amber: #c2410c;
+      --purple: #4f46e5;
+      --danger: #b91c1c;
+      --th-bg: #fbfcfd;
       --input-bg: #ffffff;
-      --btn-bg: #e5e8ec;
-      --btn-hover: #d2d7de;
+      --btn-bg: #f4f5f7;
+      --btn-hover: #e5e8ec;
       --card-hover: rgba(0, 0, 0, 0.03);
-      --link-color: #0f766e;
-      --comp-color: #c2410c;
-      --badge-bg: #f0f2f5;
+      --link-color: #111827;
+      --comp-color: #111827;
+      --badge-bg: #eceff3;
       --badge-text: #1f2937;
       --kpi-bg: #fbfcfd;
-      --radius: 2px;
+      --sidebar: #f4f5f7;
+      --shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+      --pop-shadow: 0 12px 32px rgba(0, 0, 0, 0.16);
+      --radius: 8px;
+      --radius-sm: 6px;
     }
-
-    /* 4. Cyberpunk Neon (Vivid Retro-Futuristic) */
     [data-theme="cyberpunk"] {
       --bg: #07040d;
       --panel: #110722;
       --panel-secondary: #1a0833;
-      --border: rgba(255, 0, 127, 0.45);
+      --surface2: #1a0833;
+      --border: rgba(255, 0, 127, 0.38);
+      --border-strong: rgba(255, 0, 127, 0.6);
       --border-focus: #00f0ff;
-      --text: #00f0ff;
-      --muted: #f472b6;
+      --text: #d9fbff;
+      --muted: #f19bd0;
+      --text-muted: #f19bd0;
       --emerald: #00ff9d;
+      --accent-ink: #07040d;
       --blue: #00f0ff;
       --amber: #ffe600;
-      --purple: #ff007f;
-      --th-bg: #1c0836;
+      --purple: #ff4fa8;
+      --danger: #ff5a7a;
+      --th-bg: #110722;
       --input-bg: #0b0217;
-      --btn-bg: #270d47;
-      --btn-hover: #3d146e;
-      --card-hover: rgba(255, 0, 127, 0.09);
-      --link-color: #00ff9d;
+      --btn-bg: #1d0a38;
+      --btn-hover: #2c1052;
+      --card-hover: rgba(255, 0, 127, 0.07);
+      --link-color: #d9fbff;
       --comp-color: #ffe600;
       --badge-bg: #1a0833;
-      --badge-text: #00f0ff;
-      --kpi-bg: #1a0833;
-      --radius: 2px;
+      --badge-text: #d9fbff;
+      --kpi-bg: #110722;
+      --sidebar: #0b0517;
+      --shadow: none;
+      --pop-shadow: 0 12px 32px rgba(0, 0, 0, 0.7);
+      --radius: 8px;
+      --radius-sm: 6px;
     }
 
-    * { box-sizing: border-box; margin: 0; padding: 0; }
+    * { box-sizing: border-box; margin: 0; padding: 0; min-width: 0; }
+    html { -webkit-text-size-adjust: 100%; }
     body {
       background: var(--bg);
       color: var(--text);
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
-      padding: 8px 12px;
-      margin: 0;
-      width: 100%;
+      font: 13.5px/1.45 Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-feature-settings: "cv11", "ss01";
+      -webkit-font-smoothing: antialiased;
       min-height: 100vh;
-      box-sizing: border-box;
-      transition: background 0.15s, color 0.15s;
+      overflow-x: clip;
     }
-    .container {
-      width: 100%;
-      max-width: 100%;
-      margin: 0;
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
+    svg { flex-shrink: 0; }
+    .hidden { display: none !important; }
+    code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; background: var(--badge-bg); padding: 1px 4px; border-radius: 4px; }
+
+    /* Shell */
+    .shell { display: grid; grid-template-columns: 248px minmax(0, 1fr); min-height: 100vh; }
+    .sidebar {
+      position: sticky; top: 0; height: 100vh; overflow-y: auto;
+      background: var(--sidebar); border-right: 1px solid var(--border);
+      display: flex; flex-direction: column; gap: 20px; padding: 18px 14px 16px;
     }
-    .card {
-      background: var(--panel);
-      border: 1px solid var(--border);
-      border-radius: var(--radius);
-      padding: 14px;
-      box-shadow: 0 1px 3px rgba(0,0,0,0.15);
+    .main { padding: 20px 24px 40px; display: flex; flex-direction: column; gap: 14px; }
+
+    /* Brand */
+    .brand { display: flex; align-items: center; gap: 10px; padding: 0 6px; text-decoration: none; color: var(--text); }
+    .brand-mark { width: 32px; height: 32px; }
+    .brand-name { font-size: 15px; font-weight: 700; letter-spacing: -0.01em; line-height: 1.15; }
+    .brand-sub { font-size: 12px; color: var(--muted); font-weight: 500; }
+
+    /* Sidebar groups */
+    .nav-group { display: flex; flex-direction: column; gap: 2px; }
+    .nav-label { font-size: 12px; font-weight: 600; color: var(--muted); padding: 0 8px 6px; }
+    .nav-item {
+      display: flex; align-items: center; gap: 10px; width: 100%;
+      padding: 7px 8px; border-radius: var(--radius-sm); border: 1px solid transparent;
+      background: transparent; color: var(--text); font: inherit; font-weight: 500;
+      text-decoration: none; text-align: left; cursor: pointer; justify-content: flex-start; height: auto;
     }
-    .row-between { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; }
-    h1 { font-size: 18px; font-weight: 800; color: var(--text); }
-    .subtext { font-size: 12px; color: var(--muted); margin-top: 2px; }
-    .btn-row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
-    button {
-      cursor: pointer;
-      border: 1px solid var(--border);
-      background: var(--btn-bg);
-      color: var(--text);
-      padding: 7px 11px;
-      border-radius: var(--radius);
-      font-size: 12px;
-      font-weight: 600;
-      transition: 0.12s;
+    .nav-item svg { color: var(--muted); }
+    .nav-item:hover { background: var(--btn-hover); }
+    .nav-item.active, .nav-item[aria-pressed="true"] { background: var(--panel-secondary); border-color: var(--border); }
+    .nav-item.active svg, .nav-item[aria-pressed="true"] svg { color: var(--emerald); }
+    .nav-item .count { margin-left: auto; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .nav-item .ext { margin-left: auto; color: var(--muted); font-size: 12px; }
+    .nav-item.danger { color: var(--danger); }
+    .nav-item.danger svg { color: var(--danger); }
+    .scan-box { display: flex; flex-direction: column; gap: 8px; padding: 10px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel); }
+    .scan-box select { width: 100%; }
+    .hub-list { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
+    .hub-list button { justify-content: center; padding: 6px 4px; font-size: 12.5px; }
+    .hub-list button.wide { grid-column: 1 / -1; }
+    .sidebar-foot { margin-top: auto; display: flex; flex-direction: column; gap: 8px; padding-top: 12px; border-top: 1px solid var(--border); }
+    .sidebar-foot select { width: 100%; }
+
+    /* Controls */
+    button, .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      height: 32px; padding: 0 12px; cursor: pointer;
+      border: 1px solid var(--border-strong); background: var(--btn-bg); color: var(--text);
+      border-radius: var(--radius-sm); font: inherit; font-size: 13px; font-weight: 500; white-space: nowrap;
+      text-decoration: none; transition: background 0.12s, border-color 0.12s, color 0.12s;
     }
-    button:hover { background: var(--btn-hover); }
-    button.primary { background: var(--emerald); border-color: var(--emerald); color: #042f2e; }
-    [data-theme="light"] button.primary, [data-theme="minimal-gray"] button.primary { color: #ffffff; }
-    button.city-btn { background: var(--btn-bg); border-color: var(--blue); color: var(--blue); }
+    button:hover, .btn:hover { background: var(--btn-hover); }
+    button:focus-visible, .btn:focus-visible, .nav-item:focus-visible, select:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 1px; }
+    button:disabled { opacity: 0.6; cursor: default; }
+    button.primary { background: var(--emerald); border-color: var(--emerald); color: var(--accent-ink); font-weight: 600; }
+    button.primary:hover { filter: brightness(1.06); background: var(--emerald); }
+    button.ghost, .btn.ghost { background: transparent; border-color: transparent; color: var(--muted); }
+    button.ghost:hover, .btn.ghost:hover { background: var(--btn-hover); color: var(--text); }
+    button.city-btn { background: var(--btn-bg); }
     input, select, textarea {
-      background: var(--input-bg);
-      border: 1px solid var(--border);
-      color: var(--text);
-      padding: 7px 10px;
-      border-radius: var(--radius);
-      font-size: 12px;
-      transition: border-color 0.15s;
+      background: var(--input-bg); border: 1px solid var(--border-strong); color: var(--text);
+      border-radius: var(--radius-sm); font: inherit; font-size: 13px; transition: border-color 0.12s;
     }
+    input, select { height: 32px; padding: 0 10px; }
+    textarea { padding: 10px 12px; line-height: 1.5; }
+    select { padding-right: 28px; appearance: none; -webkit-appearance: none; cursor: pointer;
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%238a93a1' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+      background-repeat: no-repeat; background-position: right 10px center; }
     input:focus, select:focus, textarea:focus { border-color: var(--border-focus); outline: none; }
-    
-    /* KPI Stats Bar */
-    .kpi-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 8px; margin-top: 2px; }
-    .kpi-pill {
-      background: var(--kpi-bg);
-      border: 1px solid var(--border);
-      border-radius: var(--radius);
-      padding: 9px 12px;
-      display: flex;
-      flex-direction: column;
-      gap: 2px;
-    }
-    .kpi-title { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
-    .kpi-num { font-size: 18px; font-weight: 800; color: var(--text); font-variant-numeric: tabular-nums; }
+    input::placeholder, textarea::placeholder { color: var(--muted); }
 
-    /* Polished Filter Control Panel */
-    .filter-panel {
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-      background: var(--panel);
-      border: 1px solid var(--border);
-      border-radius: var(--radius);
-      padding: 12px 14px;
-    }
-    .filter-tier { display: flex; gap: 8px; flex-wrap: wrap; align-items: flex-end; }
-    .filter-group { display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 170px; }
-    .filter-group label { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
-    .search-group { flex: 2.2; min-width: 250px; }
+    /* Panels */
+    .card, .panel { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); }
+    .card { padding: 16px; }
+    .panel-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+    .panel-head h2 { font-size: 15px; font-weight: 600; }
+    .row-between { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; }
+    .btn-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    h1 { font-size: 24px; font-weight: 700; letter-spacing: -0.02em; line-height: 1.15; }
+    h2 { font-size: 15px; font-weight: 600; }
+    .subtext { font-size: 12.5px; color: var(--muted); margin-top: 2px; }
+    .field-label { display: block; font-size: 12.5px; font-weight: 600; color: var(--text); margin-bottom: 6px; }
+    .field-label span { font-weight: 400; color: var(--muted); }
 
-    table { width: 100%; border-collapse: collapse; font-size: 13px; }
-    th, td { padding: 10px 12px; text-align: left; border-bottom: 1px solid var(--border); vertical-align: middle; }
-    th { color: var(--muted); font-size: 10px; text-transform: uppercase; letter-spacing: 0.06em; background: var(--th-bg); user-select: none; font-weight: 700; }
+    /* Page head */
+    .page-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+    .page-head .status { display: flex; flex-direction: column; gap: 2px; }
+    #sourceHealthText { font-size: 12.5px; }
+
+    /* KPI strip */
+    .kpi-row { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); }
+    .kpi-pill { padding: 12px 16px; display: flex; flex-direction: column; gap: 2px; border-left: 1px solid var(--border); }
+    .kpi-pill:first-child { border-left: none; }
+    .kpi-title { font-size: 12.5px; color: var(--muted); font-weight: 500; display: flex; align-items: center; gap: 6px; }
+    .kpi-title i { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
+    .kpi-num { font-size: 24px; font-weight: 600; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; color: var(--text); }
+
+    /* Filters */
+    .filter-panel { padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; }
+    .filter-tier { display: grid; gap: 10px; align-items: end; }
+    .filter-tier.top { grid-template-columns: minmax(240px, 2.4fr) repeat(3, minmax(150px, 1fr)) auto; }
+    .filter-tier.more { grid-template-columns: repeat(7, minmax(0, 1fr)); padding-top: 12px; border-top: 1px solid var(--border); }
+    .filter-group { display: flex; flex-direction: column; gap: 5px; }
+    .filter-group label { font-size: 12px; font-weight: 500; color: var(--muted); }
+    .filter-group select, .filter-group input { width: 100%; }
+    .search-wrap { position: relative; }
+    .search-wrap svg { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); color: var(--muted); pointer-events: none; }
+    .search-wrap input { padding-left: 32px; }
+
+    /* Multi-selects */
+    .multi-select-container { position: relative; width: 100%; }
+    .multi-select-btn { width: 100%; justify-content: flex-start; font-weight: 400; padding: 0 28px 0 10px;
+      background: var(--input-bg) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%238a93a1' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat right 10px center; }
+    .multi-select-btn:hover { border-color: var(--border-focus); background-color: var(--input-bg); }
+    .multi-select-btn span:first-child { overflow: hidden; text-overflow: ellipsis; }
+    .multi-btn-arrow { display: none; }
+    .multi-select-menu {
+      position: absolute; top: calc(100% + 4px); left: 0; width: max(100%, 250px); z-index: 1000;
+      background: var(--panel); border: 1px solid var(--border-strong); border-radius: var(--radius);
+      box-shadow: var(--pop-shadow); display: flex; flex-direction: column; overflow: hidden;
+    }
+    .multi-select-actions { display: flex; gap: 6px; padding: 8px; border-bottom: 1px solid var(--border); }
+    .mini-btn { height: 26px; padding: 0 9px; font-size: 12px; font-weight: 500; color: var(--muted); }
+    .mini-btn:hover { color: var(--text); }
+    .multi-options-list { padding: 4px; overflow-y: auto; max-height: 260px; display: flex; flex-direction: column; gap: 1px; }
+    .multi-option { display: flex; align-items: center; gap: 9px; padding: 6px 8px; border-radius: var(--radius-sm); cursor: pointer; user-select: none; font-size: 13px; }
+    .multi-option:hover { background: var(--btn-hover); }
+    .multi-option input[type="checkbox"] { width: 14px; height: 14px; padding: 0; accent-color: var(--emerald); cursor: pointer; }
+    .multi-opt-text { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .multi-badge { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .track-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+
+    /* Auto-apply panel */
+    .auto-bar { padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; }
+    .auto-top { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
+    .auto-title { display: flex; align-items: center; gap: 10px; }
+    .auto-title h2 { display: flex; align-items: center; gap: 8px; }
+    .live-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--emerald); box-shadow: 0 0 0 3px color-mix(in srgb, var(--emerald) 22%, transparent); }
+    .auto-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .auto-foot { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding-top: 12px; border-top: 1px solid var(--border); }
+    .auto-foot .spacer { flex: 1; }
+    #autoQueueSummaryText { font-size: 12.5px; color: var(--muted); }
+    .toggle-chip { height: 30px; border-radius: 999px; padding: 0 12px; font-size: 12.5px; }
+    .toggle-chip.on { background: color-mix(in srgb, var(--emerald) 16%, transparent); border-color: var(--emerald); color: var(--emerald); }
+    .identity { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--muted); }
+    .identity strong { color: var(--text); font-weight: 500; }
+    .code-field { display: inline-flex; align-items: center; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--input-bg); overflow: hidden; }
+    .code-field input { border: none; height: 30px; width: 150px; background: transparent; }
+    .code-field button { height: 30px; border: none; border-left: 1px solid var(--border-strong); border-radius: 0; font-size: 12.5px; }
+    .pop { position: relative; }
+    .popover {
+      position: absolute; right: 0; top: calc(100% + 6px); z-index: 1001; width: 320px;
+      background: var(--panel); border: 1px solid var(--border-strong); border-radius: var(--radius);
+      box-shadow: var(--pop-shadow); padding: 14px; display: flex; flex-direction: column; gap: 12px;
+    }
+    .popover select { width: 100%; }
+
+    /* Table */
+    .table-panel { padding: 0; overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+    th, td { padding: 12px 10px; text-align: left; border-bottom: 1px solid var(--border); vertical-align: top; }
+    th { color: var(--muted); font-size: 12px; font-weight: 500; background: var(--th-bg); user-select: none; white-space: nowrap; padding-top: 10px; padding-bottom: 10px; }
+    th:first-child { border-top-left-radius: var(--radius); }
+    th:last-child { border-top-right-radius: var(--radius); }
     th.sortable { cursor: pointer; }
     th.sortable:hover { color: var(--text); }
-    tr:hover { background: var(--card-hover); }
-    .company-name { font-size: 15px; font-weight: 800; color: var(--text); letter-spacing: -0.01em; }
-    .sub-brand { font-size: 11px; color: var(--muted); }
+    th.sortable::after { content: " ↕"; opacity: 0.45; font-size: 11px; }
+    tbody tr:last-child td { border-bottom: none; }
+    tbody tr { cursor: default; }
+    tbody tr:hover { background: var(--card-hover); }
+    td.num { white-space: nowrap; font-variant-numeric: tabular-nums; }
+    .company-name { font-size: 14px; font-weight: 600; color: var(--text); }
+    .sub-brand, .cell-sub { font-size: 12.5px; color: var(--muted); margin-top: 2px; }
+    .tier-1-text { color: var(--purple); }
+    .tier-2-text { color: var(--blue); }
+    a.job-link { color: var(--link-color); text-decoration: none; font-weight: 600; font-size: 14px; line-height: 1.35; }
+    a.job-link:hover { color: var(--emerald); text-decoration: underline; text-underline-offset: 2px; }
+    .role-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 5px; }
+    .role-cell { min-width: 260px; max-width: 420px; }
+    .role-cell .cell-sub { display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden; }
+    th:first-child, td:first-child { padding-left: 16px; }
+    th:last-child, td:last-child { padding-right: 16px; }
+    .pay { white-space: nowrap; font-weight: 600; font-variant-numeric: tabular-nums; }
+    .loc-cell { min-width: 120px; max-width: 170px; }
     .badge {
-      display: inline-block;
-      font-size: 11px;
-      padding: 2px 7px;
-      border-radius: var(--radius);
-      font-weight: 600;
-      border: 1px solid var(--border);
-      background: var(--badge-bg);
-      color: var(--badge-text);
+      display: inline-flex; align-items: center; gap: 4px; font-size: 12px; line-height: 1; padding: 4px 8px;
+      border-radius: 999px; font-weight: 500; border: 1px solid transparent; background: var(--badge-bg); color: var(--badge-text); white-space: nowrap;
     }
-    
-    /* Tier styling */
-    .tier-1 { border-color: var(--purple); color: var(--purple); background: rgba(168, 85, 247, 0.12); }
-    .tier-2 { border-color: var(--blue); color: var(--blue); background: rgba(59, 130, 246, 0.12); }
-    
-    /* Strict track styling */
-    .track-nontech { border-color: var(--emerald); color: var(--emerald); background: rgba(16, 185, 129, 0.12); }
-    .track-pi { border-color: var(--amber); color: var(--amber); background: rgba(245, 158, 11, 0.12); }
-    .track-tpm { border-color: var(--purple); color: var(--purple); background: rgba(168, 85, 247, 0.12); }
-    
-    .chip-box {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
-      margin-top: 8px;
-      padding: 8px;
-      background: var(--input-bg);
-      border-radius: var(--radius);
-      border: 1px solid var(--border);
-    }
-    .chip {
-      background: var(--btn-bg);
-      color: var(--text);
-      padding: 3px 8px;
-      border-radius: var(--radius);
-      font-size: 11px;
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      border: 1px solid var(--border);
-    }
-    .chip span { cursor: pointer; color: #ef4444; font-weight: bold; }
-    .hidden { display: none !important; }
-    a.job-link { color: var(--link-color); text-decoration: none; font-weight: 600; font-size: 13.5px; }
-    a.job-link:hover { text-decoration: underline; }
+    .tier-1 { color: var(--purple); background: color-mix(in srgb, var(--purple) 14%, transparent); }
+    .tier-2 { color: var(--blue); background: color-mix(in srgb, var(--blue) 14%, transparent); }
+    .track-nontech { color: var(--emerald); background: color-mix(in srgb, var(--emerald) 13%, transparent); }
+    .track-pi { color: var(--amber); background: color-mix(in srgb, var(--amber) 14%, transparent); }
+    .track-tpm { color: var(--purple); background: color-mix(in srgb, var(--purple) 14%, transparent); }
+    .badge.warn { color: var(--danger); background: color-mix(in srgb, var(--danger) 13%, transparent); }
+    .badge.key { color: var(--amber); background: color-mix(in srgb, var(--amber) 13%, transparent); }
+    .source-cell { display: flex; flex-direction: column; align-items: flex-start; gap: 5px; }
+    .fit { display: flex; flex-direction: column; gap: 5px; width: 54px; }
+    .fit b { font-weight: 600; font-variant-numeric: tabular-nums; }
+    .fit-bar { height: 4px; border-radius: 2px; background: var(--badge-bg); overflow: hidden; }
+    .fit-bar i { display: block; height: 100%; border-radius: 2px; background: var(--emerald); }
+    .fit.mid .fit-bar i { background: var(--blue); }
+    .fit.low .fit-bar i { background: var(--muted); }
 
-    /* Posted timestamp styling */
-    .posted-cell { display: flex; flex-direction: column; gap: 3px; min-width: 140px; }
-    .posted-time { font-weight: 700; font-size: 12.5px; color: var(--text); }
-    .exact-pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 4px;
-      border: 1px solid var(--emerald);
-      color: var(--emerald);
-      background: rgba(16, 185, 129, 0.12);
-      font-size: 10px;
-      padding: 1px 5px;
-      border-radius: var(--radius);
-      font-weight: 600;
-    }
-    .date-pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 4px;
-      border: 1px solid var(--border);
-      font-size: 10px;
-      padding: 1px 5px;
-      border-radius: var(--radius);
-      opacity: 0.8;
-    }
+    /* Posted cell */
+    .posted-cell { display: flex; flex-direction: column; gap: 3px; min-width: 128px; }
+    .posted-time { font-weight: 600; font-size: 13.5px; white-space: nowrap; }
+    .exact-pill, .date-pill { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted); }
+    .exact-pill::before, .date-pill::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--muted); }
+    .exact-pill::before { background: var(--emerald); }
 
-    /* Precision Multi-Select Dropdowns */
-    .multi-select-container { position: relative; width: 100%; }
-    .multi-select-btn {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      width: 100%;
-      background: var(--input-bg);
-      border: 1px solid var(--border);
-      color: var(--text);
-      padding: 7px 10px;
-      border-radius: var(--radius);
-      font-size: 12px;
-      font-weight: 500;
-      cursor: pointer;
-      text-align: left;
-      user-select: none;
-      transition: border-color 0.15s, background 0.15s;
-    }
-    .multi-select-btn:hover, .multi-select-btn:focus { border-color: var(--border-focus); outline: none; }
-    .multi-btn-arrow { font-size: 9px; color: var(--muted); margin-left: 6px; }
-    .multi-select-menu {
-      position: absolute;
-      top: calc(100% + 4px);
-      left: 0;
-      width: 100%;
-      min-width: 230px;
-      background: var(--panel);
-      border: 1px solid var(--border);
-      border-radius: var(--radius);
-      box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.55), 0 8px 10px -6px rgba(0, 0, 0, 0.4);
-      z-index: 1000;
-      display: flex;
-      flex-direction: column;
-      overflow: hidden;
-    }
-    .multi-select-actions {
-      display: flex;
-      gap: 6px;
-      padding: 6px 8px;
-      border-bottom: 1px solid var(--border);
-      background: var(--panel-secondary);
-    }
-    .mini-btn {
-      padding: 2px 7px;
-      font-size: 10px;
-      font-weight: 700;
-      text-transform: uppercase;
-      letter-spacing: 0.04em;
-      border-radius: var(--radius);
-      background: var(--btn-bg);
-      border: 1px solid var(--border);
-      color: var(--muted);
-      cursor: pointer;
-      transition: 0.12s;
-    }
-    .mini-btn:hover { color: var(--text); background: var(--btn-hover); border-color: var(--border-focus); }
-    .multi-options-list {
-      padding: 4px;
-      overflow-y: auto;
-      max-height: 240px;
-      display: flex;
-      flex-direction: column;
-      gap: 2px;
-    }
-    .multi-option {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      padding: 5px 8px;
-      border-radius: var(--radius);
-      cursor: pointer;
-      user-select: none;
-      font-size: 12px;
-      color: var(--text);
-      transition: background 0.1s;
-    }
-    .multi-option:hover { background: var(--card-hover); }
-    .multi-option input[type="checkbox"] {
-      width: 13px;
-      height: 13px;
-      accent-color: var(--emerald);
-      cursor: pointer;
-      margin: 0;
-      border-radius: var(--radius);
-    }
-    .multi-opt-text { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 11.5px; }
-    .multi-badge {
-      font-size: 10px;
-      padding: 1px 5px;
-      border-radius: var(--radius);
-      background: var(--panel-secondary);
-      border: 1px solid var(--border);
-      color: var(--muted);
-      font-weight: 600;
-      font-variant-numeric: tabular-nums;
-    }
-    .track-dot { width: 7px; height: 7px; border-radius: var(--radius); flex-shrink: 0; }
-
-    /* Bespoke Brand Logo & Header Layout */
-    .brand-row { display: flex; align-items: center; gap: 12px; }
-    .brand-mark { width: 34px; height: 34px; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
-    .brand-title { font-size: 17px; font-weight: 800; letter-spacing: 0.04em; color: var(--text); text-transform: uppercase; }
-
-    /* Modal Overlay & Drawer */
-    .modal-overlay { position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0, 0, 0, 0.75); backdrop-filter: blur(4px); display: flex; justify-content: center; align-items: center; z-index: 9999; padding: 12px; }
-    .modal-content { width: 100%; max-width: 920px; max-height: 90vh; display: flex; flex-direction: column; overflow: hidden; border-radius: var(--radius); box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.6), 0 10px 10px -5px rgba(0, 0, 0, 0.4); }
-
-    /* Sleek Action Cluster & Auto-Apply Command Bar */
-    .action-cluster { display: inline-flex; align-items: center; gap: 4px; flex-wrap: nowrap; white-space: nowrap; }
-    tr.active-job-row {
-      background: rgba(16, 185, 129, 0.11) !important;
-      box-shadow: inset 4px 0 0 0 var(--emerald), inset 0 0 0 1px rgba(16, 185, 129, 0.35);
-      transition: background 0.2s ease, box-shadow 0.2s ease;
-    }
-    tr.active-job-row td:first-child {
-      padding-left: 14px;
-    }
-    @keyframes activeRowPulse {
-      0% { background: rgba(16, 185, 129, 0.28); }
-      100% { background: rgba(16, 185, 129, 0.11); }
-    }
-    tr.active-job-row.pulse-return {
-      animation: activeRowPulse 1.2s ease-out;
-    }
-    .active-row-pin {
-      display: inline-flex;
-      align-items: center;
-      gap: 4px;
-      background: rgba(16, 185, 129, 0.18);
-      border: 1px solid var(--emerald);
-      color: var(--emerald);
-      font-size: 9.5px;
-      font-weight: 800;
-      padding: 1px 6px;
-      border-radius: var(--radius);
-      margin-left: 6px;
-      vertical-align: middle;
-    }
-    .jump-active-pill {
-      position: fixed;
-      bottom: 18px;
-      right: 22px;
-      z-index: 9500;
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      background: var(--panel);
-      border: 1px solid var(--emerald);
-      color: var(--text);
-      padding: 8px 13px;
-      border-radius: 999px;
-      box-shadow: 0 10px 25px rgba(0, 0, 0, 0.65);
-      font-size: 11.5px;
-      font-weight: 700;
-      cursor: pointer;
-      transition: transform 0.15s ease, box-shadow 0.15s ease;
-    }
-    .jump-active-pill:hover {
-      transform: translateY(-2px);
-      box-shadow: 0 14px 28px rgba(16, 185, 129, 0.25);
-    }
-    .btn-auto-apply {
-      background: rgba(16, 185, 129, 0.14);
-      border: 1px solid var(--emerald);
-      color: var(--emerald);
-      font-weight: 700;
-      font-size: 10.5px;
-      padding: 3px 7px;
-      border-radius: var(--radius);
-      cursor: pointer;
-      transition: all 0.15s ease;
-    }
-    .btn-auto-apply:hover:not(:disabled) {
-      background: var(--emerald);
-      color: #090d16;
-    }
-    .btn-cater {
-      background: rgba(168, 85, 247, 0.10);
-      border: 1px solid #a855f7;
-      color: #c084fc;
-      font-weight: 600;
-      font-size: 10.5px;
-      padding: 3px 6px;
-      border-radius: var(--radius);
-      cursor: pointer;
-    }
-    .btn-cater.catered {
-      background: rgba(16, 185, 129, 0.08);
-      border-color: rgba(16, 185, 129, 0.45);
-      color: var(--emerald);
-    }
-    .icon-pill-group {
-      display: inline-flex;
-      align-items: center;
-      border: 1px solid var(--border);
-      border-radius: var(--radius);
-      overflow: hidden;
-      background: var(--panel-secondary);
-    }
-    .icon-pill-btn {
-      border: none;
-      border-right: 1px solid var(--border);
-      background: transparent;
-      color: var(--muted);
-      padding: 3px 5.5px;
-      font-size: 11px;
-      cursor: pointer;
-      border-radius: 0;
-      line-height: 1;
-    }
+    /* Row actions */
+    .action-cluster { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; width: 184px; }
+    .btn-auto-apply, .btn-cater { height: 28px; padding: 0 10px; font-size: 12.5px; font-weight: 600; }
+    .btn-auto-apply { background: var(--emerald); border-color: var(--emerald); color: var(--accent-ink); }
+    .btn-auto-apply:hover:not(:disabled) { background: var(--emerald); filter: brightness(1.07); }
+    .btn-auto-apply:disabled { background: transparent; color: var(--emerald); border-color: var(--border-strong); }
+    .btn-cater { color: var(--purple); border-color: color-mix(in srgb, var(--purple) 45%, transparent); background: transparent; }
+    .btn-cater:hover { background: color-mix(in srgb, var(--purple) 12%, transparent); }
+    .btn-cater.catered { color: var(--emerald); border-color: color-mix(in srgb, var(--emerald) 40%, transparent); }
+    .icon-pill-group { display: inline-flex; align-items: center; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); overflow: hidden; }
+    .icon-pill-btn { height: 26px; width: 28px; padding: 0; border: none; border-right: 1px solid var(--border); border-radius: 0; background: transparent; color: var(--muted); font-size: 13px; }
     .icon-pill-btn:last-child { border-right: none; }
-    .icon-pill-btn:hover { background: var(--card-hover); color: var(--text); }
-    .icon-pill-btn.active-star { color: #f59e0b; background: rgba(245, 158, 11, 0.12); font-weight: 700; }
-    .icon-pill-btn.active-applied { color: var(--emerald); background: rgba(16, 185, 129, 0.14); font-weight: 700; }
-    .icon-pill-btn.danger:hover { color: #ef4444; background: rgba(239, 68, 68, 0.12); }
-    .auto-bar {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      flex-wrap: wrap;
-      gap: 12px;
-      padding: 10px 14px;
-      background: linear-gradient(90deg, rgba(16, 185, 129, 0.08) 0%, rgba(59, 130, 246, 0.06) 100%);
-      border: 1px solid rgba(16, 185, 129, 0.35);
-      border-radius: var(--radius);
+    .icon-pill-btn:hover { background: var(--btn-hover); color: var(--text); }
+    .icon-pill-btn.active-star { color: var(--amber); }
+    .icon-pill-btn.active-applied { color: var(--emerald); font-weight: 700; }
+    .icon-pill-btn.danger:hover { color: var(--danger); }
+
+    /* Active row */
+    tr.active-job-row { background: color-mix(in srgb, var(--emerald) 8%, transparent) !important; box-shadow: inset 3px 0 0 0 var(--emerald); }
+    @keyframes activeRowPulse { 0% { background: color-mix(in srgb, var(--emerald) 22%, transparent); } 100% { background: color-mix(in srgb, var(--emerald) 8%, transparent); } }
+    tr.active-job-row.pulse-return { animation: activeRowPulse 1.2s ease-out; }
+    .active-row-pin { display: inline-flex; align-items: center; font-size: 11.5px; font-weight: 600; color: var(--emerald); margin-left: 8px; vertical-align: 1px; }
+    .jump-active-pill {
+      position: fixed; bottom: 18px; right: 22px; z-index: 9500; display: flex; align-items: center; gap: 8px;
+      background: var(--panel); border: 1px solid var(--border-strong); color: var(--text);
+      padding: 9px 14px; border-radius: 999px; box-shadow: var(--pop-shadow); font-size: 12.5px; font-weight: 500; cursor: pointer;
+    }
+    .jump-active-pill:hover { border-color: var(--emerald); }
+
+    /* Drawers (setup panels) */
+    .drawer-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+    .drawer-section { padding-top: 16px; margin-top: 16px; border-top: 1px solid var(--border); }
+    .chip-box { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; padding: 8px; background: var(--input-bg); border-radius: var(--radius-sm); border: 1px solid var(--border); min-height: 44px; }
+    .chip { background: var(--badge-bg); color: var(--text); padding: 3px 4px 3px 9px; border-radius: 999px; font-size: 12.5px; display: inline-flex; align-items: center; gap: 4px; }
+    .chip span { cursor: pointer; color: var(--muted); font-weight: 600; width: 18px; height: 18px; display: inline-flex; align-items: center; justify-content: center; border-radius: 50%; }
+    .chip span:hover { color: var(--danger); background: color-mix(in srgb, var(--danger) 14%, transparent); }
+    .input-row { display: flex; gap: 8px; }
+    .input-row input { flex: 1; }
+
+    /* Modals */
+    .modal-overlay { position: fixed; inset: 0; background: rgba(5, 7, 10, 0.6); backdrop-filter: blur(3px); display: flex; justify-content: center; align-items: center; z-index: 9999; padding: 16px; }
+    .modal-content { width: 100%; max-width: 920px; max-height: 90vh; display: flex; flex-direction: column; overflow: hidden; box-shadow: var(--pop-shadow); }
+    .modal-content h2 { font-size: 16px; }
+    .choice { display: block !important; height: auto !important; width: 100%; text-align: left; padding: 14px !important; white-space: normal !important; }
+
+    /* Narrow screens */
+    @media (max-width: 1400px) {
+      .filter-tier.more { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    }
+    @media (max-width: 1000px) {
+      .shell { grid-template-columns: minmax(0, 1fr); }
+      .sidebar { position: static; height: auto; border-right: none; border-bottom: 1px solid var(--border); display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; align-items: start; }
+      .sidebar .brand { grid-column: 1 / -1; }
+      .sidebar-foot { margin-top: 0; border-top: none; padding-top: 0; }
+      .main { padding: 16px; }
+      .kpi-row { grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); }
+      .kpi-pill { border-left: none; border-top: 1px solid var(--border); }
+      .filter-tier.top { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .filter-tier.top .search-group { grid-column: 1 / -1; }
+      .filter-tier.more { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .drawer-grid { grid-template-columns: 1fr; }
     }
   </style>
 </head>
 <body>
-  <div class="container">
-    <!-- Top Command Bar with Lookback & Theme Selectors -->
-    <div class="card row-between" style="padding: 10px 14px;">
-      <div class="brand-row">
-        <div class="brand-mark">
-          <svg width="34" height="34" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
-            <rect x="2" y="2" width="28" height="28" rx="2" stroke="var(--emerald)" stroke-width="1.75" />
-            <circle cx="16" cy="16" r="9" stroke="var(--muted)" stroke-width="1" stroke-dasharray="2 2" opacity="0.65" />
-            <circle cx="16" cy="16" r="4.5" stroke="var(--text)" stroke-width="1" opacity="0.85" />
-            <line x1="16" y1="2" x2="16" y2="7" stroke="var(--emerald)" stroke-width="1.5" />
-            <line x1="16" y1="25" x2="16" y2="30" stroke="var(--emerald)" stroke-width="1.5" />
-            <line x1="2" y1="16" x2="7" y2="16" stroke="var(--emerald)" stroke-width="1.5" />
-            <line x1="25" y1="16" x2="30" y2="16" stroke="var(--emerald)" stroke-width="1.5" />
-            <rect x="14.25" y="14.25" width="3.5" height="3.5" rx="0.5" fill="var(--emerald)" />
-            <path d="M16 16L24 8" stroke="var(--emerald)" stroke-width="1.25" stroke-linecap="round" opacity="0.9" />
-          </svg>
-        </div>
-        <div>
-          <div style="display: flex; align-items: center; gap: 8px;">
-            <h1 class="brand-title">CAREER SCANNER</h1>
-            <span class="badge" style="font-size: 9.5px; letter-spacing: 0.08em; padding: 1px 5px; border-color: var(--emerald); color: var(--emerald); font-weight: 800;">DIRECT ATS RADAR</span>
-            <button onclick="location.href='/metrics'" title="Applications, resumes, replies and interviews over time" style="margin-left: 10px; border-color: var(--blue); color: var(--blue); font-weight: 700;">📊 Metrics &amp; Replies</button>
-          </div>
-          <p id="telemetryText" class="subtext">Ready to scan direct ATS endpoints (Greenhouse, Lever, Ashby, Workday, SmartRecruiters, Amazon) & LinkedIn/Indeed sweeps.</p>
-        </div>
-      </div>
-      <div class="btn-row">
-        <!-- Theme Toggle Dropdown -->
-        <select id="themeSelect" onchange="setTheme(this.value)" style="width: auto; font-weight: 600;">
-          <option value="dark">🌙 Dark Grey</option>
-          <option value="light">☀️ Executive Light</option>
-          <option value="minimal-gray">🪨 Minimal Gray</option>
-          <option value="cyberpunk">⚡ Cyberpunk Neon</option>
-        </select>
-
-        <select id="lookbackSelect" onchange="updateLookback()" style="width: auto; font-weight: 600;">
-          <option value="5">⚡ Sweep Window: 5 Hours</option>
-          <option value="10">⚡ Sweep Window: 10 Hours</option>
-          <option value="24">⏱ Sweep Window: 24 Hours</option>
-          <option value="48">⏱ Sweep Window: 48 Hours</option>
-          <option value="72">⏱ Sweep Window: 3 Days</option>
-          <option value="168">⏱ Sweep Window: 7 Days</option>
-          <option value="336">⏱ Sweep Window: 14 Days</option>
-        </select>
-        <button id="runAllBtn" class="primary" onclick="triggerRun('ALL')">▶ Scan All Hubs</button>
-        <button class="city-btn" style="border-color: var(--emerald); color: var(--emerald);" onclick="triggerRun('us_national')">⚡ All USA (National)</button>
-        <button class="city-btn" onclick="triggerRun('seattle_wa')">⚡ Seattle</button>
-        <button class="city-btn" onclick="triggerRun('denver_co')">⚡ Denver</button>
-        <button class="city-btn" onclick="triggerRun('portland_or')">⚡ Portland</button>
-        <button class="city-btn" onclick="triggerRun('austin_tx')">⚡ Austin</button>
-        <button onclick="togglePanel('visualSettings')">🎛 Keywords & Hubs</button>
-        <button onclick="togglePanel('kbDrawer')">🧠 Knowledge Bank</button>
-        <button onclick="togglePanel('vaultDrawer')" style="border-color: var(--amber); color: var(--amber);">🔑 Vault & Past Apps (<span id="vaultCountTop">152</span>)</button>
-        <button onclick="exportCSV()">⬇ CSV</button>
-        <button onclick="confirmClearJobs()" style="border-color: #ef4444; color: #ef4444;">🗑️ Reset / Clear Jobs</button>
-      </div>
-    </div>
-
-    <!-- Quick KPI Summary Strip -->
-    <div class="kpi-row">
-      <div class="kpi-pill">
-        <span class="kpi-title">Matching Roles</span>
-        <span id="kpiTotal" class="kpi-num">0</span>
-      </div>
-      <div class="kpi-pill">
-        <span class="kpi-title">Posted Today</span>
-        <span id="kpiToday" class="kpi-num" style="color: var(--emerald);">0</span>
-      </div>
-      <div class="kpi-pill">
-        <span class="kpi-title">Exact Time Known (AM/PM)</span>
-        <span id="kpiExact" class="kpi-num" style="color: var(--blue);">0</span>
-      </div>
-      <div class="kpi-pill">
-        <span class="kpi-title">Saved Positions</span>
-        <span id="kpiSaved" class="kpi-num" style="color: var(--amber);">0</span>
-      </div>
-      <div class="kpi-pill">
-        <span class="kpi-title">High Fit (≥ 80%)</span>
-        <span id="kpiHighFit" class="kpi-num" style="color: var(--purple);">0</span>
-      </div>
-    </div>
-
-    <!-- Visual No-Code Keyword, Track & Hub Manager -->
-    <div id="visualSettings" class="card hidden">
-      <div class="row-between" style="margin-bottom: 12px;">
-        <strong>No-Code Keyword, City Hub & Track Controls</strong>
-        <button class="primary" onclick="saveVisualSettings()">💾 Save Configuration</button>
-      </div>
-      <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px;">
-        <div>
-          <label class="subtext"><strong>Target Role Keywords</strong> (Click × to remove, or type & press Add)</label>
-          <div style="display: flex; gap: 6px; margin-top: 6px;">
-            <input id="newRoleKw" type="text" placeholder="e.g., Business Architecture, Six Sigma..." />
-            <button onclick="addChip('role_keywords', 'newRoleKw')">+ Add</button>
-          </div>
-          <div id="roleChips" class="chip-box"></div>
-        </div>
-        <div>
-          <label class="subtext"><strong>Negative Exclusion Keywords</strong> (Roles containing these are blocked)</label>
-          <div style="display: flex; gap: 6px; margin-top: 6px;">
-            <input id="newExKw" type="text" placeholder="e.g., Clearance, Retail, Intern..." />
-            <button onclick="addChip('exclude_keywords', 'newExKw')">+ Add</button>
-          </div>
-          <div id="excludeChips" class="chip-box"></div>
-        </div>
-      </div>
-      <div style="margin-top: 16px; border-top: 1px solid var(--border); padding-top: 12px; display: grid; grid-template-columns: 1fr 1fr; gap: 16px;">
-        <div>
-          <label class="subtext"><strong>Candidate Name</strong> (Used for resume file naming)</label>
-          <input id="candidateNameInput" type="text" placeholder="e.g. Jane Doe" style="margin-top: 6px; width: 100%;" />
-        </div>
-        <div>
-          <label class="subtext"><strong>Custom Gemini Gem URL</strong> (Automated resume builder)</label>
-          <input id="geminiGemUrlInput" type="text" placeholder="https://gemini.google.com/gem/..." style="margin-top: 6px; width: 100%;" />
-        </div>
-      </div>
-      <div style="margin-top: 16px; border-top: 1px solid var(--border); padding-top: 12px;">
-        <label class="subtext"><strong>Google Docs PDF Webhook URL</strong> (Apps Script Web App <code>https://script.google.com/macros/s/.../exec</code>)</label>
-        <div style="display: flex; gap: 8px; margin-top: 6px;">
-          <input id="webhookUrlInput" type="text" placeholder="https://script.google.com/macros/s/.../exec" style="flex: 1;" />
-          <button class="primary" onclick="saveVisualSettings()">💾 Save Settings</button>
-        </div>
-        <p class="subtext" style="font-size: 11px; margin-top: 4px; color: var(--text-muted);">When you click <strong>✨ Cater Resume</strong>, Career Scanner sends Gemini's tailored resume Markdown directly to this Webhook to format and compile your executive PDF.</p>
-      </div>
-    </div>
-
-    <!-- Personal Knowledge Bank Drawer -->
-    <div id="kbDrawer" class="card hidden">
-      <div class="row-between" style="margin-bottom: 8px;">
-        <div>
-          <strong>Personal Knowledge Bank & Experience Matcher</strong>
-          <p class="subtext">Paste your resume bullets, STAR stories, methodologies (Lean Six Sigma, PMO, Process Improvement), and achievements. Every scraped job is scored against this text.</p>
-        </div>
-        <button class="primary" onclick="saveVisualSettings()">💾 Save Knowledge Bank</button>
-      </div>
-      <textarea id="kbTextarea" rows="7" style="width: 100%; margin-top: 6px;"></textarea>
-    </div>
-
-    <!-- Saved Workday Credential Vault & Past Applications Drawer -->
-    <div id="vaultDrawer" class="card hidden">
-      <div class="row-between" style="margin-bottom: 10px;">
-        <div>
-          <strong>🔑 Workday Credential Vault & Historical Applications Log</strong>
-          <p class="subtext">Imported from your Google Passwords export: <strong>152 Workday tenants</strong> and <strong>122 other ATS accounts</strong> are wired into <code>workday_accounts.json</code> for automatic 1-click Sign-In, plus <strong>63 past applied roles</strong>.</p>
-        </div>
-        <button onclick="togglePanel('vaultDrawer')">✕ Close</button>
-      </div>
-      <div style="display: grid; grid-template-columns: 1fr 1.3fr; gap: 16px;">
-        <div>
-          <label class="subtext"><strong>🏢 Companies with Saved Workday Logins (<span id="vaultCompanyCount">152</span>)</strong> — Click any company to filter jobs</label>
-          <div id="vaultCompaniesBox" class="chip-box" style="max-height: 220px; overflow-y: auto; margin-top: 6px;"></div>
-        </div>
-        <div>
-          <label class="subtext"><strong>📜 Historical Applied Roles Extracted from Password Vault (<span id="vaultPastAppsCount">63</span>)</strong></label>
-          <div id="vaultPastAppsBox" style="max-height: 220px; overflow-y: auto; margin-top: 6px; border: 1px solid var(--border); border-radius: var(--radius); padding: 8px; font-size: 11.5px;"></div>
-        </div>
-      </div>
-    </div>
-
-    <!-- Revamped Filter Bar (Never gets lost!) -->
-    <div class="filter-panel">
-      <!-- Tier 1: Search, Sort & Recency -->
-      <div class="filter-tier">
-        <div class="filter-group search-group">
-          <label>🔍 Live Search</label>
-          <input id="fSearch" type="text" placeholder="Search company (Apple, Meta, Amazon, Stripe), title, skill..." oninput="render()" />
-        </div>
-        
-        <div class="filter-group">
-          <label>↕ Sort Order</label>
-          <select id="fSort" onchange="render()">
-            <option value="auto_apply_recent">⚡ Auto-Apply First (1-Page → Workday, Newest)</option>
-            <option value="auto_apply_fit">⚡ Auto-Apply First (Best Fit → Low)</option>
-            <option value="vault_workday_recent">🔑 Saved Workday Logins First (Newest → Oldest)</option>
-            <option value="workday_recent">🏢 Workday Auto-Apply First (Newest → Oldest)</option>
-            <option value="posted_recent">🕒 Most Recent First (Newest)</option>
-            <option value="score_high">🎯 Match Fit (High → Low)</option>
-            <option value="salary_high">💰 Base Salary (High → Low)</option>
-            <option value="company_az">🏢 Company Name (A → Z)</option>
-            <option value="location_az">📍 Location / Region (A → Z)</option>
-            <option value="posted_oldest">🕒 Oldest First</option>
-          </select>
-        </div>
-
-        <div class="filter-group">
-          <label>📅 Posted When</label>
-          <select id="fPosted" onchange="render()">
-            <option value="ALL">All Postings</option>
-            <option value="5H">⚡ Past 5 Hours</option>
-            <option value="10H">⚡ Past 10 Hours</option>
-            <option value="24H">⏱ Past 24 Hours</option>
-            <option value="TODAY">📅 Posted Today (Calendar)</option>
-            <option value="48H" selected>⏱ Past 48 Hours</option>
-            <option value="EXACT_ONLY">⚡ Exact Time Known Only</option>
-          </select>
-        </div>
-
-        <div class="filter-group">
-          <label>🌐 ATS / Platform (Multi-Select)</label>
-          <div class="multi-select-container">
-            <button type="button" class="multi-select-btn" onclick="toggleMultiSelect('ats')">
-              <span id="atsMultiLabel">All ATS & Sweeps (8/8)</span>
-              <span class="multi-btn-arrow">▾</span>
-            </button>
-            <div class="multi-select-menu hidden" id="atsMultiMenu">
-              <div class="multi-select-actions">
-                <button type="button" class="mini-btn" onclick="setMultiSelect('ats', true)">All</button>
-                <button type="button" class="mini-btn" onclick="setMultiSelect('ats', 'direct')">⚡ Direct Only</button>
-                <button type="button" class="mini-btn" onclick="setMultiSelect('ats', false)">Clear</button>
-              </div>
-              <div class="multi-options-list">
-                <label class="multi-option">
-                  <input type="checkbox" value="Greenhouse" checked onchange="onMultiCheckboxChange('ats', this.value, this.checked)" />
-                  <span class="multi-opt-text">Greenhouse Direct</span>
-                  <span class="multi-badge" data-count-ats="Greenhouse">0</span>
-                </label>
-                <label class="multi-option">
-                  <input type="checkbox" value="Ashby" checked onchange="onMultiCheckboxChange('ats', this.value, this.checked)" />
-                  <span class="multi-opt-text">Ashby Direct</span>
-                  <span class="multi-badge" data-count-ats="Ashby">0</span>
-                </label>
-                <label class="multi-option">
-                  <input type="checkbox" value="Lever" checked onchange="onMultiCheckboxChange('ats', this.value, this.checked)" />
-                  <span class="multi-opt-text">Lever Direct</span>
-                  <span class="multi-badge" data-count-ats="Lever">0</span>
-                </label>
-                <label class="multi-option">
-                  <input type="checkbox" value="Workday" checked onchange="onMultiCheckboxChange('ats', this.value, this.checked)" />
-                  <span class="multi-opt-text">Workday Direct</span>
-                  <span class="multi-badge" data-count-ats="Workday">0</span>
-                </label>
-                <label class="multi-option">
-                  <input type="checkbox" value="SmartRecruiters" checked onchange="onMultiCheckboxChange('ats', this.value, this.checked)" />
-                  <span class="multi-opt-text">SmartRecruiters Direct</span>
-                  <span class="multi-badge" data-count-ats="SmartRecruiters">0</span>
-                </label>
-                <label class="multi-option">
-                  <input type="checkbox" value="Amazon" checked onchange="onMultiCheckboxChange('ats', this.value, this.checked)" />
-                  <span class="multi-opt-text">Amazon Direct</span>
-                  <span class="multi-badge" data-count-ats="Amazon">0</span>
-                </label>
-                <label class="multi-option">
-                  <input type="checkbox" value="LinkedIn" checked onchange="onMultiCheckboxChange('ats', this.value, this.checked)" />
-                  <span class="multi-opt-text">LinkedIn Sweeps</span>
-                  <span class="multi-badge" data-count-ats="LinkedIn">0</span>
-                </label>
-                <label class="multi-option">
-                  <input type="checkbox" value="Indeed" checked onchange="onMultiCheckboxChange('ats', this.value, this.checked)" />
-                  <span class="multi-opt-text">Indeed Sweeps</span>
-                  <span class="multi-badge" data-count-ats="Indeed">0</span>
-                </label>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div class="filter-group" style="max-width: 150px;">
-          <label>Status</label>
-          <select id="fStatus" onchange="render()">
-            <option value="ACTIVE">New & Saved</option>
-            <option value="SAVED">⭐ Saved Only</option>
-            <option value="APPLIED">✓ Applied Only</option>
-            <option value="ALL">Show All</option>
-          </select>
-        </div>
-      </div>
-
-      <!-- Tier 2: Category, Metro, Tier & Reset -->
-      <div class="filter-tier">
-        <div class="filter-group">
-          <label>Track Specialization (Multi-Select)</label>
-          <div class="multi-select-container">
-            <button type="button" class="multi-select-btn" onclick="toggleMultiSelect('track')">
-              <span id="trackMultiLabel">All Tracks (3/3)</span>
-              <span class="multi-btn-arrow">▾</span>
-            </button>
-            <div class="multi-select-menu hidden" id="trackMultiMenu">
-              <div class="multi-select-actions">
-                <button type="button" class="mini-btn" onclick="setMultiSelect('track', true)">Select All</button>
-                <button type="button" class="mini-btn" onclick="setMultiSelect('track', false)">Clear</button>
-              </div>
-              <div class="multi-options-list">
-                <label class="multi-option">
-                  <input type="checkbox" value="Non-Tech / Business PM" checked onchange="onMultiCheckboxChange('track', this.value, this.checked)" />
-                  <span class="track-dot" style="background: var(--emerald);"></span>
-                  <span class="multi-opt-text">Non-Tech / Business PM</span>
-                  <span class="multi-badge" data-count-track="Non-Tech / Business PM">0</span>
-                </label>
-                <label class="multi-option">
-                  <input type="checkbox" value="Process Improvement & Ops" checked onchange="onMultiCheckboxChange('track', this.value, this.checked)" />
-                  <span class="track-dot" style="background: var(--amber);"></span>
-                  <span class="multi-opt-text">Process Improvement & Ops</span>
-                  <span class="multi-badge" data-count-track="Process Improvement & Ops">0</span>
-                </label>
-                <label class="multi-option">
-                  <input type="checkbox" value="Technical PM (TPM)" checked onchange="onMultiCheckboxChange('track', this.value, this.checked)" />
-                  <span class="track-dot" style="background: var(--purple);"></span>
-                  <span class="multi-opt-text">Technical PM (TPM)</span>
-                  <span class="multi-badge" data-count-track="Technical PM (TPM)">0</span>
-                </label>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div class="filter-group">
-          <label>Target Hubs (Multi-Select)</label>
-          <div class="multi-select-container">
-            <button type="button" class="multi-select-btn" onclick="toggleMultiSelect('hub')">
-              <span id="hubMultiLabel">All Hubs (5/5)</span>
-              <span class="multi-btn-arrow">▾</span>
-            </button>
-            <div class="multi-select-menu hidden" id="hubMultiMenu">
-              <div class="multi-select-actions">
-                <button type="button" class="mini-btn" onclick="setMultiSelect('hub', true)">Select All</button>
-                <button type="button" class="mini-btn" onclick="setMultiSelect('hub', false)">Clear</button>
-              </div>
-              <div class="multi-options-list">
-                <label class="multi-option">
-                  <input type="checkbox" value="us_national" checked onchange="onMultiCheckboxChange('hub', this.value, this.checked)" />
-                  <span class="multi-opt-text">⚡ All USA (National Sweep)</span>
-                  <span class="multi-badge" data-count-hub="us_national">0</span>
-                </label>
-                <label class="multi-option">
-                  <input type="checkbox" value="seattle_wa" checked onchange="onMultiCheckboxChange('hub', this.value, this.checked)" />
-                  <span class="multi-opt-text">Seattle / Bellevue, WA</span>
-                  <span class="multi-badge" data-count-hub="seattle_wa">0</span>
-                </label>
-                <label class="multi-option">
-                  <input type="checkbox" value="denver_co" checked onchange="onMultiCheckboxChange('hub', this.value, this.checked)" />
-                  <span class="multi-opt-text">Denver / Boulder, CO</span>
-                  <span class="multi-badge" data-count-hub="denver_co">0</span>
-                </label>
-                <label class="multi-option">
-                  <input type="checkbox" value="portland_or" checked onchange="onMultiCheckboxChange('hub', this.value, this.checked)" />
-                  <span class="multi-opt-text">Portland / Beaverton, OR</span>
-                  <span class="multi-badge" data-count-hub="portland_or">0</span>
-                </label>
-                <label class="multi-option">
-                  <input type="checkbox" value="austin_tx" checked onchange="onMultiCheckboxChange('hub', this.value, this.checked)" />
-                  <span class="multi-opt-text">Austin / Round Rock, TX</span>
-                  <span class="multi-badge" data-count-hub="austin_tx">0</span>
-                </label>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div class="filter-group">
-          <label>Company Tier</label>
-          <select id="fTier" onchange="render()">
-            <option value="ALL">All Tiers</option>
-            <option value="Tier 1">Tier 1: FAANG / Big Tech</option>
-            <option value="Tier 2">Tier 2: Public Tech Leaders</option>
-            <option value="Tier 3">Tier 3: Unicorns & High-Growth</option>
-            <option value="Tier 4">Tier 4: Enterprise & Retail</option>
-          </select>
-        </div>
-
-        <div class="filter-group">
-          <label>Company</label>
-          <select id="fCompany" onchange="render()">
-            <option value="ALL">All Companies</option>
-          </select>
-        </div>
-
-        <div class="filter-group" style="max-width: 195px;">
-          <label>🎯 Role Scope</label>
-          <select id="fRoleFocus" onchange="render()">
-            <option value="CORE_PM_OPS">🎯 Core PM & Ops (Clean)</option>
-            <option value="NO_DIRECTORS">📌 IC / Manager Only (No Dir)</option>
-            <option value="ALL">🌐 All Roles (Include All Dir)</option>
-          </select>
-        </div>
-
-        <div class="filter-group" style="max-width: 170px;">
-          <label>💰 Comp Window</label>
-          <select id="fMinSalary" onchange="render()">
-            <option value="0">All Salaries</option>
-            <option value="120000">$120k+ Window</option>
-            <option value="150000">$150k+ Target Window</option>
-            <option value="180000">$180k+ Executive</option>
-          </select>
-        </div>
-
-        <div class="filter-group" style="max-width: 140px; justify-content: flex-end;">
-          <label>&nbsp;</label>
-          <button onclick="resetFilters()" style="padding: 7px 12px;">Reset Filters</button>
-        </div>
-      </div>
-    </div>
-
-    <!-- Autonomous Overnight / Favorites Batch Auto-Applier Bar -->
-    <div class="auto-bar">
-      <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
-        <span class="badge" style="border-color: var(--emerald); color: var(--emerald); font-weight: 800; padding: 3px 8px;">🤖 AUTONOMOUS APPLIER</span>
-        <button id="toggleAutoEligibleBtn" class="city-btn" style="font-size: 11.5px; padding: 4px 10px; border-color: var(--emerald); color: var(--emerald);" onclick="toggleAutoEligibleFilter()">
-          ⚡ Show Only Auto-Apply Eligible (0)
-        </button>
-        <span class="subtext" id="autoQueueSummaryText" style="font-size: 12px; color: var(--text);">
-          <strong>Tandem Mode Active:</strong> Click 2+ jobs manually to run Gemini windows in tandem, or star (★) jobs to run them in the Favorites Queue.
+  <div class="shell">
+    <!-- Sidebar: navigate, scan, set up -->
+    <aside class="sidebar">
+      <a class="brand" href="/" title="Career Radar">
+        <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
+          <rect width="32" height="32" rx="8" fill="var(--emerald)"/><circle cx="16" cy="16" r="10.5" fill="none" stroke="var(--accent-ink)" stroke-width="1.6" opacity="0.4"/><circle cx="16" cy="16" r="5.75" fill="none" stroke="var(--accent-ink)" stroke-width="1.6" opacity="0.65"/><path d="M16 16 L16 5.5 A10.5 10.5 0 0 1 23.42 8.58 Z" fill="var(--accent-ink)" opacity="0.28"/><path d="M16 16 L23.42 8.58" stroke="var(--accent-ink)" stroke-width="2" stroke-linecap="round"/><circle cx="16" cy="16" r="1.7" fill="var(--accent-ink)"/><circle cx="18.9" cy="8.6" r="1.9" fill="var(--accent-ink)"/>
+        </svg>
+        <span>
+          <span class="brand-name">Career Radar</span><br />
+          <span class="brand-sub">Direct ATS scanner</span>
         </span>
-      </div>
-      <div class="btn-row" style="gap: 8px; flex-wrap: wrap;">
-        <span class="badge" style="padding: 6px 10px; font-size: 11.5px; font-weight: 600; border-color: var(--border); color: var(--text);" id="portalEmailBadge" title="All applications and PDF resumes use this address (saved Workday Vault accounts sign in automatically)">
-          📧 <span id="portalEmailText">…</span>
-        </span>
-        <select id="autoApplyEngineSelect" style="width: auto; font-size: 11.5px; font-weight: 600;" title="Choose between Patchright Stealth Browser or Pure In-Tab Chrome Extension (Zero-Playwright)">
-          <option value="patchright">🤖 Engine: Patchright Stealth Window</option>
-          <option value="extension">🛡️ Engine: Pure Chrome Extension Tab</option>
-        </select>
-        <select id="batchQueueSource" onchange="updateBatchQueueCounter()" style="width: auto; font-size: 11.5px; font-weight: 600;">
-          <option value="SAVED">★ Apply to Favorited / Saved Jobs</option>
-          <option value="HIGH_FIT_150K">🎯 High-Fit (≥85%) & $150k+ Window</option>
-          <option value="HIGH_FIT_120K">🎯 High-Fit (≥80%) & $120k+ Window</option>
-        </select>
-        <select id="autoApplySubmitMode" style="width: auto; font-size: 11.5px; font-weight: 600;">
-          <option value="submit">🚀 Full Auto-Submit (End-to-End)</option>
-          <option value="stage">🛡️ Dry-Run Stage Only (No Submit)</option>
-        </select>
-        <select id="companyLimitModeSelect" style="width: auto; font-size: 11.5px; font-weight: 600;" title="Guardrail: Holds additional applications at the same company in Staged Review once your per-company limit is reached">
-          <option value="balanced_4">🛡️ Pacing: Max 4/Company (Batch)</option>
-          <option value="strict_1">🔒 Pacing: Strict 1/Company</option>
-          <option value="unlimited">🌐 Pacing: Unlimited/Company</option>
-        </select>
-        <select id="queueSpacingModeSelect" style="width: auto; font-size: 11.5px; font-weight: 600;" title="Spacing between consecutive applications in Batch Queue mode">
-          <option value="fast">⏱️ Spacing: Interactive (5s)</option>
-          <option value="natural">⏱️ Spacing: Natural 3–8m Jitter</option>
-        </select>
-        <button id="runBatchQueueBtn" class="primary" style="background: var(--emerald); color: #090d16; font-weight: 800;" onclick="runBatchAutoApplyQueue()">
-          ⚡ Auto-Apply Queue (0)
-        </button>
-        <div style="display: inline-flex; align-items: center; gap: 4px; background: var(--panel-secondary); border: 1px solid var(--border); padding: 2px 6px; border-radius: var(--radius);">
-          <input id="secCodeInput" type="text" placeholder="🔑 8-char Email Code" style="width: 125px; font-size: 11px; padding: 3px 6px; border: none; background: transparent;" onkeydown="if(event.key==='Enter')sendSecurityCode()" />
-          <button type="button" class="city-btn" style="padding: 3px 7px; font-size: 10.5px; border-color: #f59e0b; color: #f59e0b;" onclick="sendSecurityCode()">Send Code</button>
-        </div>
-        <button id="sortInboxBtn" type="button" class="city-btn" style="padding: 6px 10px; font-size: 11.5px; border-color: var(--purple); color: var(--purple);" onclick="organizeAtsInbox()" title="Moves automated ATS receipts, rejections, and verification codes in your main inbox into the 'Careers/ATS Automated' Gmail folder while keeping real recruiter emails in your primary Inbox">
-          📁 Sort ATS Inbox
-        </button>
-        <a href="/auto-applier/staged_review_dashboard.html" target="_blank" class="city-btn" style="text-decoration: none; padding: 6px 10px; font-size: 11.5px; border-color: var(--blue); color: var(--blue);">
-          📊 Review Staged Apps ↗
+      </a>
+
+      <nav class="nav-group" aria-label="Pages">
+        <a class="nav-item active" href="/" aria-current="page">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M2 6h12M6 6v7.5"/></svg>
+          Jobs
         </a>
+        <a class="nav-item" href="/metrics">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M3 13V8M8 13V3M13 13V6"/></svg>
+          Metrics &amp; replies
+        </a>
+        <a class="nav-item" href="/auto-applier/staged_review_dashboard.html" target="_blank" rel="noopener">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M2.5 9.5 4 3h8l1.5 6.5V13h-11z"/><path d="M2.5 9.5h3.2l.8 1.5h3l.8-1.5h3.2"/></svg>
+          Staged applications <span class="ext">↗</span>
+        </a>
+      </nav>
+
+      <div class="nav-group">
+        <div class="nav-label">Scan</div>
+        <div class="scan-box">
+          <select id="lookbackSelect" onchange="updateLookback()" title="How far back each scan looks for new postings">
+            <option value="5">Look back 5 hours</option>
+            <option value="10">Look back 10 hours</option>
+            <option value="24">Look back 24 hours</option>
+            <option value="48">Look back 48 hours</option>
+            <option value="72">Look back 3 days</option>
+            <option value="168">Look back 7 days</option>
+            <option value="336">Look back 14 days</option>
+          </select>
+          <button id="runAllBtn" class="primary" onclick="triggerRun('ALL')">Scan all hubs</button>
+          <div class="hub-list" aria-label="Scan one hub">
+            <button class="city-btn wide" onclick="triggerRun('us_national')" title="National sweep">United States</button>
+            <button class="city-btn" onclick="triggerRun('seattle_wa')">Seattle</button>
+            <button class="city-btn" onclick="triggerRun('denver_co')">Denver</button>
+            <button class="city-btn" onclick="triggerRun('portland_or')">Portland</button>
+            <button class="city-btn" onclick="triggerRun('austin_tx')">Austin</button>
+          </div>
+        </div>
       </div>
-    </div>
 
-    <!-- Results Table with Dedicated Posted Column -->
-    <div class="card" style="padding: 0; overflow-x: auto;">
-      <table>
-        <thead>
-          <tr>
-            <th class="sortable" onclick="setSort('posted_recent')">When Posted ▾</th>
-            <th class="sortable" onclick="setSort('score_high')">Fit Score</th>
-            <th>Hub</th>
-            <th class="sortable" onclick="setSort('company_az')">Company</th>
-            <th>Tier</th>
-            <th>Strict Role Track</th>
-            <th>Role Title & Alignment</th>
-            <th class="sortable" onclick="setSort('salary_high')">Compensation</th>
-            <th>Location</th>
-            <th>ATS / Platform</th>
-            <th>Actions</th>
-          </tr>
-        </thead>
-        <tbody id="jobsBody"></tbody>
-      </table>
-    </div>
+      <nav class="nav-group" aria-label="Setup">
+        <div class="nav-label">Setup</div>
+        <button class="nav-item" data-panel="visualSettings" aria-pressed="false" onclick="togglePanel('visualSettings')">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2 4.5h7M12 4.5h2M2 11.5h2M7 11.5h7"/><circle cx="10.5" cy="4.5" r="1.5"/><circle cx="5.5" cy="11.5" r="1.5"/></svg>
+          Keywords &amp; hubs
+        </button>
+        <button class="nav-item" data-panel="kbDrawer" aria-pressed="false" onclick="togglePanel('kbDrawer')">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M3 2.5h7.5L13 5v8.5H3z"/><path d="M5.5 7.5h5M5.5 10.5h5"/></svg>
+          Knowledge bank
+        </button>
+        <button class="nav-item" data-panel="vaultDrawer" aria-pressed="false" onclick="togglePanel('vaultDrawer')">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="5.5" cy="10.5" r="3"/><path d="M7.7 8.3 13.5 2.5M11 5l1.5 1.5"/></svg>
+          Vault &amp; past apps <span class="count" id="vaultCountTop">152</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-foot">
+        <button class="nav-item" onclick="exportCSV()">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.5v8M4.5 7 8 10.5 11.5 7M3 13.5h10"/></svg>
+          Export CSV
+        </button>
+        <button class="nav-item danger" onclick="confirmClearJobs()">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4.5h11M6 4.5V3h4v1.5M4 4.5l.7 9h6.6l.7-9"/></svg>
+          Clear jobs…
+        </button>
+        <select id="themeSelect" onchange="setTheme(this.value)" title="Theme">
+          <option value="dark">Theme: Dark</option>
+          <option value="light">Theme: Light</option>
+          <option value="minimal-gray">Theme: Gray</option>
+          <option value="cyberpunk">Theme: Neon</option>
+        </select>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="page-head">
+        <div class="status">
+          <h1>Open roles</h1>
+          <p id="telemetryText" class="subtext">Ready to scan direct ATS endpoints and LinkedIn/Indeed sweeps.</p>
+        </div>
+      </header>
+
+      <!-- KPI strip -->
+      <div class="kpi-row">
+        <div class="kpi-pill"><span class="kpi-title">Matching roles</span><span id="kpiTotal" class="kpi-num">0</span></div>
+        <div class="kpi-pill"><span class="kpi-title"><i style="background: var(--emerald);"></i>Posted today</span><span id="kpiToday" class="kpi-num">0</span></div>
+        <div class="kpi-pill"><span class="kpi-title"><i style="background: var(--blue);"></i>Exact post time</span><span id="kpiExact" class="kpi-num">0</span></div>
+        <div class="kpi-pill"><span class="kpi-title"><i style="background: var(--amber);"></i>Saved</span><span id="kpiSaved" class="kpi-num">0</span></div>
+        <div class="kpi-pill"><span class="kpi-title"><i style="background: var(--purple);"></i>Fit 80% or higher</span><span id="kpiHighFit" class="kpi-num">0</span></div>
+      </div>
+
+      <!-- Keywords, hubs and builder settings -->
+      <section id="visualSettings" class="card hidden">
+        <div class="panel-head">
+          <div><h2>Keywords &amp; hubs</h2><p class="subtext">What the scanner looks for, what it blocks, and where tailored resumes are built.</p></div>
+          <div class="btn-row">
+            <button class="primary" onclick="saveVisualSettings()">Save settings</button>
+            <button class="ghost" onclick="togglePanel('visualSettings')" aria-label="Close">✕</button>
+          </div>
+        </div>
+        <div class="drawer-grid">
+          <div>
+            <label class="field-label" for="newRoleKw">Role keywords <span>· click × to remove</span></label>
+            <div class="input-row">
+              <input id="newRoleKw" type="text" placeholder="Business architecture, Six Sigma…" onkeydown="if(event.key==='Enter')addChip('role_keywords', 'newRoleKw')" />
+              <button onclick="addChip('role_keywords', 'newRoleKw')">Add</button>
+            </div>
+            <div id="roleChips" class="chip-box"></div>
+          </div>
+          <div>
+            <label class="field-label" for="newExKw">Excluded keywords <span>· roles containing these are blocked</span></label>
+            <div class="input-row">
+              <input id="newExKw" type="text" placeholder="Clearance, retail, intern…" onkeydown="if(event.key==='Enter')addChip('exclude_keywords', 'newExKw')" />
+              <button onclick="addChip('exclude_keywords', 'newExKw')">Add</button>
+            </div>
+            <div id="excludeChips" class="chip-box"></div>
+          </div>
+        </div>
+        <div class="drawer-grid drawer-section">
+          <div>
+            <label class="field-label" for="candidateNameInput">Candidate name <span>· used to name resume files</span></label>
+            <input id="candidateNameInput" type="text" placeholder="Jane Doe" style="width: 100%;" />
+          </div>
+          <div>
+            <label class="field-label" for="geminiGemUrlInput">Gemini Gem URL <span>· resume builder</span></label>
+            <input id="geminiGemUrlInput" type="text" placeholder="https://gemini.google.com/gem/…" style="width: 100%;" />
+          </div>
+        </div>
+        <div class="drawer-section">
+          <label class="field-label" for="webhookUrlInput">Google Docs PDF webhook <span>· Apps Script web app ending in /exec</span></label>
+          <input id="webhookUrlInput" type="text" placeholder="https://script.google.com/macros/s/…/exec" style="width: 100%;" />
+          <p class="subtext" style="margin-top: 6px;">Cater sends Gemini's tailored resume to this webhook, which formats and compiles the PDF.</p>
+        </div>
+      </section>
+
+      <!-- Knowledge bank -->
+      <section id="kbDrawer" class="card hidden">
+        <div class="panel-head">
+          <div><h2>Knowledge bank</h2><p class="subtext">Resume bullets, STAR stories, methods and achievements. Every scanned job is scored against this text.</p></div>
+          <div class="btn-row">
+            <button class="primary" onclick="saveVisualSettings()">Save knowledge bank</button>
+            <button class="ghost" onclick="togglePanel('kbDrawer')" aria-label="Close">✕</button>
+          </div>
+        </div>
+        <textarea id="kbTextarea" rows="9" style="width: 100%;"></textarea>
+      </section>
+
+      <!-- Vault & past applications -->
+      <section id="vaultDrawer" class="card hidden">
+        <div class="panel-head">
+          <div><h2>Vault &amp; past applications</h2><p class="subtext">Saved ATS sign-ins from your password export (used for one-click sign-in) and roles you applied to before.</p></div>
+          <button class="ghost" onclick="togglePanel('vaultDrawer')" aria-label="Close">✕</button>
+        </div>
+        <div class="drawer-grid" style="grid-template-columns: 1fr 1.3fr;">
+          <div>
+            <span class="field-label">Companies with saved Workday sign-ins (<span id="vaultCompanyCount">152</span>) <span>· click one to filter jobs</span></span>
+            <div id="vaultCompaniesBox" class="chip-box" style="max-height: 240px; overflow-y: auto;"></div>
+          </div>
+          <div>
+            <span class="field-label">Past applied roles (<span id="vaultPastAppsCount">63</span>)</span>
+            <div id="vaultPastAppsBox" style="max-height: 240px; overflow-y: auto; margin-top: 8px; border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 10px; font-size: 12.5px;"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Filters -->
+      <section class="panel filter-panel" aria-label="Filters">
+        <div class="filter-tier top">
+          <div class="filter-group search-group">
+            <label for="fSearch">Search</label>
+            <div class="search-wrap">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/></svg>
+              <input id="fSearch" type="text" placeholder="Company, title, skill or location" oninput="render()" />
+            </div>
+          </div>
+          <div class="filter-group">
+            <label for="fPosted">Posted</label>
+            <select id="fPosted" onchange="render()">
+              <option value="ALL">Any time</option>
+              <option value="5H">Past 5 hours</option>
+              <option value="10H">Past 10 hours</option>
+              <option value="24H">Past 24 hours</option>
+              <option value="TODAY">Today</option>
+              <option value="48H" selected>Past 48 hours</option>
+              <option value="EXACT_ONLY">Exact time known</option>
+            </select>
+          </div>
+          <div class="filter-group">
+            <label for="fStatus">Status</label>
+            <select id="fStatus" onchange="render()">
+              <option value="ACTIVE">New &amp; saved</option>
+              <option value="SAVED">Saved only</option>
+              <option value="APPLIED">Applied only</option>
+              <option value="ALL">Everything</option>
+            </select>
+          </div>
+          <div class="filter-group">
+            <label for="fSort">Sort by</label>
+            <select id="fSort" onchange="render()">
+              <option value="auto_apply_recent">Auto-apply first, newest</option>
+              <option value="auto_apply_fit">Auto-apply first, best fit</option>
+              <option value="vault_workday_recent">Saved Workday sign-ins first</option>
+              <option value="workday_recent">Workday first, newest</option>
+              <option value="posted_recent">Newest</option>
+              <option value="posted_oldest">Oldest</option>
+              <option value="score_high">Best fit</option>
+              <option value="salary_high">Highest pay</option>
+              <option value="company_az">Company A–Z</option>
+              <option value="location_az">Location A–Z</option>
+            </select>
+          </div>
+          <button class="ghost" onclick="resetFilters()">Reset</button>
+        </div>
+
+        <div class="filter-tier more">
+          <div class="filter-group">
+            <label>Source</label>
+            <div class="multi-select-container">
+              <button type="button" class="multi-select-btn" onclick="toggleMultiSelect('ats')">
+                <span id="atsMultiLabel">All sources</span><span class="multi-btn-arrow">▾</span>
+              </button>
+              <div class="multi-select-menu hidden" id="atsMultiMenu">
+                <div class="multi-select-actions">
+                  <button type="button" class="mini-btn" onclick="setMultiSelect('ats', true)">All</button>
+                  <button type="button" class="mini-btn" onclick="setMultiSelect('ats', 'direct')">Direct only</button>
+                  <button type="button" class="mini-btn" onclick="setMultiSelect('ats', false)">Clear</button>
+                </div>
+                <div class="multi-options-list">
+                  <label class="multi-option"><input type="checkbox" value="Greenhouse" checked onchange="onMultiCheckboxChange('ats', this.value, this.checked)" /><span class="multi-opt-text">Greenhouse</span><span class="multi-badge" data-count-ats="Greenhouse">0</span></label>
+                  <label class="multi-option"><input type="checkbox" value="Ashby" checked onchange="onMultiCheckboxChange('ats', this.value, this.checked)" /><span class="multi-opt-text">Ashby</span><span class="multi-badge" data-count-ats="Ashby">0</span></label>
+                  <label class="multi-option"><input type="checkbox" value="Lever" checked onchange="onMultiCheckboxChange('ats', this.value, this.checked)" /><span class="multi-opt-text">Lever</span><span class="multi-badge" data-count-ats="Lever">0</span></label>
+                  <label class="multi-option"><input type="checkbox" value="Workday" checked onchange="onMultiCheckboxChange('ats', this.value, this.checked)" /><span class="multi-opt-text">Workday</span><span class="multi-badge" data-count-ats="Workday">0</span></label>
+                  <label class="multi-option"><input type="checkbox" value="SmartRecruiters" checked onchange="onMultiCheckboxChange('ats', this.value, this.checked)" /><span class="multi-opt-text">SmartRecruiters</span><span class="multi-badge" data-count-ats="SmartRecruiters">0</span></label>
+                  <label class="multi-option"><input type="checkbox" value="Amazon" checked onchange="onMultiCheckboxChange('ats', this.value, this.checked)" /><span class="multi-opt-text">Amazon</span><span class="multi-badge" data-count-ats="Amazon">0</span></label>
+                  <label class="multi-option"><input type="checkbox" value="LinkedIn" checked onchange="onMultiCheckboxChange('ats', this.value, this.checked)" /><span class="multi-opt-text">LinkedIn sweep</span><span class="multi-badge" data-count-ats="LinkedIn">0</span></label>
+                  <label class="multi-option"><input type="checkbox" value="Indeed" checked onchange="onMultiCheckboxChange('ats', this.value, this.checked)" /><span class="multi-opt-text">Indeed sweep</span><span class="multi-badge" data-count-ats="Indeed">0</span></label>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="filter-group">
+            <label>Track</label>
+            <div class="multi-select-container">
+              <button type="button" class="multi-select-btn" onclick="toggleMultiSelect('track')">
+                <span id="trackMultiLabel">All tracks</span><span class="multi-btn-arrow">▾</span>
+              </button>
+              <div class="multi-select-menu hidden" id="trackMultiMenu">
+                <div class="multi-select-actions">
+                  <button type="button" class="mini-btn" onclick="setMultiSelect('track', true)">All</button>
+                  <button type="button" class="mini-btn" onclick="setMultiSelect('track', false)">Clear</button>
+                </div>
+                <div class="multi-options-list">
+                  <label class="multi-option"><input type="checkbox" value="Non-Tech / Business PM" checked onchange="onMultiCheckboxChange('track', this.value, this.checked)" /><span class="track-dot" style="background: var(--emerald);"></span><span class="multi-opt-text">Non-tech / business PM</span><span class="multi-badge" data-count-track="Non-Tech / Business PM">0</span></label>
+                  <label class="multi-option"><input type="checkbox" value="Process Improvement & Ops" checked onchange="onMultiCheckboxChange('track', this.value, this.checked)" /><span class="track-dot" style="background: var(--amber);"></span><span class="multi-opt-text">Process improvement &amp; ops</span><span class="multi-badge" data-count-track="Process Improvement & Ops">0</span></label>
+                  <label class="multi-option"><input type="checkbox" value="Technical PM (TPM)" checked onchange="onMultiCheckboxChange('track', this.value, this.checked)" /><span class="track-dot" style="background: var(--purple);"></span><span class="multi-opt-text">Technical PM (TPM)</span><span class="multi-badge" data-count-track="Technical PM (TPM)">0</span></label>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="filter-group">
+            <label>Hubs</label>
+            <div class="multi-select-container">
+              <button type="button" class="multi-select-btn" onclick="toggleMultiSelect('hub')">
+                <span id="hubMultiLabel">All hubs</span><span class="multi-btn-arrow">▾</span>
+              </button>
+              <div class="multi-select-menu hidden" id="hubMultiMenu">
+                <div class="multi-select-actions">
+                  <button type="button" class="mini-btn" onclick="setMultiSelect('hub', true)">All</button>
+                  <button type="button" class="mini-btn" onclick="setMultiSelect('hub', false)">Clear</button>
+                </div>
+                <div class="multi-options-list">
+                  <label class="multi-option"><input type="checkbox" value="us_national" checked onchange="onMultiCheckboxChange('hub', this.value, this.checked)" /><span class="multi-opt-text">United States (national)</span><span class="multi-badge" data-count-hub="us_national">0</span></label>
+                  <label class="multi-option"><input type="checkbox" value="seattle_wa" checked onchange="onMultiCheckboxChange('hub', this.value, this.checked)" /><span class="multi-opt-text">Seattle / Bellevue, WA</span><span class="multi-badge" data-count-hub="seattle_wa">0</span></label>
+                  <label class="multi-option"><input type="checkbox" value="denver_co" checked onchange="onMultiCheckboxChange('hub', this.value, this.checked)" /><span class="multi-opt-text">Denver / Boulder, CO</span><span class="multi-badge" data-count-hub="denver_co">0</span></label>
+                  <label class="multi-option"><input type="checkbox" value="portland_or" checked onchange="onMultiCheckboxChange('hub', this.value, this.checked)" /><span class="multi-opt-text">Portland / Beaverton, OR</span><span class="multi-badge" data-count-hub="portland_or">0</span></label>
+                  <label class="multi-option"><input type="checkbox" value="austin_tx" checked onchange="onMultiCheckboxChange('hub', this.value, this.checked)" /><span class="multi-opt-text">Austin / Round Rock, TX</span><span class="multi-badge" data-count-hub="austin_tx">0</span></label>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="filter-group">
+            <label for="fTier">Company tier</label>
+            <select id="fTier" onchange="render()">
+              <option value="ALL">All tiers</option>
+              <option value="Tier 1">Tier 1 · FAANG / big tech</option>
+              <option value="Tier 2">Tier 2 · Public tech leaders</option>
+              <option value="Tier 3">Tier 3 · Unicorns &amp; high growth</option>
+              <option value="Tier 4">Tier 4 · Enterprise &amp; retail</option>
+            </select>
+          </div>
+          <div class="filter-group">
+            <label for="fCompany">Company</label>
+            <select id="fCompany" onchange="render()">
+              <option value="ALL">All companies</option>
+            </select>
+          </div>
+          <div class="filter-group">
+            <label for="fRoleFocus">Role scope</label>
+            <select id="fRoleFocus" onchange="render()">
+              <option value="CORE_PM_OPS">Core PM &amp; ops</option>
+              <option value="NO_DIRECTORS">IC &amp; manager (no directors)</option>
+              <option value="ALL">All roles</option>
+            </select>
+          </div>
+          <div class="filter-group">
+            <label for="fMinSalary">Pay</label>
+            <select id="fMinSalary" onchange="render()">
+              <option value="0">Any pay</option>
+              <option value="120000">$120k+</option>
+              <option value="150000">$150k+</option>
+              <option value="180000">$180k+</option>
+            </select>
+          </div>
+        </div>
+      </section>
+
+      <!-- Auto-apply -->
+      <section class="panel auto-bar" aria-label="Auto-apply">
+        <div class="auto-top">
+          <div class="auto-title">
+            <div>
+              <h2>Auto-apply</h2>
+              <p id="autoQueueSummaryText">Select two or more jobs to run tandem windows, or star jobs to queue them.</p>
+            </div>
+          </div>
+          <div class="auto-controls">
+            <select id="batchQueueSource" onchange="updateBatchQueueCounter()" title="Which jobs go in the queue">
+              <option value="SAVED">Queue: starred jobs</option>
+              <option value="HIGH_FIT_150K">Queue: fit 85%+ and $150k+</option>
+              <option value="HIGH_FIT_120K">Queue: fit 80%+ and $120k+</option>
+            </select>
+            <select id="autoApplySubmitMode" title="Submit, or fill and stop before submitting">
+              <option value="submit">Fill and submit</option>
+              <option value="stage">Fill only (dry run)</option>
+            </select>
+            <div class="pop">
+              <button type="button" onclick="togglePop('autoSettings', event)" aria-haspopup="true" title="Engine, pacing and spacing">
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2 4.5h7M12 4.5h2M2 11.5h2M7 11.5h7"/><circle cx="10.5" cy="4.5" r="1.5"/><circle cx="5.5" cy="11.5" r="1.5"/></svg>
+                Run settings
+              </button>
+              <div id="autoSettings" class="popover hidden">
+                <div class="filter-group">
+                  <label for="autoApplyEngineSelect">Engine</label>
+                  <select id="autoApplyEngineSelect" title="Patchright browser window, or the Chrome extension in a tab">
+                    <option value="patchright">Patchright browser window</option>
+                    <option value="extension">Chrome extension tab</option>
+                  </select>
+                </div>
+                <div class="filter-group">
+                  <label for="companyLimitModeSelect">Per-company limit</label>
+                  <select id="companyLimitModeSelect" title="Holds further applications at the same company for review once the limit is reached">
+                    <option value="balanced_4">Up to 4 per company per batch</option>
+                    <option value="strict_1">1 per company</option>
+                    <option value="unlimited">No limit</option>
+                  </select>
+                </div>
+                <div class="filter-group">
+                  <label for="queueSpacingModeSelect">Spacing between applications</label>
+                  <select id="queueSpacingModeSelect">
+                    <option value="fast">5 seconds</option>
+                    <option value="natural">3 to 8 minutes, randomized</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+            <button id="runBatchQueueBtn" class="primary" onclick="runBatchAutoApplyQueue()">Run queue (0)</button>
+          </div>
+        </div>
+        <div class="auto-foot">
+          <button id="toggleAutoEligibleBtn" class="toggle-chip" onclick="toggleAutoEligibleFilter()">Only auto-apply eligible (0)</button>
+          <span class="identity" id="portalEmailBadge" title="Applications and resumes use this address; saved vault accounts sign in automatically">
+            Applying as <strong id="portalEmailText">…</strong>
+          </span>
+          <span class="spacer"></span>
+          <div class="code-field" title="Paste the 8-character code an ATS emailed you during an application">
+            <input id="secCodeInput" type="text" placeholder="Email security code" onkeydown="if(event.key==='Enter')sendSecurityCode()" />
+            <button type="button" onclick="sendSecurityCode()">Send</button>
+          </div>
+          <button id="sortInboxBtn" type="button" onclick="organizeAtsInbox()" title="Moves automated ATS receipts, rejections and codes into the Careers/ATS Automated Gmail folder; recruiter emails stay in the inbox">Sort ATS inbox</button>
+        </div>
+      </section>
+
+      <!-- Results -->
+      <section class="panel table-panel">
+        <table>
+          <thead>
+            <tr>
+              <th class="sortable" onclick="setSort('posted_recent')">Posted</th>
+              <th class="sortable" onclick="setSort('score_high')">Fit</th>
+              <th class="sortable" onclick="setSort('company_az')">Company</th>
+              <th>Role</th>
+              <th class="sortable" onclick="setSort('salary_high')">Pay</th>
+              <th class="sortable" onclick="setSort('location_az')">Location</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="jobsBody"></tbody>
+        </table>
+      </section>
+    </main>
   </div>
-
   <script>
     // Escape untrusted (scraped) text before inserting it into HTML.
     function esc(v) {
@@ -1007,7 +884,7 @@
         if (link && !row.querySelector(".active-row-pin")) {
           const pin = document.createElement("span");
           pin.className = "active-row-pin";
-          pin.textContent = "📍 Active";
+          pin.textContent = "Active";
           link.insertAdjacentElement("afterend", pin);
         }
       }
@@ -1027,7 +904,7 @@
         pill.classList.add("hidden");
         return;
       }
-      lbl.textContent = `📍 Jump to: ${job.company.slice(0, 18)} — ${job.title.slice(0, 26)}`;
+      lbl.textContent = `Back to ${job.company.slice(0, 18)}: ${job.title.slice(0, 28)}`;
       pill.classList.remove("hidden");
     }
 
@@ -1137,14 +1014,14 @@
       const el = document.getElementById("trackMultiLabel");
       if (!el) return;
       if (selected.length === allTracks.length) {
-        el.textContent = "All Tracks (3/3)";
+        el.textContent = "All tracks";
       } else if (selected.length === 0) {
-        el.textContent = "None Selected (0/3)";
+        el.textContent = "None selected";
       } else if (selected.length === 1) {
         const shortName = selected[0].replace(" / Business PM", "").replace(" & Ops", "");
-        el.textContent = `${shortName} (1/3)`;
+        el.textContent = shortName;
       } else {
-        el.textContent = `${selected.length} Tracks Selected`;
+        el.textContent = `${selected.length} tracks`;
       }
     }
 
@@ -1160,13 +1037,13 @@
       const el = document.getElementById("hubMultiLabel");
       if (!el) return;
       if (selected.length === allHubs.length) {
-        el.textContent = "All Hubs (5/5)";
+        el.textContent = "All hubs";
       } else if (selected.length === 0) {
-        el.textContent = "None Selected (0/5)";
+        el.textContent = "None selected";
       } else if (selected.length <= 2) {
         el.textContent = selected.map(h => h.name).join(", ");
       } else {
-        el.textContent = `${selected.length} Hubs Selected`;
+        el.textContent = `${selected.length} hubs`;
       }
     }
 
@@ -1179,15 +1056,15 @@
       const isDirectOnly = directAts.every(a => multiFilters.ats.has(a)) && !multiFilters.ats.has("LinkedIn") && !multiFilters.ats.has("Indeed");
 
       if (selected.length === allAts.length) {
-        el.textContent = "All ATS & Sweeps (8/8)";
+        el.textContent = "All sources";
       } else if (selected.length === 0) {
-        el.textContent = "None Selected (0/8)";
+        el.textContent = "None selected";
       } else if (isDirectOnly) {
-        el.textContent = "Direct ATS Only (6)";
+        el.textContent = "Direct ATS only";
       } else if (selected.length <= 2) {
         el.textContent = selected.join(", ");
       } else {
-        el.textContent = `${selected.length} Platforms Selected`;
+        el.textContent = `${selected.length} sources`;
       }
     }
 
@@ -1326,7 +1203,7 @@
       const companies = [...new Set(state.jobs.map(j => j.company))].sort();
       const sel = document.getElementById("fCompany");
       const current = sel.value;
-      sel.innerHTML = `<option value="ALL">All Companies (${companies.length})</option>` +
+      sel.innerHTML = `<option value="ALL">All companies (${companies.length})</option>` +
         companies.map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join("");
       if (companies.includes(current)) sel.value = current;
     }
@@ -1382,8 +1259,28 @@
     }
 
     function togglePanel(id) {
-      document.getElementById(id).classList.toggle("hidden");
+      const el = document.getElementById(id);
+      const open = el.classList.toggle("hidden") === false;
+      document.querySelectorAll(`[data-panel="${id}"]`).forEach(b => b.setAttribute("aria-pressed", String(open)));
+      if (open) el.scrollIntoView({ behavior: "smooth", block: "start" });
     }
+
+    // Small popovers (run settings): one open at a time, closed by an outside click or Escape.
+    function togglePop(id, ev) {
+      if (ev) ev.stopPropagation();
+      const el = document.getElementById(id);
+      const wasHidden = el.classList.contains("hidden");
+      document.querySelectorAll(".popover").forEach(p => p.classList.add("hidden"));
+      if (wasHidden) el.classList.remove("hidden");
+    }
+    document.addEventListener("click", (e) => {
+      if (!e.target.closest(".pop")) document.querySelectorAll(".popover").forEach(p => p.classList.add("hidden"));
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        document.querySelectorAll(".popover, .multi-select-menu").forEach(p => p.classList.add("hidden"));
+      }
+    });
 
     function setSort(mode) {
       const sel = document.getElementById("fSort");
@@ -1407,8 +1304,8 @@
       const empty = health.filter(h => h.status === "EMPTY");
       const stale = health.reduce((n, h) => n + (h.stale_dropped || 0), 0);
       if (!health.length) { el.textContent = ""; el.title = ""; return; }
-      el.textContent = `Sources: ${health.length - warn.length - empty.length} OK • ${warn.length} failed • ${empty.length} returned nothing • ${stale} stale postings skipped (hover for details)`;
-      el.style.color = warn.length ? "#f87171" : "";
+      el.textContent = `Sources: ${health.length - warn.length - empty.length} OK, ${warn.length} failed, ${empty.length} empty, ${stale} stale postings skipped. Hover for details.`;
+      el.style.color = warn.length ? "var(--danger)" : "";
       el.title = [
         ...warn.map(h => `FAILED  ${h.source}: ${h.error || ""}`),
         ...empty.map(h => `EMPTY   ${h.source}`),
@@ -1427,9 +1324,7 @@
       filterAutoEligibleOnly = false;
       const eligBtn = document.getElementById("toggleAutoEligibleBtn");
       if (eligBtn) {
-        eligBtn.style.background = "transparent";
-        eligBtn.style.color = "var(--emerald)";
-        eligBtn.style.fontWeight = "600";
+        eligBtn.classList.remove("on");
       }
 
       // Reset multi-selects to all active
@@ -1450,7 +1345,7 @@
     async function triggerRun(profileId) {
       const btn = document.getElementById("runAllBtn");
       const lookback = state.config.lookback_hours || 24;
-      btn.textContent = `⏳ Scanning ${profileId} (${lookback}h)...`;
+      btn.textContent = `Scanning ${profileId === "ALL" ? "all hubs" : profileId} (${lookback}h)…`;
       btn.disabled = true;
       try {
         const res = await fetch("/api/run", {
@@ -1466,7 +1361,7 @@
         console.error("Run error:", err);
         alert(`Scan did not complete.\n\n${err.message}`);
       } finally {
-        btn.textContent = "▶ Scan All Hubs";
+        btn.textContent = "Scan all hubs";
         btn.disabled = false;
         populateCompanyDropdown();
         updateMultiCounts();
@@ -1575,15 +1470,7 @@
       filterAutoEligibleOnly = !filterAutoEligibleOnly;
       const btn = document.getElementById("toggleAutoEligibleBtn");
       if (btn) {
-        if (filterAutoEligibleOnly) {
-          btn.style.background = "var(--emerald)";
-          btn.style.color = "#090d16";
-          btn.style.fontWeight = "800";
-        } else {
-          btn.style.background = "transparent";
-          btn.style.color = "var(--emerald)";
-          btn.style.fontWeight = "600";
-        }
+        btn.classList.toggle("on", filterAutoEligibleOnly);
       }
       render();
     }
@@ -1623,12 +1510,12 @@
       if (eligBtn) {
         const totalElig = state.jobs.filter(j => isLowFrictionJob(j) && j.status !== "HIDDEN" && j.status !== "APPLIED").length;
         eligBtn.textContent = filterAutoEligibleOnly
-          ? `⚡ Showing Auto-Apply Eligible Only (${totalElig}) ✕`
-          : `⚡ Show Only Auto-Apply Eligible (${totalElig})`;
+          ? `Only auto-apply eligible (${totalElig}) ✕`
+          : `Only auto-apply eligible (${totalElig})`;
       }
       if (!btn || window._batchQueueRunning) return;
       const candidates = getBatchQueueCandidateJobs();
-      btn.textContent = `⚡ Auto-Apply Queue (${candidates.length})`;
+      btn.textContent = `Run queue (${candidates.length})`;
     }
 
     function isTruePmOpsRole(j, mode) {
@@ -1695,8 +1582,8 @@
 
       const m = state.meta || {};
       document.getElementById("telemetryText").textContent = m.last_run
-        ? `Last Snapshot: ${m.last_run} (${m.trigger} in ${m.duration_sec}s • ${m.new_count} new roles • ${m.total_scanned} scanned) | Daily 10:00 AM Cron Active`
-        : "Direct ATS endpoints (Greenhouse, Lever, Ashby, Workday, SmartRecruiters, Amazon) & LinkedIn/Indeed sweeps active.";
+        ? `Last scan ${m.last_run}, ${m.trigger}, ${m.duration_sec}s: ${m.new_count} new of ${m.total_scanned} scanned. Scans daily at 10:00 AM.`
+        : "Direct ATS endpoints (Greenhouse, Lever, Ashby, Workday, SmartRecruiters, Amazon) and LinkedIn/Indeed sweeps.";
       renderSourceHealth(m.health || []);
 
       const q = document.getElementById("fSearch").value.toLowerCase();
@@ -1820,51 +1707,55 @@
         const postedHtml = `
           <div class="posted-cell">
             <div class="posted-time">${esc(j.posted_display || "Date unknown")}</div>
-            <div>
-              ${j.has_exact_time 
-                ? `<span class="exact-pill">⚡ Exact Time</span>`
-                : `<span class="date-pill">📅 Date Level</span>`
-              }
-            </div>
+            ${j.has_exact_time ? `<span class="exact-pill">Exact time</span>` : `<span class="date-pill">Date only</span>`}
           </div>
         `;
+        const fit = Number(j.fit_score) || 0;
+        const fitClass = fit >= 80 ? "" : fit >= 60 ? "mid" : "low";
+        const hub = (j.profile_name || "").split(",")[0].split("/")[0].replace(/\s*\(.*\)\s*$/, "").replace(/^[^A-Za-z]+/, "").replace(/\s+Recent$/i, "").trim();
+        const payM = String(j.salary_display || "").match(/^(.*?)\s*\(([^)]+)\)\s*$/);
+        const payMain = (payM ? payM[1] : (j.salary_display || "")).replace(/\s*-\s*/, "–");
+        const payNote = payM ? payM[2] : "";
+        const tierText = (j.tier || "").includes("Tier 1") ? "tier-1-text" : (j.tier || "").includes("Tier 2") ? "tier-2-text" : "";
 
         const isAct = j.dedup_key === activeJobKey;
         return `
           <tr id="jobRow_${j.dedup_key}" class="${isAct ? 'active-job-row' : ''}" onclick="if(!event.target.closest('button,a'))setActiveJob('${j.dedup_key}')">
             <td>${postedHtml}</td>
-            <td><span class="badge track-nontech">${esc(j.fit_score)}%</span></td>
-            <td><span class="badge">${esc((j.profile_name || "").split(",")[0].split("/")[0].trim())}</span></td>
+            <td><div class="fit ${fitClass}" title="Fit score ${esc(fit)}%"><b>${esc(fit)}%</b><span class="fit-bar"><i style="width:${Math.max(0, Math.min(100, fit))}%"></i></span></div></td>
             <td>
               <div class="company-name">${esc(j.company)}</div>
               ${j.sub_brand ? `<div class="sub-brand">${esc(j.sub_brand)}</div>` : ""}
+              ${j.tier ? `<div class="cell-sub ${tierText}">${esc(j.tier)}</div>` : ""}
             </td>
-            <td><span class="badge ${tierClass}">${esc(j.tier)}</span></td>
-            <td><span class="badge ${tClass}">${esc(j.role_track)}</span></td>
-            <td>
-              <a class="job-link" href="${safeUrl(j.url)}" target="_blank" rel="noopener noreferrer" onclick="setActiveJob('${j.dedup_key}')">${esc(j.title)} ↗</a>${isAct ? `<span class="active-row-pin">📍 Active</span>` : ""}
-              <div class="subtext">Matched: ${esc(j.matched_skills || "Core Profile")} • ${esc(j.seniority)}</div>
+            <td class="role-cell">
+              <a class="job-link" href="${safeUrl(j.url)}" target="_blank" rel="noopener noreferrer" onclick="setActiveJob('${j.dedup_key}')">${esc(j.title)} ↗</a>${isAct ? `<span class="active-row-pin">Active</span>` : ""}
+              <div class="role-meta">
+                <span class="badge ${tClass}">${esc(j.role_track)}</span>
+                <span class="badge" title="Where this job is posted">${esc(getDetectedAtsLabel(j))}</span>
+                ${hasVaultLogin(j) ? `<span class="badge key">Vault sign-in</span>` : ""}
+                ${(j.blocked_count > 0 && j.status !== "APPLIED") ? `<span class="badge warn" title="${esc(j.last_attempt_error || j.last_attempt_status || 'Previous attempt blocked')}">${j.last_attempt_status === 'staged_ready' ? 'Staged' : 'Blocked'} ×${esc(j.blocked_count)}</span>` : ""}
+              </div>
+              <div class="cell-sub" title="${esc([j.seniority, j.matched_skills].filter(Boolean).join(' · '))}">${esc([j.seniority, j.matched_skills ? "Matched: " + j.matched_skills : ""].filter(Boolean).join(" · "))}</div>
             </td>
-            <td style="font-weight: 600; color: var(--comp-color);">${esc(j.salary_display)}</td>
-            <td>${esc(j.location)}</td>
-            <td>
-              <span class="badge">${esc(getDetectedAtsLabel(j))}</span>
-              ${hasVaultLogin(j) ? `<div style="margin-top:4px;"><span class="badge" style="border-color: var(--amber); color: var(--amber); font-size: 10px;">🔑 Vault Login</span></div>` : ""}
-              ${(j.blocked_count > 0 && j.status !== "APPLIED") ? `<div style="margin-top:4px;"><span class="badge" style="border-color: #ef4444; color: #f87171; font-size: 10px;" title="${esc(j.last_attempt_error || j.last_attempt_status || 'Previous attempt blocked')}">⚠️ ${j.last_attempt_status === 'staged_ready' ? 'Staged' : 'Blocked'} (${j.blocked_count}x)</span></div>` : ""}
+            <td><div class="pay">${esc(payMain || "—")}</div>${payNote ? `<div class="cell-sub">${esc(payNote)}</div>` : ""}</td>
+            <td class="loc-cell">
+              <div>${esc(j.location)}</div>
+              ${hub ? `<div class="cell-sub">${esc(hub)}</div>` : ""}
             </td>
             <td>
               <div class="action-cluster">
                 ${isLowFrictionJob(j) ? `
-                  <button id="autoApplyBtn_${j.dedup_key}" class="btn-auto-apply" ${j.status === "APPLIED" ? 'disabled style="opacity:0.55;cursor:not-allowed;border-color:var(--emerald);color:var(--emerald);"' : ""} onclick="setActiveJob('${j.dedup_key}'); triggerAutoApply('${j.dedup_key}')" title="${j.status === "APPLIED" ? "Already Applied — duplicate submission blocked" : "End-to-End Auto-Apply: Generates Resume in Gemini Gem (if needed) -> Compiles PDF -> Fills & Submits ATS Form"}">
-                    ${j.status === "APPLIED" ? "✓ Applied" : "⚡ Auto-Apply"}
+                  <button id="autoApplyBtn_${j.dedup_key}" class="btn-auto-apply" ${j.status === "APPLIED" ? 'disabled' : ""} onclick="setActiveJob('${j.dedup_key}'); triggerAutoApply('${j.dedup_key}')" title="${j.status === "APPLIED" ? "Already Applied — duplicate submission blocked" : "End-to-End Auto-Apply: Generates Resume in Gemini Gem (if needed) -> Compiles PDF -> Fills & Submits ATS Form"}">
+                    ${j.status === "APPLIED" ? "Applied" : "Auto-apply"}
                   </button>
                 ` : ""}
                 <button id="caterBtn_${j.dedup_key}" class="btn-cater ${j.resume_catered ? 'catered' : ''}" onclick="setActiveJob('${j.dedup_key}'); triggerCaterResume('${j.dedup_key}', false)" title="Generate & Download Tailored Resume PDF via Gemini Gem + Google Docs Webhook">
-                  ${j.resume_catered ? "✅ PDF" : "✨ Cater"}
+                  ${j.resume_catered ? "PDF ready" : "Cater"}
                 </button>
                 <div class="icon-pill-group">
                   <button class="icon-pill-btn ${j.status === 'SAVED' ? 'active-star' : ''}" onclick="setJobStatus('${j.dedup_key}', 'SAVED')" title="Favorite / Save for Auto-Apply Queue">${j.status === "SAVED" ? "★" : "☆"}</button>
-                  <button class="icon-pill-btn" onclick="setActiveJob('${j.dedup_key}'); openTailorModal('${j.dedup_key}')" title="Inspect Prompt">📋</button>
+                  <button class="icon-pill-btn" onclick="setActiveJob('${j.dedup_key}'); openTailorModal('${j.dedup_key}')" title="Inspect prompt">⧉</button>
                   <button class="icon-pill-btn ${j.status === 'APPLIED' ? 'active-applied' : ''}" onclick="setJobStatus('${j.dedup_key}', 'APPLIED')" title="Toggle Applied Status">✓</button>
                   <button class="icon-pill-btn danger" onclick="setJobStatus('${j.dedup_key}', 'HIDDEN')" title="Hide Job">✕</button>
                 </div>
@@ -2598,18 +2489,18 @@
     <div class="modal-content card">
       <div class="row-between" style="border-bottom: 1px solid var(--border); padding-bottom: 12px; margin-bottom: 12px;">
         <div>
-          <h2 id="tailorModalTitle" style="font-size: 16px;">✨ Tailor Resume for Gemini</h2>
+          <h2 id="tailorModalTitle">Tailor resume for Gemini</h2>
           <p id="tailorModalSubtitle" class="subtext">Custom prompt combining your Knowledge Bank + Job Description</p>
         </div>
         <div class="btn-row">
-          <button id="copyPromptBtn" class="primary" onclick="copyTailorPrompt()">📋 Copy Prompt for Gemini</button>
-          <button onclick="closeTailorModal()">✕ Close</button>
+          <button id="copyPromptBtn" class="primary" onclick="copyTailorPrompt()">Copy prompt</button>
+          <button class="ghost" onclick="closeTailorModal()">Close</button>
         </div>
       </div>
-      <div id="tailorLoading" class="subtext hidden" style="padding: 24px; text-align: center;">⏳ Generating custom STAR prompt with Knowledge Bank stories...</div>
+      <div id="tailorLoading" class="subtext hidden" style="padding: 24px; text-align: center;">Building the prompt from your knowledge bank…</div>
       <div id="tailorBody" style="display: flex; flex-direction: column; gap: 10px;">
         <textarea id="tailorPromptText" rows="18" style="width: 100%; font-family: monospace; font-size: 12px; line-height: 1.4; resize: vertical;" readonly></textarea>
-        <div class="subtext">💡 <strong>Next Step:</strong> Click "Copy Prompt for Gemini", paste into Google Gemini (gemini.google.com), and review the customized resume bullets and cover letter hooks.</div>
+        <div class="subtext"><strong>Next:</strong> copy the prompt, paste it into Gemini (gemini.google.com), then review the tailored bullets and cover letter hooks.</div>
       </div>
     </div>
   </div>
@@ -2619,18 +2510,18 @@
     <div class="modal-content card" style="max-width: 520px;">
       <div class="row-between" style="border-bottom: 1px solid var(--border); padding-bottom: 12px; margin-bottom: 16px;">
         <div>
-          <h2 style="font-size: 16px; color: #ef4444;">🗑️ Reset / Clear Jobs</h2>
+          <h2>Clear jobs</h2>
           <p class="subtext">Select how you want to clear your scanned job database.</p>
         </div>
         <button onclick="closeClearModal()">✕</button>
       </div>
       <div style="display: flex; flex-direction: column; gap: 12px; margin-bottom: 20px;">
-        <button class="primary" style="background: var(--surface2); border: 1px solid var(--border); color: var(--text); text-align: left; padding: 14px; cursor: pointer;" onclick="executeClearJobs(true)">
-          <div style="font-weight: 700; font-size: 14px;">🧹 Clear Unsaved Scraped Jobs</div>
+        <button class="choice" onclick="executeClearJobs(true)">
+          <div style="font-weight: 600; font-size: 14px;">Clear unsaved jobs</div>
           <div style="font-size: 12px; opacity: 0.75; margin-top: 4px;">Removes NEW, DISMISSED, and QUARANTINED jobs. Safely preserves all SAVED, APPLIED, and Catered jobs.</div>
         </button>
-        <button style="background: rgba(239, 68, 68, 0.15); border: 1px solid #ef4444; color: #ef4444; text-align: left; padding: 14px; cursor: pointer;" onclick="executeClearJobs(false)">
-          <div style="font-weight: 700; font-size: 14px;">⚠️ Wipe All Jobs (Reset to 0)</div>
+        <button class="choice" style="border-color: var(--danger); color: var(--danger);" onclick="executeClearJobs(false)">
+          <div style="font-weight: 600; font-size: 14px;">Delete every job</div>
           <div style="font-size: 12px; opacity: 0.85; margin-top: 4px;">Hard reset: permanently deletes ALL jobs including saved and applied roles.</div>
         </button>
       </div>
@@ -2643,7 +2534,7 @@
 
   <!-- Floating Jump-Back Pill for Last Active Job -->
   <div id="jumpToActiveJobPill" class="jump-active-pill hidden" onclick="scrollToActiveJob()" title="Click to scroll right back to the exact job row you were just working on">
-    <span id="jumpToActiveJobLabel">📍 Jump to Active Job</span>
+    <span id="jumpToActiveJobLabel">Back to active job</span>
   </div>
 </body>
 </html>

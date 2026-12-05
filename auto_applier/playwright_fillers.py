@@ -195,6 +195,43 @@ def fetch_greenhouse_api_schema(board_slug: str, job_id: str) -> Tuple[bool, Dic
     return True, field_map, data.get("title", "")
 
 
+# Chrome build the applier drives. Set CAREER_RADAR_BROWSER_CHANNEL=chrome-beta in .env (with Chrome Beta installed)
+# to give the applier its own app in the Dock, which macOS can pin to one desktop (Dock icon > Options > Assign To).
+_HUMAN_REASONS = {
+    "staged_captcha_gate": "CAPTCHA challenge",
+    "validation_blocked": "required field(s) not filled",
+    "needs_email_code": "email verification code",
+}
+
+
+def _notify_needs_human(report, max_wait_sec: int) -> None:
+    """macOS banner when the applier is waiting on a person (CAPTCHA, blocked field, email code). Never raises."""
+    reason = _HUMAN_REASONS.get(report.get("status") or "")
+    if not reason or os.environ.get("CAREER_RADAR_NO_NOTIFY"):
+        return
+    try:
+        import subprocess
+        company = re.sub(r'["\\]', "", str(report.get("company") or "an application"))[:60]
+        msg = f"{company}: {reason}. Waiting up to {max_wait_sec // 60 or 1} min in the applier window."
+        subprocess.Popen(
+            ["osascript", "-e", f'display notification "{msg}" with title "Career Radar needs you" sound name "Glass"'],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+    except Exception:
+        pass
+
+
+def _browser_channel() -> str:
+    try:
+        from email_code_fetcher import _load_env_vars
+        return (_load_env_vars().get("CAREER_RADAR_BROWSER_CHANNEL") or "chrome").strip() or "chrome"
+    except Exception:
+        return os.environ.get("CAREER_RADAR_BROWSER_CHANNEL", "chrome").strip() or "chrome"
+
+
+BROWSER_CHANNEL = _browser_channel()
+
+
 class AutoApplierEngine:
     """
     Multi-ATS Playwright Autofill & Safe Staging Engine.
@@ -282,7 +319,7 @@ class AutoApplierEngine:
                 try:
                     context = p.chromium.launch_persistent_context(
                         user_data_dir=prof_dir,
-                        channel="chrome",
+                        channel=BROWSER_CHANNEL,
                         headless=use_headless,
                         chromium_sandbox=True,
                         args=["--test-type"],
@@ -294,7 +331,7 @@ class AutoApplierEngine:
                     continue
             if context is None:
                 fallback_browser = p.chromium.launch(
-                    channel="chrome",
+                    channel=BROWSER_CHANNEL,
                     headless=use_headless,
                     chromium_sandbox=True,
                     args=["--test-type"],
@@ -2529,6 +2566,7 @@ class AutoApplierEngine:
         """
         code_file = os.path.join(LOGS_DIR, "pending_security_code.txt")
         abort_sig_file = os.path.join(LOGS_DIR, "abort_previous_wait.signal")
+        _notify_needs_human(report, max_wait_sec)
         # Clear any stale code file from prior run
         if os.path.exists(code_file):
             try:

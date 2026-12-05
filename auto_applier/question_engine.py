@@ -707,12 +707,28 @@ class QuestionEngine:
         if "postal" in short_low or "zip" in short_low:
             return contact["postal_code"]
         if (
-            ("do you reside in " in short_low or "do you currently reside in " in short_low or "do you live in " in short_low or "do you currently live in " in short_low)
+            (
+                "do you reside in " in short_low or "do you currently reside in " in short_low or "do you live in " in short_low or "do you currently live in " in short_low
+                or (
+                    re.search(r"^are you (?:currently )?(?:a )?(?:legal )?resident of\b|^are you (?:currently )?(?:located|based) in\b", short_low)
+                    # "any of these / the following" with no place named anywhere: leave it to later rules
+                    and (not re.search(r"\b(?:these|following|listed|below|above)\b", short_low) or re.search(
+                        r"\b(?:united states|u\.s\.|usa|china|canada|europe|european|kingdom|india|mexico|brazil|germany|france)\b", low))
+                )
+            )
             and "relocat" not in low
             and "commut" not in low
             and "office" not in low
         ):
-            is_tx_or_us = any(loc_w in short_low for loc_w in ("austin", "texas", " tx", "united states", "u.s.", "usa")) or bool(re.search(r"\bus\b", short_low))
+            home_words = [w.lower() for w in (contact.get("city"), contact.get("state_full")) if w]
+            home_state = (contact.get("state") or "").strip().lower()
+            place_text = low if re.search(r"\b(?:these|following|listed|below|above)\b", short_low) else short_low
+            is_tx_or_us = (
+                any(w in place_text for w in home_words)
+                or (len(home_state) == 2 and bool(re.search(r"\b" + re.escape(home_state) + r"\b", place_text)))
+                or any(loc_w in place_text for loc_w in ("united states", "u.s.", "usa"))
+                or bool(re.search(r"\bus\b", place_text))
+            )
             ans_res = "Yes" if is_tx_or_us else "No"
             return self.match_option(ans_res, options) if options else ans_res
         if (

@@ -833,6 +833,12 @@ class TestGoldenQAAndPlumbing(unittest.TestCase):
         ):
             self.assertEqual(ask(label, ["Yes", "No"]), "No", label)
         self.assertEqual(ask("Do you meet the Preferred Qualifications for this role as specified in the job description?", ["Yes", "No"]), "Yes")
+        # residency questions are answered from the profile's location, never the polar-question default
+        for place in ("Mainland China", "any European Country, the United Kingdom, Argentina, Brazil, Switzerland or Turkey"):
+            self.assertEqual(ask(f"Are you a resident of {place}?", ["Yes", "No"]), "No", place)
+        contact = self.qe.profile.get("contact") or {}
+        if contact.get("state_full"):
+            self.assertEqual(ask(f"Are you currently located in {contact['state_full']}?", ["Yes", "No"]), "Yes")
         fam = str((self.qe.profile.get("eeo_demographics") or {}).get("veteran_spouse_or_family") or "").lower()
         if not fam.startswith(("yes", "true", "i am")):
             spouse = ["Yes - My Spouse/Partner is Active Duty", "Yes - My Spouse/Partner is a Veteran", "No"]

@@ -1,4 +1,8 @@
 import json
+try:
+    from json_store import atomic_write_json, load_json
+except ImportError:
+    from auto_applier.json_store import atomic_write_json, load_json
 import os
 import random
 import re
@@ -26,18 +30,10 @@ class SelfHealer:
     def __init__(self, ledger_path: str = LEDGER_PATH):
         os.makedirs(LOGS_DIR, exist_ok=True)
         self.ledger_path = ledger_path
-        if os.path.exists(self.ledger_path):
-            try:
-                with open(self.ledger_path, "r", encoding="utf-8") as f:
-                    self.ledger: Dict[str, Any] = json.load(f)
-            except Exception:
-                self.ledger = {"events": [], "learned_selectors": {}}
-        else:
-            self.ledger = {"events": [], "learned_selectors": {}}
+        self.ledger: Dict[str, Any] = load_json(self.ledger_path, {"events": [], "learned_selectors": {}})
 
     def save(self) -> None:
-        with open(self.ledger_path, "w", encoding="utf-8") as f:
-            json.dump(self.ledger, f, indent=2)
+        atomic_write_json(self.ledger_path, self.ledger)
 
     def log_event(
         self,

@@ -27,6 +27,7 @@ import ollama_helper
 from question_engine import QuestionEngine
 from playwright_fillers import AutoApplierEngine
 from self_healer import SelfHealer
+from json_store import atomic_write_json, load_json
 
 
 class _FakeLocator:
@@ -483,6 +484,39 @@ class TestGoldenQAAndPlumbing(unittest.TestCase):
             self.assertEqual(chosen2, "Yes")
             self.assertFalse(healer.last_pick_was_guess)
 
+    # --- 13. A4: state files are written atomically, keep a .bak, and a corrupt file is preserved ---
+    def test_atomic_json_store_recovers_from_corruption(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            mem_path = os.path.join(tmpdir, "qa_memory.json")
+            qe = QuestionEngine(memory_path=mem_path)
+            qe.memory["learned_answers"]["k1"] = {"answer": "v1"}
+            qe.save_memory()
+            qe.memory["learned_answers"]["k2"] = {"answer": "v2"}
+            qe.save_memory()
+            self.assertTrue(os.path.exists(mem_path + ".bak"))
+            self.assertFalse([f for f in os.listdir(tmpdir) if ".tmp." in f], "temp file left behind")
+
+            with open(mem_path, "w") as f:
+                f.write('{"version": "1.0", "learned_answ')  # simulated crash mid-write
+            qe2 = QuestionEngine(memory_path=mem_path)
+            self.assertIn("k1", qe2.memory["learned_answers"])  # recovered from .bak
+            self.assertTrue([f for f in os.listdir(tmpdir) if ".corrupt-" in f], "corrupt file not preserved")
+
+            # A failed serialization must not clobber the existing good file.
+            other = os.path.join(tmpdir, "other.json")
+            atomic_write_json(other, {"ok": 1})
+            with self.assertRaises(TypeError):
+                atomic_write_json(other, {"bad": object()})
+            self.assertEqual(load_json(other, None), {"ok": 1})
+
+            # Run history is capped at 200 entries and stays valid JSON.
+            import playwright_fillers
+            with patch.object(playwright_fillers, "LOGS_DIR", tmpdir):
+                for i in range(205):
+                    AutoApplierEngine._append_run_history({"i": i})
+            hist = load_json(os.path.join(tmpdir, "run_history.json"), [])
+            self.assertEqual(len(hist), 200)
+            self.assertEqual(hist[-1]["i"], 204)
 
 if __name__ == "__main__":
     unittest.main()

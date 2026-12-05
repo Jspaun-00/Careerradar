@@ -34,3 +34,6 @@ server.log
 *.db.backup
 *.bak
 backups/
+
+*.tmp.*
+*.corrupt-*

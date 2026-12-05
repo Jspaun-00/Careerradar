@@ -618,8 +618,8 @@ def api_set_portal_email_mode(payload: dict = Body(...)):
         c = prof.setdefault("contact", {})
         c["portal_email_mode"] = mode
         c["use_junk_for_portals"] = use_junk
-        with open(prof_path, "w", encoding="utf-8") as f:
-            json.dump(prof, f, indent=2)
+        from auto_applier.json_store import atomic_write_json
+        atomic_write_json(prof_path, prof)
         active = "user@example.com" if mode == "careers" else ("junk@example.com" if use_junk else "user@example.com")
         return {"ok": True, "mode": mode, "use_junk_for_portals": use_junk, "active_portal_email": active}
     except Exception as e:

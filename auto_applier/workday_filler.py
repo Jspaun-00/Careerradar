@@ -1,4 +1,8 @@
 import json
+try:
+    from json_store import atomic_write_json, load_json
+except ImportError:
+    from auto_applier.json_store import atomic_write_json, load_json
 import os
 import random
 import re
@@ -772,8 +776,7 @@ class WorkdayFiller:
                     "role_slug": url.split("/")[-1] if url else "",
                     "url": url
                 })
-            with open(WORKDAY_VAULT_PATH, "w", encoding="utf-8") as f:
-                json.dump(vault, f, indent=2)
+            atomic_write_json(WORKDAY_VAULT_PATH, vault)
         except Exception:
             pass
 
@@ -846,8 +849,7 @@ class WorkdayFiller:
             existing_creds.insert(0, cred)
             entry["credentials"] = existing_creds[:2]
             vault.setdefault("tenants_by_slug", {})[tenant] = entry
-            with open(WORKDAY_VAULT_PATH, "w", encoding="utf-8") as f:
-                json.dump(vault, f, indent=2)
+            atomic_write_json(WORKDAY_VAULT_PATH, vault)
         except Exception:
             pass
 

@@ -1,4 +1,8 @@
 import json
+try:
+    from json_store import atomic_write_json, load_json
+except ImportError:
+    from auto_applier.json_store import atomic_write_json, load_json
 import os
 import random
 import re
@@ -45,11 +49,9 @@ class QuestionEngine:
         self.memory_path = memory_path
         with open(self.profile_path, "r", encoding="utf-8") as f:
             self.profile: Dict[str, Any] = json.load(f)
-        if os.path.exists(self.memory_path):
-            with open(self.memory_path, "r", encoding="utf-8") as f:
-                self.memory: Dict[str, Any] = json.load(f)
-        else:
-            self.memory = {"version": "1.0", "learned_answers": {}, "canonical_stories_digest": {}}
+        self.memory: Dict[str, Any] = load_json(
+            self.memory_path, {"version": "1.0", "learned_answers": {}, "canonical_stories_digest": {}}
+        )
         self.star_stories: List[Dict[str, Any]] = []
         if os.path.exists(STAR_STORIES_PATH):
             try:
@@ -62,8 +64,7 @@ class QuestionEngine:
         self._last_repeater_context: Tuple[str, int] = ("", 0)
 
     def save_memory(self) -> None:
-        with open(self.memory_path, "w", encoding="utf-8") as f:
-            json.dump(self.memory, f, indent=2)
+        atomic_write_json(self.memory_path, self.memory)
 
     def record_learned_answer(
         self,

@@ -1,4 +1,8 @@
 import json
+try:
+    from json_store import atomic_write_json, load_json
+except ImportError:
+    from auto_applier.json_store import atomic_write_json, load_json
 import os
 import random
 import re
@@ -2755,16 +2759,11 @@ class AutoApplierEngine:
     @staticmethod
     def _append_run_history(report: Dict[str, Any]) -> None:
         history_path = os.path.join(LOGS_DIR, "run_history.json")
-        history: List[Dict[str, Any]] = []
-        if os.path.exists(history_path):
-            try:
-                with open(history_path, "r", encoding="utf-8") as f:
-                    history = json.load(f)
-            except Exception:
-                history = []
+        history = load_json(history_path, [])
+        if not isinstance(history, list):
+            history = []
         history.append(report)
-        with open(history_path, "w", encoding="utf-8") as f:
-            json.dump(history[-200:], f, indent=2)
+        atomic_write_json(history_path, history[-200:])
 
 
 def CSS_escape_py(val: str) -> str:

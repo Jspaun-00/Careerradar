@@ -194,6 +194,27 @@ def _experience_bracket(area: str, options: List[str], profile: Dict[str, Any]) 
     return zero[0] if zero else graded[0][1]
 
 
+LEDGER_PATH = os.path.join(BASE_DIR, "applied_jobs_ledger.json")
+
+
+def _applied_elsewhere_at(company: str, job_title: str) -> bool:
+    """True when the applied ledger holds an application to another role at this company."""
+    comp = re.sub(r"[^a-z0-9]", "", (company or "").lower())
+    title = re.sub(r"[^a-z0-9]", "", (job_title or "").lower())
+    if len(comp) < 2:
+        return False
+    try:
+        with open(LEDGER_PATH, "r", encoding="utf-8") as f:
+            entries = (json.load(f) or {}).get("by_norm_key", {}).values()
+    except Exception:
+        return False
+    for e in entries:
+        if re.sub(r"[^a-z0-9]", "", str(e.get("company") or "").lower()) == comp and \
+                re.sub(r"[^a-z0-9]", "", str(e.get("title") or "").lower()) != title:
+            return True
+    return False
+
+
 class QuestionEngine:
     """
     Deterministic + Heuristic + Canonical Narrative Question Engine.
@@ -834,6 +855,13 @@ class QuestionEngine:
                             return opt
                 return options[0]
             return contact["state_full"]
+
+        # --- 2a-1. "Have you applied to <company> before?": from the applied ledger (other roles at this company only) ---
+        if re.search(r"\bapplied\b[^?]{0,60}\b(?:before|previous(?:ly)?|prior|past|earlier)\b|\bpreviously applied\b|\bprevious(?:ly)? (?:submitted|application)", low) and not re.search(
+            r"\b(?:been employed|employed by|worked (?:for|at|with)|interviewed|as a contractor)\b", short_low
+        ):
+            ans_prev = "Yes" if _applied_elsewhere_at(company, job_title) else "No"
+            return self.match_option(ans_prev, options) if options else ans_prev
 
         # --- 2a0. Marketing / SMS / WhatsApp opt-ins: opt out (application-status consents are not affected) ---
         if re.search(r"text message|\bsms\b|whatsapp|newsletter|marketing (?:email|communication|message)|talent community|job alerts?\b", low) and re.search(

@@ -131,6 +131,7 @@ class TestGoldenQAAndPlumbing(unittest.TestCase):
             patch.object(db, "RUN_HISTORY_JSON_PATH", os.path.join(tmp, "run_history.json")),
             patch.object(db, "WORKDAY_ACCOUNTS_JSON_PATH", os.path.join(tmp, "workday_accounts.json")),
             patch.object(discovered_targets, "PATH", os.path.join(tmp, "discovered_targets.json")),
+            patch.object(__import__("question_engine"), "LEDGER_PATH", os.path.join(tmp, "applied_jobs_ledger.json")),
         ]
         for p in cls._patchers:
             p.start()
@@ -921,6 +922,18 @@ class TestGoldenQAAndPlumbing(unittest.TestCase):
         if "program manager" in first_title:
             self.assertEqual(self.qe.answer_question("Tell us how much experience you have working with Program Management*",
                                                      "select", brackets, "AT&T", "PM", True), "5+ Years")
+
+    # --- 28. "Have you applied here before?" comes from the applied ledger, ignoring the role being applied to ---
+    def test_previously_applied_uses_ledger(self):
+        import question_engine as qe_mod
+        led = os.path.join(self._tmp.name, "ledger_28.json")
+        atomic_write_json(led, {"by_norm_key": {"acme::pm": {"company": "Acme", "title": "Program Manager"}}, "by_url": {}})
+        q = "Have you applied on any previous occasions for employment in any capacity with {c}?*"
+        with patch.object(qe_mod, "LEDGER_PATH", led):
+            ask = lambda c, t: self.qe.answer_question(q.format(c=c), "select", ["Yes", "No"], c, t, True)
+            self.assertEqual(ask("Acme", "Director of Operations"), "Yes")
+            self.assertEqual(ask("Acme", "Program Manager"), "No")
+            self.assertEqual(ask("Globex", "Program Manager"), "No")
 
 if __name__ == "__main__":
     unittest.main()

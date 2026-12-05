@@ -2181,7 +2181,7 @@
             autoBtn.disabled = false;
             autoBtn.textContent = "⏳ Another apply running — retry";
           }
-        } else if (rep.status === "rate_limited" || rep.status === "custom_auth_wall") {
+        } else if (rep.status === "rate_limited" || rep.status === "custom_auth_wall" || rep.status === "application_limit_reached") {
           // Temporary or needs a manual apply: keep the job visible with a badge instead of hiding it.
           job.blocked_count = (job.blocked_count || 0) + 1;
           job.last_attempt_status = rep.status;
@@ -2190,7 +2190,8 @@
             autoBtn.disabled = false;
             autoBtn.style.borderColor = "#6b7280";
             autoBtn.style.color = "#9ca3af";
-            autoBtn.textContent = rep.status === "rate_limited" ? "🚫 Rate limited — try later" : "🔒 Login wall — apply manually";
+            autoBtn.textContent = rep.status === "rate_limited" ? "🚫 Rate limited — try later"
+              : (rep.status === "application_limit_reached" ? "🚫 Company application limit" : "🔒 Login wall — apply manually");
           }
           render(window.scrollY);
         } else if (rep.status === "closed_or_expired" || data.job_status === "HIDDEN") {

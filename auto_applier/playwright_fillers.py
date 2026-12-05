@@ -430,7 +430,7 @@ class AutoApplierEngine:
                         report["errors"] = []
 
                     # If errors were detected or status is validation blocked, diagnose with local vision
-                    if (report.get("errors") or report.get("status") in ("validation_blocked", "error")) and report.get("status") not in ("submitted", "already_applied", "closed_or_expired", "custom_auth_wall"):
+                    if (report.get("errors") or report.get("status") in ("validation_blocked", "error")) and report.get("status") not in ("submitted", "already_applied", "closed_or_expired", "custom_auth_wall", "application_limit_reached"):
                         try:
                             from ollama_helper import diagnose_blocking_error_with_vision
                             diagnose_blocking_error_with_vision(page, company, job_title, ats, report, screenshot_path=shot_path)
@@ -2684,6 +2684,11 @@ class AutoApplierEngine:
             if report.get("status") != "needs_email_code" and elapsed % 3 == 0:
                 try:
                     b_low = (page.locator("body").inner_text() or "").lower()
+                    # Employer-side application caps ("we limit the number of applications... reached this limit"): no human can fix these
+                    if re.search(r"limit the number of applications|reached (?:this|the|your) (?:application )?limit|maximum number of applications|too many applications", b_low):
+                        report["status"] = "application_limit_reached"
+                        report["errors"].append("Employer application limit reached for this company; not submitted.")
+                        break
                     if any(k in b_low for k in ("security code", "verification code", "sent a code to your email", "paste this code")):
                         report["status"] = "needs_email_code"
                 except Exception:

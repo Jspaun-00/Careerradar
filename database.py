@@ -657,18 +657,6 @@ def init_db():
 
         # Purge any Glassdoor entries as requested
         conn.execute("DELETE FROM jobs WHERE ats LIKE '%glassdoor%' OR ats LIKE '%Glassdoor%' OR company LIKE '%Glassdoor%'")
-        # Purge any retail/store/clinic/field entries
-        RETAIL_EXCLUSION_TERMS = [
-            "Store Manager", "Cashier", "Barista", "Warehouse Associate", "Retail Associate",
-            "Assistant Store", "Shift Supervisor", "Store Operations", "Retail Store",
-            "Field Service", "Technician", "Hourly", "Sales Associate", "Branch Manager",
-            "Restaurant", "Clinic Manager", "Facility Manager", "Custodial", "Driver",
-            "Material Handler", "Forklift", "Call Center", "Data Center Technician",
-            "Culinary", "Hotel", "Valet"
-        ]
-        for term in RETAIL_EXCLUSION_TERMS:
-            conn.execute("DELETE FROM jobs WHERE lower(title) LIKE ?", (f"%{term.lower()}%",))
-
         # Consolidate existing duplicate rows and migrate dedup_keys
         cursor = conn.cursor()
         cursor.execute("SELECT * FROM jobs")
@@ -740,23 +728,24 @@ def get_config() -> dict:
         if row:
             saved = json.loads(row[0])
             merged = {**DEFAULT_CONFIG, **saved}
+            removed = saved.get("removed_defaults") or {}
             existing_pids = {p["id"] for p in merged.get("profiles", [])}
             for def_p in DEFAULT_CONFIG.get("profiles", []):
-                if def_p["id"] not in existing_pids:
+                if def_p["id"] not in existing_pids and def_p["id"] not in removed.get("profiles", []):
                     merged.setdefault("profiles", []).append(def_p)
 
             # Auto-merge any missing role_keywords and exclude_keywords
             saved_role_kws = list(merged.get("role_keywords", []))
             changed = False
             for rk in DEFAULT_CONFIG.get("role_keywords", []):
-                if rk not in saved_role_kws:
+                if rk not in saved_role_kws and rk not in removed.get("role_keywords", []):
                     saved_role_kws.append(rk)
                     changed = True
             merged["role_keywords"] = saved_role_kws
 
             saved_ex_kws = list(merged.get("exclude_keywords", []))
             for ek in DEFAULT_CONFIG.get("exclude_keywords", []):
-                if ek not in saved_ex_kws:
+                if ek not in saved_ex_kws and ek not in removed.get("exclude_keywords", []):
                     saved_ex_kws.append(ek)
                     changed = True
             merged["exclude_keywords"] = saved_ex_kws
@@ -767,7 +756,27 @@ def get_config() -> dict:
         save_config(DEFAULT_CONFIG)
         return DEFAULT_CONFIG
 
+def _track_removed_defaults(cfg: dict) -> dict:
+    """Records default keywords/profiles the user deleted, so get_config() doesn't silently re-add them."""
+    cfg = dict(cfg)
+    removed = {k: set(v) for k, v in (cfg.get("removed_defaults") or {}).items()}
+    for key in ("role_keywords", "exclude_keywords"):
+        if key in cfg:
+            present = set(cfg.get(key) or [])
+            gone = removed.setdefault(key, set())
+            for d in DEFAULT_CONFIG.get(key, []):
+                (gone.discard if d in present else gone.add)(d)
+    if "profiles" in cfg:
+        present_ids = {p.get("id") for p in cfg.get("profiles") or []}
+        gone = removed.setdefault("profiles", set())
+        for d in DEFAULT_CONFIG.get("profiles", []):
+            (gone.discard if d["id"] in present_ids else gone.add)(d["id"])
+    cfg["removed_defaults"] = {k: sorted(v) for k, v in removed.items()}
+    return cfg
+
+
 def save_config(cfg: dict):
+    cfg = _track_removed_defaults(cfg)
     with _connect_db() as conn:
         conn.execute("INSERT OR REPLACE INTO app_state (key, value) VALUES ('config', ?)", (json.dumps(cfg),))
 
@@ -913,7 +922,8 @@ def list_jobs() -> list:
         for r in rows:
             d = dict(r)
             if d.get("posted_at"):
-                _, dynamic_disp, has_time = parse_posted_date(d["posted_at"])
+                iso, dynamic_disp, has_time = parse_posted_date(d["posted_at"])
+                d["posted_at"] = iso or d["posted_at"]  # local time, so mixed time-zone offsets sort correctly
                 d["posted_display"] = dynamic_disp
                 d["has_exact_time"] = 1 if has_time else 0
             # Attach read-only blocked attempt info for active/saved cards
@@ -931,6 +941,7 @@ def list_jobs() -> list:
             d["last_attempt_status"] = b_info["status"] if b_info else ""
             d["last_attempt_error"] = b_info["last_error"] if b_info else ""
             jobs_list.append(d)
+        jobs_list.sort(key=lambda d: d.get("posted_at") or "", reverse=True)
         return jobs_list
 
 def update_job_status(dedup_key: str, status: str):

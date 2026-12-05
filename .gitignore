@@ -42,3 +42,6 @@ backups/
 auto_applier/persona_private.json
 # Generated review dashboard (contains real application data)
 auto_applier/staged_review_dashboard.html
+
+# Personal AI-assistant notes
+GEMINI.md

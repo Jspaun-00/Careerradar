@@ -954,5 +954,23 @@ class TestGoldenQAAndPlumbing(unittest.TestCase):
         self.assertEqual(self.qe.match_option("No", ["Current employee", "Former employee", "Never employed by Acme"]), "Never employed by Acme")
         self.assertIsNone(self.qe.match_option("No", ["I have used it daily", "I have not used it", "I am not sure"]))
 
+    # --- 31. Wordings found by audit_question_coverage.py: profile facts and formalities, no LLM ---
+    def test_profile_alias_wordings(self):
+        p = self.qe.profile
+        ask = lambda q, ft="text", o=None: self.qe.answer_question(q, ft, o or [], "Acme", "Program Manager", True)
+        self.assertEqual(ask("Name"), p["identity"]["full_name"])
+        self.assertEqual(ask("Province/State"), p["contact"]["state_full"])
+        self.assertEqual(ask("Current/Last Company"), p["current_employment"]["company"])
+        self.assertEqual(ask("What is your current country of residence?", "select", ["Afghanistan", "United States", "United States Minor Outlying Islands"]), "United States")
+        self.assertEqual(ask("Are you authorized to work in the country where this job is located?"), "Yes")
+        self.assertEqual(ask("Which of the following best describes you?", "select", ["I am an AI, bot or Automated Program.", "I am a human."]), "I am a human.")
+        self.assertEqual(ask("I understand that Acme may use AI tools in the hiring process.", "select", ["Yes"]), "Yes")
+        self.assertEqual(ask("I certify that the information provided in this application is true and correct.", "select", ["Yes", "No"]), "Yes")
+        self.assertEqual(ask("Are you currently a Globex employee?", "select", ["Yes", "No"]), "No")
+        self.assertEqual(ask("How did you first learn about Acme as an employer?", "select", ["Acme blog", "LinkedIn"]), "LinkedIn")
+        self.assertEqual(ask("Please select all the languages you speak fluently.", "checkbox", ["Arabic", "English"]), "English")
+        if p["work_preferences"].get("is_us_citizen"):
+            self.assertEqual(ask("EXPORT COMPLIANCE", "select", ["I am currently a “U.S. Person”", 'I am not a “U.S. Person"']), "I am currently a “U.S. Person”")
+
 if __name__ == "__main__":
     unittest.main()

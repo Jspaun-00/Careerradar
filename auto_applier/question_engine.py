@@ -116,6 +116,8 @@ def _home_country_option(country: str, options):
     return None
 
 
+_YN_LEAD = re.compile(r"^(?:are|is|do|does|did|have|has|will|would|can|could|should|if)\b")
+
 _TZ_TOKENS = {
     "eastern": ("eastern", "et", "est", "edt", "america/new_york"),
     "central": ("central", "ct", "cst", "cdt", "america/chicago"),
@@ -560,6 +562,97 @@ class QuestionEngine:
         del log[:-400]
         return ans
 
+    def _profile_alias_answer(self, short_low: str, low: str, options: List[str], field_type: str, company: str) -> Optional[str]:
+        """Wordings of profile facts and formalities that the exact-label rules below miss (found by
+        audit_question_coverage.py). Returns None when nothing here applies."""
+        ident, contact, prefs = self.profile["identity"], self.profile["contact"], self.profile["work_preferences"]
+        curr = self.profile.get("current_employment") or {}
+        sl = re.sub(r"[*:?]+$", "", short_low).strip()
+        opts_low = [o.strip().lower() for o in options]
+        is_text = not options
+
+        # names, address, location
+        if is_text and sl in ("name", "your name", "applicant name"):
+            return ident["full_name"]
+        if is_text and re.match(r"^preferred first (?:&|and) last name", sl):
+            return f"{ident.get('preferred_name') or ident['first_name']} {ident['last_name']}"
+        if is_text and re.match(r"^(?:home|mailing|current|permanent|residential) address(?: line 1)?$", sl):
+            if "line 1" in sl:
+                return (contact.get("address_line") or "").strip()
+            return ", ".join(x for x in ((contact.get("address_line") or "").strip(), contact.get("city"),
+                                         f"{contact.get('state', '')} {contact.get('postal_code', '')}".strip()) if x)
+        if sl in ("province/state", "state/province", "state or province", "province / state", "state / province"):
+            return self.match_option(contact["state_full"], options) or self.match_option(contact["state"], options) if options else contact["state_full"]
+        if is_text and ("city and state" in sl or "city, state" in sl) and any(w in sl for w in ("residence", "reside", "live", "based")):
+            return f"{contact['city']}, {contact['state']}"
+        if is_text and sl in ("your location", "current location", "where are you located", "location (city, state)"):
+            return contact.get("location_string") or f"{contact['city']}, {contact['state']}"
+        if "country" in sl and not _YN_LEAD.match(sl) and not any(w in sl for w in (
+            "other", "citizen", "birth", "nationalit", "phone", "passport", "visa", "authori", "eligible", "sponsor", "legally", "permit"
+        )) and any(
+            w in sl for w in ("residence", "reside", "located", "live in", "work from", "based in", "current country")
+        ):
+            if options:
+                return _home_country_option(contact.get("country") or "United States", options)
+            return contact.get("country") or "United States"
+
+        # current / last employer, title, school
+        if is_text and re.match(r"^(?:current\s*/\s*(?:last|most recent)|most recent|current or (?:last|most recent)|last) (?:company|employer)$", sl) or sl in ("where have you most recently worked", "where do you currently work"):
+            return curr.get("company") or None
+        if is_text and re.match(r"^(?:current\s*/\s*(?:last|most recent)|most recent|current or most recent) (?:job )?title$", sl):
+            return curr.get("title") or None
+        if is_text and re.match(r"^(?:what|which) (?:college|university|college\s*/\s*university|school)(?:\s*/\s*university)? did you attend$", sl):
+            edu = self.profile.get("education") or []
+            return (edu[0].get("school") if edu else None) or None
+
+        # dates and numbers
+        if is_text and re.match(r"^today'?s date", sl):
+            m = re.search(r"\((mm/dd/yy(?:yy)?|dd/mm/yy(?:yy)?|yyyy-mm-dd)", sl)
+            fmt = {"mm/dd/yy": "%m/%d/%y", "mm/dd/yyyy": "%m/%d/%Y", "dd/mm/yy": "%d/%m/%y", "dd/mm/yyyy": "%d/%m/%Y",
+                   "yyyy-mm-dd": "%Y-%m-%d"}.get(m.group(1) if m else "", "%m/%d/%Y")
+            return datetime.now().strftime(fmt)
+        if is_text and re.search(r"total years of (?:professional |relevant )?experience", sl) and not re.search(r"\bin\b|\bwith\b", sl.split("experience", 1)[1]):
+            return str(prefs.get("years_of_experience_total") or "") or None
+
+        # option-shaped facts
+        if options and any(o.startswith("u.s. citizen") for o in opts_low) and any("permanent resident" in o for o in opts_low) and prefs.get("is_us_citizen"):
+            return next(o for o in options if o.strip().lower().startswith("u.s. citizen"))
+        if options and any("u.s. person" in o for o in opts_low) and prefs.get("is_us_citizen"):
+            return next((o for o, ol in zip(options, opts_low) if "u.s. person" in ol and not re.search(r"\bnot\b", ol)), None)
+        if options and any(o in ("i am a human.", "i am a human", "human") for o in opts_low):
+            return next(o for o, ol in zip(options, opts_low) if ol.startswith(("i am a human", "human")))
+        if options and field_type in ("checkbox", "multiselect") and re.search(r"\blanguages?\b.*\b(?:speak|fluent|skill)", sl):
+            return next((o for o, ol in zip(options, opts_low) if ol.startswith("english")), None)
+        if options and re.search(r"how (?:should|can|do you prefer) we (?:communicate|contact)", sl):
+            return next((o for o, ol in zip(options, opts_low) if ol.startswith("email")), None)
+        if options and re.search(r"what finra licen[cs]es?.*(?:if any|currently hold)", sl) and not any(
+            "series" in str(c).lower() or "finra" in str(c).lower() for c in self.profile.get("certifications") or []
+        ):
+            return next((o for o, ol in zip(options, opts_low) if ol in ("n/a", "none", "not applicable")), None)
+        if options and field_type in ("checkbox", "multiselect") and re.search(r"\bcities\b.*available to work|available to work in.*\bcities\b", sl):
+            hubs = [h.lower() for h in contact.get("preferred_hub_locations") or [contact.get("city", "")]]
+            # fillers tick one option per answer: the first hub (home city) that is offered
+            return next((o for h in hubs if h for o, ol in zip(options, opts_low) if ol == h or ol.startswith(h + ",")), None)
+
+        # formalities: a required single choice, certifications of truth, camera on, drug-free workplace
+        yn = len(opts_low) == 2 and "yes" in opts_low and "no" in opts_low
+        if len(options) == 1 and opts_low[0] and re.search(r"\b(?:yes|agree|acknowledge|confirm|understand|accept|i have reviewed)", opts_low[0]):
+            return options[0]
+        if yn and re.search(r"\b(?:i certify|true and correct|true, complete|true and complete|accurate and complete)\b", low):
+            return self.match_option("Yes", options)
+        if yn and sl in ("drug free workplace", "drug-free workplace"):
+            return self.match_option("Yes", options)
+        if yn and "camera on" in low and "interview" in low:
+            return self.match_option("Yes", options)
+        if yn and re.search(r"consent(?:ing)? to (?:the )?use of ai", low):
+            return self.match_option(prefs.get("ai_policy_acknowledgement") or "Yes", options)
+        if yn and re.search(r"were you referred .{0,80}\b(?:senior leader|decision.maker|government official|client)\b", low):
+            return self.match_option("No", options)
+        m = re.match(r"^are you (?:currently )?(?:an? )?(.+?) (?:employee|team member)$", sl)
+        if yn and m and curr.get("company") and not company_matches(m.group(1), [curr["company"]]):
+            return self.match_option("No", options)
+        return None
+
     def _answer_question_impl(
         self,
         label: str,
@@ -691,6 +784,10 @@ class QuestionEngine:
             if "not listed above" in short_low and not required:
                 return ""
             return self.match_option(ident["pronouns"], options) if options else ident["pronouns"]
+
+        _alias = self._profile_alias_answer(short_low, low, options, field_type, company)
+        if _alias is not None:
+            return _alias
 
         if fname in ("email", "_systemfield_email") or short_low in ("email", "email address", "e-mail"):
             return self.portal_email()
@@ -2110,7 +2207,9 @@ class QuestionEngine:
                         return opt
             return options[0]
 
-        if "hear about" in low or "how did you hear" in low or "where did you hear" in low or "how did you find" in low or "where did you find" in low or "source" in short_low:
+        if "hear about" in low or "how did you hear" in low or "where did you hear" in low or "how did you find" in low or "where did you find" in low or "source" in short_low or re.search(
+            r"\b(?:how|where) did you (?:first )?(?:learn|hear) (?:about|of)\b|\bwhere have you seen\b.*\bprior to applying\b", short_low
+        ):
             if options:
                 non_ref_opts = [o for o in options if "recruiter contacted" not in o.lower() and "referred by" not in o.lower()]
                 search_pool = non_ref_opts or options
@@ -2122,7 +2221,7 @@ class QuestionEngine:
             return prefs["referral_source_default"]
 
         # --- 12. EEO / Demographics ---
-        if fname in ("gender", "eeo[gender]") or "gender" in fname or "gender" in short_low:
+        if fname in ("gender", "eeo[gender]") or "gender" in fname or "gender" in short_low or re.sub(r"[*:]+$", "", short_low).strip() == "sex":
             return self.match_option(eeo["gender"], options) if options else eeo["gender"]
         if fname == "hispanic_ethnicity" or "hispanic" in fname or "hispanic" in short_low or "latino" in short_low:
             return self.match_option(eeo["hispanic_ethnicity"], options) if options else eeo["hispanic_ethnicity"]

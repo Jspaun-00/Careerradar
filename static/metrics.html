@@ -102,12 +102,14 @@
     a { color: var(--link-color); text-decoration: none; }
     button:disabled { cursor: progress; }
     .btn-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-    .tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+    .tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); background: var(--kpi-bg); border: 1px solid var(--border);
+      border-radius: var(--radius); box-shadow: var(--shadow); overflow: hidden; }
     @media (max-width: 760px) { .tiles { grid-template-columns: repeat(2, 1fr); } }
-    .tile { background: var(--kpi-bg); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px 16px; box-shadow: var(--shadow); }
-    .tile .label { color: var(--muted); font-size: 12.5px; font-weight: 500; }
-    .tile .value { font-size: 26px; font-weight: 600; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; margin-top: 2px; }
-    .tile .note { color: var(--muted); font-size: 12.5px; margin-top: 2px; }
+    .tile { padding: 14px 16px; border-left: 1px solid var(--border); border-top: 1px solid var(--border); margin: 0 0 -1px -1px; }
+    .tile .label { color: var(--muted); font-size: 12px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; }
+    .tile .value { font-size: 28px; font-weight: 600; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; margin-top: 4px; line-height: 1.1; }
+    .tile .note { color: var(--muted); font-size: 12.5px; margin-top: 4px; }
+    .tile .note + .note { margin-top: 0; }
     .grid2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; }
     @media (max-width: 900px) { .grid2 { grid-template-columns: 1fr; } }
     .chart { position: relative; margin-top: 8px; }
@@ -115,25 +117,34 @@
     .axis { fill: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
     .bar-label { fill: var(--text); font-size: 12px; font-variant-numeric: tabular-nums; }
     .cat-label { fill: var(--text); font-size: 12.5px; }
-    .gridline { stroke: var(--grid); stroke-width: 1; }
+    .gridline { stroke: var(--grid); stroke-width: 1; stroke-dasharray: 2 3; }
+    .baseline { stroke: var(--border-strong); stroke-width: 1; }
+    .track { fill: var(--grid); }
+    .bar-label.dim { fill: var(--muted); }
     .hit { fill: transparent; cursor: default; }
     .hit:focus { outline: none; }
     g.col:focus .hit, g.col:hover .hit, g.hrow:focus .hit, g.hrow:hover .hit { fill: var(--card-hover); }
     .legend { display: flex; gap: 14px; color: var(--muted); font-size: 12.5px; margin-top: 6px; }
     .legend span { display: inline-flex; align-items: center; gap: 6px; }
-    .legend i { width: 14px; height: 3px; border-radius: 2px; display: inline-block; }
+    .legend i { width: 10px; height: 10px; border-radius: 1px; display: inline-block; }
     .tip { position: absolute; pointer-events: none; background: var(--tip-bg); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 7px 9px; font-size: 12.5px; box-shadow: 0 4px 14px rgba(0,0,0,.25); display: none; z-index: 5; min-width: 120px; }
     .tip .t { color: var(--muted); margin-bottom: 3px; }
     .tip .r { display: flex; align-items: center; gap: 6px; }
     .tip .r b { font-variant-numeric: tabular-nums; }
-    .tip .r i { width: 10px; height: 2px; border-radius: 1px; display: inline-block; }
+    .tip .r i { width: 8px; height: 8px; border-radius: 1px; display: inline-block; }
     details { margin-top: 8px; }
     summary { color: var(--muted); cursor: pointer; font-size: 12px; }
     table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 13px; }
     th { text-align: left; background: var(--panel-secondary); color: var(--muted); font-weight: 500; font-size: 12px; padding: 8px 10px; white-space: nowrap; }
     td { padding: 8px 10px; border-top: 1px solid var(--border); vertical-align: top; }
     td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
-    .pill { display: inline-block; padding: 3px 8px; background: var(--badge-bg); color: var(--badge-text); border-radius: var(--radius-sm); font-size: 12px; white-space: nowrap; }
+    .stage { display: inline-flex; align-items: center; gap: 7px; font-size: 12.5px; white-space: nowrap; }
+    .stage::before { content: ""; width: 8px; height: 8px; border-radius: 1px; background: var(--muted); }
+    .stage.received::before { background: var(--accent-3); }
+    .stage.assessment::before, .stage.interview::before { background: var(--accent-2); }
+    .stage.offer::before { background: var(--accent); }
+    .stage.rejected { color: var(--muted); }
+    .stage.rejected::before { background: var(--danger); }
     .notes li { color: var(--muted); font-size: 12.5px; margin-left: 16px; }
     .err { color: var(--danger); }
     @media (max-width: 1000px) {
@@ -244,7 +255,7 @@
     </div>
     <div class="card">
       <h2>Auto-apply success by ATS</h2>
-      <p class="sub">Share of live runs that submitted (submitted / runs).</p>
+      <p class="sub">Share of jobs the applier submitted. A job that failed, was retried and then went through counts once, as a success.</p>
       <div class="chart" id="successChart"></div>
     </div>
   </div>
@@ -257,7 +268,7 @@
     </div>
     <div class="card">
       <h2>Auto-apply run outcomes</h2>
-      <p class="sub">Every live run, by how it ended.</p>
+      <p class="sub">Every attempt, retries included, by how it ended.</p>
       <div class="chart" id="outcomeChart"></div>
     </div>
   </div>
@@ -364,6 +375,7 @@
       svg.appendChild(sv("line", { class: "gridline", x1: padL, x2: W - padR, y1: y, y2: y }));
       svg.appendChild(sv("text", { class: "axis", x: padL - 6, y: y + 3.5, "text-anchor": "end" }, fmt(Math.round(v * 10) / 10)));
     }
+    svg.appendChild(sv("line", { class: "baseline", x1: padL, x2: W - padR, y1: padT + plotH + 0.5, y2: padT + plotH + 0.5 }));
     const every = Math.ceil(days.length / Math.max(1, Math.floor(plotW / 46)));
     const tip = tooltip(container);
     days.forEach((d, i) => {
@@ -375,16 +387,10 @@
       const visible = series.filter(s => s.values[i] > 0);
       visible.forEach((s, si) => {
         const h = (s.values[i] / max) * plotH;
-        const top = si === visible.length - 1;
-        const gap = si > 0 ? 2 : 0;
+          const gap = si > 0 ? 2 : 0;
         const y = base - h, hh = Math.max(0, h - gap);
         const x = cx - barW / 2;
-        if (hh > 0) {
-          const r = top ? Math.min(4, hh / 2, barW / 2) : 0;
-          // rounded data-end on the top segment only, square at the baseline
-          const path = `M${x},${base - gap} L${x},${y + r} Q${x},${y} ${x + r},${y} L${x + barW - r},${y} Q${x + barW},${y} ${x + barW},${y + r} L${x + barW},${base - gap} Z`;
-          g.appendChild(sv("path", { d: path, fill: s.color }));
-        }
+        if (hh > 0) g.appendChild(sv("rect", { x, y, width: barW, height: hh, fill: s.color }));  // square ends
         base = y;
       });
       const show = (e) => tip.show(e, longDay(d), series.map(s => [s.color, fmt(s.values[i]), s.name]).concat(series.length > 1 ? [[null, fmt(totals[i]), "total"]] : []));
@@ -401,7 +407,7 @@
   function hbarChart(container, rows, color, opts = {}) {
     container.replaceChildren();
     if (!rows.length) { container.appendChild(el("p", { class: "sub" }, opts.empty || "No data yet.")); return; }
-    const W = container.clientWidth || 560, rowH = 26, labelW = Math.min(170, W * 0.38), valW = 64;
+    const W = container.clientWidth || 560, rowH = 26, labelW = Math.min(170, W * 0.38), valW = opts.valW || 64;
     const H = rows.length * rowH + 4;
     const max = opts.max || Math.max(1, ...rows.map(r => r.value));
     const plotW = W - labelW - valW;
@@ -414,12 +420,10 @@
       const lbl = r.label.length > 26 ? r.label.slice(0, 25) + "…" : r.label;
       g.appendChild(sv("text", { class: "cat-label", x: labelW - 8, y: y + rowH / 2 + 4, "text-anchor": "end" }, lbl));
       const w = Math.max(r.value > 0 ? 2 : 0, (r.value / max) * plotW);
-      if (w > 0) {
-        const rr = Math.min(4, w / 2, bh / 2);
-        const x0 = labelW;
-        g.appendChild(sv("path", { d: `M${x0},${by} L${x0 + w - rr},${by} Q${x0 + w},${by} ${x0 + w},${by + rr} L${x0 + w},${by + bh - rr} Q${x0 + w},${by + bh} ${x0 + w - rr},${by + bh} L${x0},${by + bh} Z`, fill: color }));
-      }
-      g.appendChild(sv("text", { class: "bar-label", x: labelW + w + 6, y: y + rowH / 2 + 4 }, r.display ?? fmt(r.value)));
+      if (opts.track) g.appendChild(sv("rect", { class: "track", x: labelW, y: by, width: plotW, height: bh }));
+      if (w > 0) g.appendChild(sv("rect", { x: labelW, y: by, width: w, height: bh, fill: r.color || color }));  // square ends
+      const vx = opts.track ? labelW + plotW + 6 : labelW + w + 6;
+      g.appendChild(sv("text", { class: "bar-label", x: vx, y: y + rowH / 2 + 4 }, r.display ?? fmt(r.value)));
       const show = (e) => tip.show(e, r.label, [[color, r.display ?? fmt(r.value), r.unit || ""]].concat(r.extra ? [[null, "", r.extra]] : []));
       g.addEventListener("pointermove", show);
       g.addEventListener("focus", () => show(g));
@@ -430,11 +434,11 @@
     container.appendChild(svg);
   }
 
-  function tile(label, value, note) {
+  function tile(label, value, ...notes) {
     const t = el("div", { class: "tile" });
     t.appendChild(el("div", { class: "label" }, label));
     t.appendChild(el("div", { class: "value" }, value));
-    if (note) t.appendChild(el("div", { class: "note" }, note));
+    notes.filter(Boolean).forEach(n => t.appendChild(el("div", { class: "note" }, n)));
     return t;
   }
 
@@ -459,6 +463,9 @@
     tableEl.append(thead, tbody);
   }
 
+  const OUTCOME_LABEL = { submitted: "Submitted", validation_blocked: "Form question blocked", error: "Error", staged_ready: "Stopped for review",
+    submit_attempted: "Submit not confirmed", skipped_cover_letter_required: "Needs cover letter", closed_or_expired: "Job closed",
+    rate_limited: "Rate limited", auth_failed: "Sign-in failed", already_applied: "Already applied" };
   const STAGE_LABEL = { offer: "Offer", interview: "Interview", assessment: "Assessment", rejected: "Rejected", received: "Received (awaiting)" };
   let DATA = null;
 
@@ -475,7 +482,9 @@
       tile("Avg per day (14 days)", fmt(k.avg_per_day_14d), `${fmt(k.avg_per_active_day)} on days you applied`),
       tile("This week", fmt(k.this_week), `${wk >= 0 ? "+" : ""}${wk} vs last week (${fmt(k.last_week)})`),
       tile("Resumes built", fmt(k.resumes_generated), `${fmt(k.resumes_this_week)} this week`),
-      tile("Auto-apply success", pct(k.run_success_rate), `${fmt(k.auto_runs)} live runs`),
+      tile("Auto-apply success", pct(k.job_success_rate ?? k.run_success_rate),
+        k.jobs_attempted != null ? `${fmt(k.jobs_submitted)} of ${fmt(k.jobs_attempted)} jobs submitted` : `${fmt(k.auto_runs)} live runs`,
+        k.email_confirmed != null ? `${fmt(k.email_confirmed)} confirmed by email · ${pct(k.run_success_rate)} per attempt` : null),
       tile("Heard back", fmt(k.heard_back), `${pct(k.response_rate)} of applications`),
       tile("Interviews", fmt(k.interviews), `${fmt(k.assessments)} assessment${k.assessments === 1 ? "" : "s"} · ${fmt(k.offers)} offers`),
       tile("Rejections", fmt(k.rejections), `${fmt(k.awaiting)} receipts, no answer yet`),
@@ -500,14 +509,15 @@
     ], c1, { aria: "Replies funnel" });
 
     hbarChart($("atsChart"), m.by_ats.map(([a, n]) => ({ label: a, value: n, unit: "applications" })), c1, { aria: "Applications by ATS" });
-    hbarChart($("successChart"), m.run_success_by_ats.map(([a, s, r]) => ({ label: a, value: r ? s / r : 0, display: `${Math.round(100 * s / r)}%`, extra: `${s} submitted of ${r} runs` })), c1, { max: 1, aria: "Auto-apply success by ATS" });
+    hbarChart($("successChart"), m.run_success_by_ats.map(([a, s, r]) => ({ label: a, value: r ? s / r : 0, display: `${Math.round(100 * s / r)}% · ${s}/${r}`, extra: `${s} of ${r} jobs submitted` })), c1, { max: 1, track: true, valW: 92, aria: "Auto-apply success by ATS" });
     $("companySub").textContent = `Applications per company (top 15 of ${fmt(m.companies_total)}).`;
     hbarChart($("companyChart"), m.by_company.map(([co, n]) => ({ label: co, value: n, unit: "applications" })), c1, { aria: "Top companies" });
-    hbarChart($("outcomeChart"), m.run_outcomes.map(([s, n]) => ({ label: s.replace(/_/g, " "), value: n, unit: "runs" })), c1, { aria: "Run outcomes" });
+    hbarChart($("outcomeChart"), m.run_outcomes.map(([s, n]) => ({ label: OUTCOME_LABEL[s] || s.replace(/_/g, " "), value: n, unit: "attempts",
+      color: s === "submitted" ? c1 : c2 })), c1, { aria: "Run outcomes" });
 
     table($("replyTable"), ["Date", "Company", "Role", "Stage", "Email subject", "Why"],
       (c.applications || []).map(a => [a.date ? new Date(a.date).toLocaleDateString() : "", a.company, a.title || "(role not named in email)",
-        el("span", { class: "pill" }, STAGE_LABEL[a.status] || a.status), a.subject, a.cue ? `“${a.cue}”` : ""]));
+        el("span", { class: `stage ${a.status}` }, STAGE_LABEL[a.status] || a.status), a.subject, a.cue ? `“${a.cue}”` : ""]));
     table($("actionTable"), ["Date", "Company", "Request"],
       (c.actions || []).map(a => [a.date ? new Date(a.date).toLocaleDateString() : "", a.company, a.subject]));
 

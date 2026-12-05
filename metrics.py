@@ -90,7 +90,8 @@ def _series(counter: Counter, days: List[date]) -> List[int]:
 
 def compute(today: Optional[date] = None, window_days: int = 30, ledger_path: str = LEDGER_PATH,
             events: Optional[List[Dict[str, Any]]] = None, resume_dir: str = RESUME_DIR, db_path: str = DB_PATH,
-            correspondence: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+            correspondence: Optional[Dict[str, Any]] = None,
+            mail_messages: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
     import apply_events
     today = today or date.today()
     evs = events if events is not None else apply_events.load()
@@ -126,7 +127,6 @@ def compute(today: Optional[date] = None, window_days: int = 30, ledger_path: st
     total_applied = len(applied_keys | auto_keys | set(manual_dated))
     undated = len(applied_keys - auto_keys - set(manual_dated))
 
-    days = [today - timedelta(days=i) for i in range(window_days - 1, -1, -1)]
     auto_by_day = Counter(first_auto.values())
     manual_by_day = Counter(manual_dated.values())
     resume_days = _resume_days(resume_dir)
@@ -139,6 +139,10 @@ def compute(today: Optional[date] = None, window_days: int = 30, ledger_path: st
     last_monday = monday - timedelta(days=7)
     dated_apps = auto_by_day + manual_by_day
     first_dated = min(dated_apps) if dated_apps else today
+    # the chart starts when dated logging began: earlier days are unknown, not zero (at least 7 days shown)
+    first_any = min([first_dated] + [d for d in resume_days if d <= today])
+    start = max(today - timedelta(days=window_days - 1), min(first_any, today - timedelta(days=6)))
+    days = [start + timedelta(days=i) for i in range((today - start).days + 1)]
     span = max(1, (today - first_dated).days + 1)
     last14 = window_sum(dated_apps, today - timedelta(days=13), today)
     active_days = sum(1 for d, v in dated_apps.items() if v)
@@ -161,11 +165,17 @@ def compute(today: Optional[date] = None, window_days: int = 30, ledger_path: st
     live_runs = [r for r in runs if r.get("mode", "LIVE_SUBMIT") == "LIVE_SUBMIT"]
     outcomes = Counter(r.get("status") or "unknown" for r in live_runs)
     run_success = (outcomes.get(SUBMITTED, 0) / len(live_runs)) if live_runs else None
-    run_ats_success: Dict[str, Dict[str, int]] = defaultdict(lambda: {"runs": 0, "submitted": 0})
+    # per job: a retry that later went through counts once, as a success
+    job_runs: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     for r in live_runs:
-        fam = _ats_family(r.get("ats") or "")
+        job_runs[_key(r.get("company"), r.get("title"))].append(r)  # same key as the Applications total
+    jobs_submitted = sum(1 for rs in job_runs.values() if any(x.get("status") == SUBMITTED for x in rs))
+    job_success = (jobs_submitted / len(job_runs)) if job_runs else None
+    run_ats_success: Dict[str, Dict[str, int]] = defaultdict(lambda: {"runs": 0, "submitted": 0})
+    for rs in job_runs.values():
+        fam = _ats_family(rs[-1].get("ats") or "")
         run_ats_success[fam]["runs"] += 1
-        run_ats_success[fam]["submitted"] += int(r.get("status") == SUBMITTED)
+        run_ats_success[fam]["submitted"] += int(any(x.get("status") == SUBMITTED for x in rs))
 
     if correspondence is None:
         try:
@@ -173,7 +183,27 @@ def compute(today: Optional[date] = None, window_days: int = 30, ledger_path: st
             correspondence = corr.summarize()
         except Exception as e:
             correspondence = {"error": str(e)}
+        if mail_messages is None:
+            try:
+                store = corr.load_json(corr.STORE_PATH, {}) or {}
+                mail_messages = list((store.get("messages") or {}).values())
+            except Exception:
+                mail_messages = None
     sc = correspondence.get("status_counts") or {}
+    # cross-check: an auto-submit counts as confirmed when that company emailed on or after the submit day
+    email_confirmed = None
+    if mail_messages is not None:
+        from correspondence import norm_company
+        mail_days: Dict[str, List[str]] = defaultdict(list)
+        for msg in mail_messages:
+            if msg.get("category") in ("received", "rejected", "interview", "assessment", "offer", "action"):
+                mail_days[norm_company(msg.get("company") or "")].append(str(msg.get("date") or "")[:10])
+        email_confirmed = 0
+        for rs in job_runs.values():
+            sub = [x for x in rs if x.get("status") == SUBMITTED]
+            if sub:
+                day = str(sub[0].get("ts"))[:10]
+                email_confirmed += int(any(d >= day for d in mail_days.get(norm_company(sub[0].get("company") or ""), [])))
     heard = correspondence.get("heard_back") or 0
 
     return {
@@ -193,6 +223,10 @@ def compute(today: Optional[date] = None, window_days: int = 30, ledger_path: st
             "resumes_last_week": window_sum(resumes_by_day, last_monday, monday - timedelta(days=1)),
             "auto_runs": len(live_runs),
             "run_success_rate": round(run_success, 3) if run_success is not None else None,
+            "jobs_attempted": len(job_runs),
+            "jobs_submitted": jobs_submitted,
+            "job_success_rate": round(job_success, 3) if job_success is not None else None,
+            "email_confirmed": email_confirmed,
             "heard_back": heard,
             "response_rate": round(heard / total_applied, 3) if total_applied else None,
             "interviews": correspondence.get("ever_interviewed") or 0,
@@ -213,6 +247,10 @@ def compute(today: Optional[date] = None, window_days: int = 30, ledger_path: st
             "Applications = every job marked Applied (ledger) plus every auto-submitted run.",
             f"{undated} applications were recorded before dated logging began and have no date, so they count in totals but not in the daily chart.",
             "Resume dates are each PDF's last build; a rebuilt resume moves to its newest day.",
+            "Auto-apply success counts each job once: a job that failed, was retried and then went through is a success. "
+            "Per attempt (retries included) the rate is lower; the run-outcome chart shows every attempt.",
+            "Confirmed by email = the company sent mail (receipt, rejection, interview, task) on or after the submit day. "
+            "Some Workday sites send no receipt, so unconfirmed does not mean not submitted.",
             "Auto-run history before 2026-12-05 comes from run_history.json, which keeps only the last 200 runs.",
         ],
     }

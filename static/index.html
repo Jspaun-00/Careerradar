@@ -8,147 +8,15 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/themes.css" />
   <style>
     /* VOICE work: a job-search control room used for hours at a time
        IDEA an air-traffic radar console: one quiet surface, the live list of targets is the picture
        PICTURE the jobs table itself, opened at the top of the first screen under a modest title
-       COLOUR near-black / paper ground, neutral inks, emerald for the one primary action, status hues only for state
+       COLOUR near-black / paper / graphite grounds, neutral inks; gold for the primary action, orange and teal as its partners, red only for errors and hard gaps (tokens in themes.css)
        TYPE Inter for everything, four sizes (12 / 13.5 / 15 / 24)
-       LAYOUT laptop: fixed 248px sidebar (navigate, scan, set up) + main column (status, filters, queue, table); under 1000px the sidebar becomes a top block */
+       LAYOUT laptop: fixed 248px sidebar (navigate, set up) + main column with a sticky top bar (scan, theme), then status, filters, queue, table; under 1000px the sidebar becomes a top block */
 
-    /* Themes. Old variable names are kept because generated rows use them inline. */
-    :root, [data-theme="dark"] {
-      --bg: #0c0e11;
-      --panel: #14171c;
-      --panel-secondary: #1a1e24;
-      --surface2: #1a1e24;
-      --border: #242931;
-      --border-strong: #313741;
-      --border-focus: #34d399;
-      --text: #e8ebf0;
-      --muted: #8a93a1;
-      --text-muted: #8a93a1;
-      --emerald: #34d399;
-      --accent-ink: #052e1f;
-      --blue: #60a5fa;
-      --amber: #fbbf24;
-      --purple: #a78bfa;
-      --danger: #f87171;
-      --th-bg: #14171c;
-      --input-bg: #0f1216;
-      --btn-bg: #1a1e24;
-      --btn-hover: #232830;
-      --card-hover: rgba(255, 255, 255, 0.025);
-      --link-color: #e8ebf0;
-      --comp-color: #e8ebf0;
-      --badge-bg: #1d2128;
-      --badge-text: #c9cfd8;
-      --kpi-bg: #14171c;
-      --sidebar: #101317;
-      --shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
-      --pop-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
-      --radius: 8px;
-      --radius-sm: 6px;
-    }
-    [data-theme="light"] {
-      --bg: #f5f6f8;
-      --panel: #ffffff;
-      --panel-secondary: #f3f4f7;
-      --surface2: #f3f4f7;
-      --border: #e3e6eb;
-      --border-strong: #d0d5dd;
-      --border-focus: #059669;
-      --text: #101828;
-      --muted: #5f6b7c;
-      --text-muted: #5f6b7c;
-      --emerald: #047857;
-      --accent-ink: #ffffff;
-      --blue: #1d4ed8;
-      --amber: #b45309;
-      --purple: #6d28d9;
-      --danger: #dc2626;
-      --th-bg: #ffffff;
-      --input-bg: #ffffff;
-      --btn-bg: #ffffff;
-      --btn-hover: #f1f3f6;
-      --card-hover: rgba(16, 24, 40, 0.025);
-      --link-color: #101828;
-      --comp-color: #101828;
-      --badge-bg: #f1f3f6;
-      --badge-text: #344054;
-      --kpi-bg: #ffffff;
-      --sidebar: #ffffff;
-      --shadow: 0 1px 2px rgba(16, 24, 40, 0.05);
-      --pop-shadow: 0 12px 32px rgba(16, 24, 40, 0.14);
-      --radius: 8px;
-      --radius-sm: 6px;
-    }
-    [data-theme="minimal-gray"] {
-      --bg: #e9ebee;
-      --panel: #fbfcfd;
-      --panel-secondary: #f0f2f5;
-      --surface2: #f0f2f5;
-      --border: #d3d8df;
-      --border-strong: #c1c7d0;
-      --border-focus: #0369a1;
-      --text: #111827;
-      --muted: #4b5563;
-      --text-muted: #4b5563;
-      --emerald: #0f766e;
-      --accent-ink: #ffffff;
-      --blue: #0369a1;
-      --amber: #c2410c;
-      --purple: #4f46e5;
-      --danger: #b91c1c;
-      --th-bg: #fbfcfd;
-      --input-bg: #ffffff;
-      --btn-bg: #f4f5f7;
-      --btn-hover: #e5e8ec;
-      --card-hover: rgba(0, 0, 0, 0.03);
-      --link-color: #111827;
-      --comp-color: #111827;
-      --badge-bg: #eceff3;
-      --badge-text: #1f2937;
-      --kpi-bg: #fbfcfd;
-      --sidebar: #f4f5f7;
-      --shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
-      --pop-shadow: 0 12px 32px rgba(0, 0, 0, 0.16);
-      --radius: 8px;
-      --radius-sm: 6px;
-    }
-    [data-theme="cyberpunk"] {
-      --bg: #07040d;
-      --panel: #110722;
-      --panel-secondary: #1a0833;
-      --surface2: #1a0833;
-      --border: rgba(255, 0, 127, 0.38);
-      --border-strong: rgba(255, 0, 127, 0.6);
-      --border-focus: #00f0ff;
-      --text: #d9fbff;
-      --muted: #f19bd0;
-      --text-muted: #f19bd0;
-      --emerald: #00ff9d;
-      --accent-ink: #07040d;
-      --blue: #00f0ff;
-      --amber: #ffe600;
-      --purple: #ff4fa8;
-      --danger: #ff5a7a;
-      --th-bg: #110722;
-      --input-bg: #0b0217;
-      --btn-bg: #1d0a38;
-      --btn-hover: #2c1052;
-      --card-hover: rgba(255, 0, 127, 0.07);
-      --link-color: #d9fbff;
-      --comp-color: #ffe600;
-      --badge-bg: #1a0833;
-      --badge-text: #d9fbff;
-      --kpi-bg: #110722;
-      --sidebar: #0b0517;
-      --shadow: none;
-      --pop-shadow: 0 12px 32px rgba(0, 0, 0, 0.7);
-      --radius: 8px;
-      --radius-sm: 6px;
-    }
 
     * { box-sizing: border-box; margin: 0; padding: 0; min-width: 0; }
     html { -webkit-text-size-adjust: 100%; }
@@ -163,7 +31,7 @@
     }
     svg { flex-shrink: 0; }
     .hidden { display: none !important; }
-    code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; background: var(--badge-bg); padding: 1px 4px; border-radius: 4px; }
+    code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; background: var(--badge-bg); padding: 1px 4px; border-radius: var(--radius-sm); }
 
     /* Shell */
     .shell { display: grid; grid-template-columns: 248px minmax(0, 1fr); min-height: 100vh; }
@@ -192,18 +60,25 @@
     .nav-item svg { color: var(--muted); }
     .nav-item:hover { background: var(--btn-hover); }
     .nav-item.active, .nav-item[aria-pressed="true"] { background: var(--panel-secondary); border-color: var(--border); }
-    .nav-item.active svg, .nav-item[aria-pressed="true"] svg { color: var(--emerald); }
+    .nav-item.active svg, .nav-item[aria-pressed="true"] svg { color: var(--accent-fg); }
     .nav-item .count { margin-left: auto; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
     .nav-item .ext { margin-left: auto; color: var(--muted); font-size: 12px; }
     .nav-item.danger { color: var(--danger); }
     .nav-item.danger svg { color: var(--danger); }
-    .scan-box { display: flex; flex-direction: column; gap: 8px; padding: 10px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel); }
-    .scan-box select { width: 100%; }
-    .hub-list { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
-    .hub-list button { justify-content: center; padding: 6px 4px; font-size: 12.5px; }
-    .hub-list button.wide { grid-column: 1 / -1; }
+    /* Top bar: scan controls on the left, display settings on the right */
+    .topbar {
+      position: sticky; top: 0; z-index: 60; margin: -20px -24px 0; padding: 10px 24px;
+      display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+      background: var(--topbar); border-bottom: 1px solid var(--border); color: var(--text);
+    }
+    .tb-group { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .tb-right { margin-left: auto; }
+    #lookbackSelect { width: 168px; }
+    #themeSelect { width: 150px; }
+    .hub-list { display: inline-flex; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); overflow: hidden; }
+    .hub-list button { height: 30px; border: none; border-left: 1px solid var(--border-strong); border-radius: 0; padding: 0 12px; font-size: 12.5px; }
+    .hub-list button:first-child { border-left: none; }
     .sidebar-foot { margin-top: auto; display: flex; flex-direction: column; gap: 8px; padding-top: 12px; border-top: 1px solid var(--border); }
-    .sidebar-foot select { width: 100%; }
 
     /* Controls */
     button, .btn {
@@ -216,8 +91,8 @@
     button:hover, .btn:hover { background: var(--btn-hover); }
     button:focus-visible, .btn:focus-visible, .nav-item:focus-visible, select:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 1px; }
     button:disabled { opacity: 0.6; cursor: default; }
-    button.primary { background: var(--emerald); border-color: var(--emerald); color: var(--accent-ink); font-weight: 600; }
-    button.primary:hover { filter: brightness(1.06); background: var(--emerald); }
+    button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
+    button.primary:hover { filter: brightness(1.06); background: var(--accent); }
     button.ghost, .btn.ghost { background: transparent; border-color: transparent; color: var(--muted); }
     button.ghost:hover, .btn.ghost:hover { background: var(--btn-hover); color: var(--text); }
     button.city-btn { background: var(--btn-bg); }
@@ -256,7 +131,7 @@
     .kpi-pill { padding: 12px 16px; display: flex; flex-direction: column; gap: 2px; border-left: 1px solid var(--border); }
     .kpi-pill:first-child { border-left: none; }
     .kpi-title { font-size: 12.5px; color: var(--muted); font-weight: 500; display: flex; align-items: center; gap: 6px; }
-    .kpi-title i { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
+    .kpi-title i { width: 7px; height: 7px; border-radius: 1px; display: inline-block; }
     .kpi-num { font-size: 24px; font-weight: 600; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; color: var(--text); }
 
     /* Filters */
@@ -289,23 +164,23 @@
     .multi-options-list { padding: 4px; overflow-y: auto; max-height: 260px; display: flex; flex-direction: column; gap: 1px; }
     .multi-option { display: flex; align-items: center; gap: 9px; padding: 6px 8px; border-radius: var(--radius-sm); cursor: pointer; user-select: none; font-size: 13px; }
     .multi-option:hover { background: var(--btn-hover); }
-    .multi-option input[type="checkbox"] { width: 14px; height: 14px; padding: 0; accent-color: var(--emerald); cursor: pointer; }
+    .multi-option input[type="checkbox"] { width: 14px; height: 14px; padding: 0; accent-color: var(--accent); cursor: pointer; }
     .multi-opt-text { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .multi-badge { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
-    .track-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+    .track-dot { width: 8px; height: 8px; border-radius: 1px; flex-shrink: 0; }
 
     /* Auto-apply panel */
     .auto-bar { padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; }
     .auto-top { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
     .auto-title { display: flex; align-items: center; gap: 10px; }
     .auto-title h2 { display: flex; align-items: center; gap: 8px; }
-    .live-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--emerald); box-shadow: 0 0 0 3px color-mix(in srgb, var(--emerald) 22%, transparent); }
+    .live-dot { width: 8px; height: 8px; border-radius: 1px; background: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }
     .auto-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
     .auto-foot { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding-top: 12px; border-top: 1px solid var(--border); }
     .auto-foot .spacer { flex: 1; }
     #autoQueueSummaryText { font-size: 12.5px; color: var(--muted); }
-    .toggle-chip { height: 30px; border-radius: 999px; padding: 0 12px; font-size: 12.5px; }
-    .toggle-chip.on { background: color-mix(in srgb, var(--emerald) 16%, transparent); border-color: var(--emerald); color: var(--emerald); }
+    .toggle-chip { height: 30px; border-radius: var(--radius-sm); padding: 0 12px; font-size: 12.5px; }
+    .toggle-chip.on { background: color-mix(in srgb, var(--accent) 16%, transparent); border-color: var(--accent); color: var(--accent-fg); }
     .identity { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--muted); }
     .identity strong { color: var(--text); font-weight: 500; }
     .code-field { display: inline-flex; align-items: center; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--input-bg); overflow: hidden; }
@@ -335,10 +210,10 @@
     td.num { white-space: nowrap; font-variant-numeric: tabular-nums; }
     .company-name { font-size: 14px; font-weight: 600; color: var(--text); }
     .sub-brand, .cell-sub { font-size: 12.5px; color: var(--muted); margin-top: 2px; }
-    .tier-1-text { color: var(--purple); }
-    .tier-2-text { color: var(--blue); }
+    .tier-1-text { color: var(--accent-2); }
+    .tier-2-text { color: var(--accent-3); }
     a.job-link { color: var(--link-color); text-decoration: none; font-weight: 600; font-size: 14px; line-height: 1.35; }
-    a.job-link:hover { color: var(--emerald); text-decoration: underline; text-underline-offset: 2px; }
+    a.job-link:hover { color: var(--accent-fg); text-decoration: underline; text-underline-offset: 2px; }
     .role-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 5px; }
     .role-cell { min-width: 260px; max-width: 420px; }
     .role-cell .cell-sub { display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden; }
@@ -348,31 +223,31 @@
     .loc-cell { min-width: 120px; max-width: 170px; }
     .badge {
       display: inline-flex; align-items: center; gap: 4px; font-size: 12px; line-height: 1; padding: 4px 8px;
-      border-radius: 999px; font-weight: 500; border: 1px solid transparent; background: var(--badge-bg); color: var(--badge-text); white-space: nowrap;
+      border-radius: var(--radius-sm); font-weight: 500; border: 1px solid transparent; background: var(--badge-bg); color: var(--badge-text); white-space: nowrap;
     }
-    .tier-1 { color: var(--purple); background: color-mix(in srgb, var(--purple) 14%, transparent); }
-    .tier-2 { color: var(--blue); background: color-mix(in srgb, var(--blue) 14%, transparent); }
-    .track-nontech { color: var(--emerald); background: color-mix(in srgb, var(--emerald) 13%, transparent); }
-    .track-pi { color: var(--amber); background: color-mix(in srgb, var(--amber) 14%, transparent); }
-    .track-tpm { color: var(--purple); background: color-mix(in srgb, var(--purple) 14%, transparent); }
+    .tier-1 { color: var(--accent-2); background: color-mix(in srgb, var(--accent-2) 14%, transparent); }
+    .tier-2 { color: var(--accent-3); background: color-mix(in srgb, var(--accent-3) 14%, transparent); }
+    .track-nontech { color: var(--accent-fg); background: color-mix(in srgb, var(--accent) 13%, transparent); }
+    .track-pi { color: var(--accent-3); background: color-mix(in srgb, var(--accent-3) 14%, transparent); }
+    .track-tpm { color: var(--accent-2); background: color-mix(in srgb, var(--accent-2) 14%, transparent); }
     .badge.warn { color: var(--danger); background: color-mix(in srgb, var(--danger) 13%, transparent); }
-    .badge.key { color: var(--amber); background: color-mix(in srgb, var(--amber) 13%, transparent); }
+    .badge.key { color: var(--accent-fg); background: color-mix(in srgb, var(--accent) 16%, transparent); }
     .source-cell { display: flex; flex-direction: column; align-items: flex-start; gap: 5px; }
     .fit { display: flex; flex-direction: column; gap: 5px; width: 54px; }
     .fit b { font-weight: 600; font-variant-numeric: tabular-nums; }
     .fit-bar { height: 4px; border-radius: 2px; background: var(--badge-bg); overflow: hidden; }
-    .fit-bar i { display: block; height: 100%; border-radius: 2px; background: var(--emerald); }
-    .fit.mid .fit-bar i { background: var(--blue); }
+    .fit-bar i { display: block; height: 100%; border-radius: 2px; background: var(--accent); }
+    .fit.mid .fit-bar i { background: var(--accent-3); }
     .fit.low .fit-bar i { background: var(--muted); }
 
     /* Requirement gaps */
-    .gap-chip { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 9px; border-radius: 999px; font-size: 12px; font-weight: 600;
-      color: var(--amber); background: color-mix(in srgb, var(--amber) 15%, transparent); border: 1px solid color-mix(in srgb, var(--amber) 45%, transparent); cursor: pointer; }
-    .gap-chip:hover { background: color-mix(in srgb, var(--amber) 24%, transparent); }
+    .gap-chip { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 9px; border-radius: var(--radius-sm); font-size: 12px; font-weight: 600;
+      color: var(--danger); background: color-mix(in srgb, var(--danger) 13%, transparent); border: 1px solid color-mix(in srgb, var(--danger) 45%, transparent); cursor: pointer; }
+    .gap-chip:hover { background: color-mix(in srgb, var(--danger) 22%, transparent); }
     .gap-chip.soft { color: var(--muted); background: transparent; border-color: var(--border-strong); font-weight: 500; }
     .gap-chip.soft:hover { color: var(--text); background: var(--btn-hover); }
     .gap-chip svg { width: 12px; height: 12px; }
-    .fit-warn { color: var(--amber); margin-left: 3px; font-size: 12px; cursor: pointer; }
+    .fit-warn { color: var(--danger); margin-left: 3px; font-size: 12px; cursor: pointer; }
     .fit-pop { position: absolute; z-index: 1200; width: min(440px, calc(100vw - 24px)); background: var(--panel); border: 1px solid var(--border-strong);
       border-radius: var(--radius); box-shadow: var(--pop-shadow); padding: 14px 16px; font-size: 13px; }
     .fit-pop h3 { font-size: 14px; font-weight: 600; margin-bottom: 2px; }
@@ -380,9 +255,9 @@
     .fit-pop .grp { font-size: 12px; font-weight: 600; color: var(--muted); margin: 10px 0 6px; }
     .fit-pop .item { display: grid; grid-template-columns: 14px 1fr; gap: 8px; padding: 6px 0; border-top: 1px solid var(--border); }
     .fit-pop .item:first-of-type { border-top: none; }
-    .fit-pop .dot { width: 8px; height: 8px; border-radius: 50%; margin-top: 6px; background: var(--muted); }
-    .fit-pop .dot.hard { background: var(--amber); }
-    .fit-pop .dot.ok { background: var(--emerald); }
+    .fit-pop .dot { width: 8px; height: 8px; border-radius: 1px; margin-top: 6px; background: var(--muted); }
+    .fit-pop .dot.hard { background: var(--danger); }
+    .fit-pop .dot.ok { background: var(--accent); }
     .fit-pop .lbl { font-weight: 600; }
     .fit-pop .ev { color: var(--muted); font-size: 12.5px; margin-top: 2px; }
     .fit-pop .ev::before { content: "“"; } .fit-pop .ev::after { content: "”"; }
@@ -392,37 +267,37 @@
     .posted-cell { display: flex; flex-direction: column; gap: 3px; min-width: 128px; }
     .posted-time { font-weight: 600; font-size: 13.5px; white-space: nowrap; }
     .exact-pill, .date-pill { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted); }
-    .exact-pill::before, .date-pill::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--muted); }
-    .exact-pill::before { background: var(--emerald); }
+    .exact-pill::before, .date-pill::before { content: ""; width: 6px; height: 6px; border-radius: 1px; background: var(--muted); }
+    .exact-pill::before { background: var(--accent); }
 
     /* Row actions */
     .action-cluster { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; width: 184px; }
     .btn-auto-apply, .btn-cater { height: 28px; padding: 0 10px; font-size: 12.5px; font-weight: 600; }
-    .btn-auto-apply { background: var(--emerald); border-color: var(--emerald); color: var(--accent-ink); }
-    .btn-auto-apply:hover:not(:disabled) { background: var(--emerald); filter: brightness(1.07); }
-    .btn-auto-apply:disabled { background: transparent; color: var(--emerald); border-color: var(--border-strong); }
-    .btn-cater { color: var(--purple); border-color: color-mix(in srgb, var(--purple) 45%, transparent); background: transparent; }
-    .btn-cater:hover { background: color-mix(in srgb, var(--purple) 12%, transparent); }
-    .btn-cater.catered { color: var(--emerald); border-color: color-mix(in srgb, var(--emerald) 40%, transparent); }
+    .btn-auto-apply { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+    .btn-auto-apply:hover:not(:disabled) { background: var(--accent); filter: brightness(1.07); }
+    .btn-auto-apply:disabled { background: transparent; color: var(--accent-fg); border-color: var(--border-strong); }
+    .btn-cater { color: var(--accent-2); border-color: color-mix(in srgb, var(--accent-2) 45%, transparent); background: transparent; }
+    .btn-cater:hover { background: color-mix(in srgb, var(--accent-2) 12%, transparent); }
+    .btn-cater.catered { color: var(--accent-fg); border-color: color-mix(in srgb, var(--accent) 40%, transparent); }
     .icon-pill-group { display: inline-flex; align-items: center; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); overflow: hidden; }
     .icon-pill-btn { height: 26px; width: 28px; padding: 0; border: none; border-right: 1px solid var(--border); border-radius: 0; background: transparent; color: var(--muted); font-size: 13px; }
     .icon-pill-btn:last-child { border-right: none; }
     .icon-pill-btn:hover { background: var(--btn-hover); color: var(--text); }
-    .icon-pill-btn.active-star { color: var(--amber); }
-    .icon-pill-btn.active-applied { color: var(--emerald); font-weight: 700; }
+    .icon-pill-btn.active-star { color: var(--accent-fg); }
+    .icon-pill-btn.active-applied { color: var(--accent-fg); font-weight: 700; }
     .icon-pill-btn.danger:hover { color: var(--danger); }
 
     /* Active row */
-    tr.active-job-row { background: color-mix(in srgb, var(--emerald) 8%, transparent) !important; box-shadow: inset 3px 0 0 0 var(--emerald); }
-    @keyframes activeRowPulse { 0% { background: color-mix(in srgb, var(--emerald) 22%, transparent); } 100% { background: color-mix(in srgb, var(--emerald) 8%, transparent); } }
+    tr.active-job-row { background: color-mix(in srgb, var(--accent) 8%, transparent) !important; box-shadow: inset 3px 0 0 0 var(--accent); }
+    @keyframes activeRowPulse { 0% { background: color-mix(in srgb, var(--accent) 22%, transparent); } 100% { background: color-mix(in srgb, var(--accent) 8%, transparent); } }
     tr.active-job-row.pulse-return { animation: activeRowPulse 1.2s ease-out; }
-    .active-row-pin { display: inline-flex; align-items: center; font-size: 11.5px; font-weight: 600; color: var(--emerald); margin-left: 8px; vertical-align: 1px; }
+    .active-row-pin { display: inline-flex; align-items: center; font-size: 11.5px; font-weight: 600; color: var(--accent-fg); margin-left: 8px; vertical-align: 1px; }
     .jump-active-pill {
       position: fixed; bottom: 18px; right: 22px; z-index: 9500; display: flex; align-items: center; gap: 8px;
       background: var(--panel); border: 1px solid var(--border-strong); color: var(--text);
-      padding: 9px 14px; border-radius: 999px; box-shadow: var(--pop-shadow); font-size: 12.5px; font-weight: 500; cursor: pointer;
+      padding: 9px 14px; border-radius: var(--radius-sm); box-shadow: var(--pop-shadow); font-size: 12.5px; font-weight: 500; cursor: pointer;
     }
-    .jump-active-pill:hover { border-color: var(--emerald); }
+    .jump-active-pill:hover { border-color: var(--accent); }
 
     /* Drawers (setup panels) */
     .drawer-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
@@ -433,16 +308,16 @@
     .src-row .src-name { font-weight: 600; word-break: break-word; }
     .src-row .src-why { color: var(--muted); line-height: 1.45; }
     .src-row .src-why b { color: var(--text); font-weight: 600; }
-    .src-state { font-size: 11.5px; font-weight: 600; padding: 2px 8px; border-radius: 999px; white-space: nowrap; border: 1px solid var(--border); }
-    .src-state.persistent { color: var(--amber); border-color: currentColor; }
+    .src-state { font-size: 11.5px; font-weight: 600; padding: 2px 8px; border-radius: var(--radius-sm); white-space: nowrap; border: 1px solid var(--border); }
+    .src-state.persistent { color: var(--accent-2); border-color: currentColor; }
     .src-state.paused { color: var(--muted); }
     .src-legend { margin: 8px 0 0 18px; padding: 0; font-size: 12.5px; line-height: 1.55; color: var(--muted); }
     .src-legend b { color: var(--text); }
     #sourceHealthText.link { cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; }
     .drawer-section { padding-top: 16px; margin-top: 16px; border-top: 1px solid var(--border); }
     .chip-box { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; padding: 8px; background: var(--input-bg); border-radius: var(--radius-sm); border: 1px solid var(--border); min-height: 44px; }
-    .chip { background: var(--badge-bg); color: var(--text); padding: 3px 4px 3px 9px; border-radius: 999px; font-size: 12.5px; display: inline-flex; align-items: center; gap: 4px; }
-    .chip span { cursor: pointer; color: var(--muted); font-weight: 600; width: 18px; height: 18px; display: inline-flex; align-items: center; justify-content: center; border-radius: 50%; }
+    .chip { background: var(--badge-bg); color: var(--text); padding: 3px 4px 3px 9px; border-radius: var(--radius-sm); font-size: 12.5px; display: inline-flex; align-items: center; gap: 4px; }
+    .chip span { cursor: pointer; color: var(--muted); font-weight: 600; width: 18px; height: 18px; display: inline-flex; align-items: center; justify-content: center; border-radius: 1px; }
     .chip span:hover { color: var(--danger); background: color-mix(in srgb, var(--danger) 14%, transparent); }
     .input-row { display: flex; gap: 8px; }
     .input-row input { flex: 1; }
@@ -463,6 +338,7 @@
       .sidebar .brand { grid-column: 1 / -1; }
       .sidebar-foot { margin-top: 0; border-top: none; padding-top: 0; }
       .main { padding: 16px; }
+      .topbar { margin: -16px -16px 0; padding: 10px 16px; position: static; }
       .kpi-row { grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); }
       .kpi-pill { border-left: none; border-top: 1px solid var(--border); }
       .filter-tier.top { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -478,7 +354,7 @@
     <aside class="sidebar">
       <a class="brand" href="/" title="Career Radar">
         <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
-          <rect width="32" height="32" rx="8" fill="var(--emerald)"/><circle cx="16" cy="16" r="10.5" fill="none" stroke="var(--accent-ink)" stroke-width="1.6" opacity="0.4"/><circle cx="16" cy="16" r="5.75" fill="none" stroke="var(--accent-ink)" stroke-width="1.6" opacity="0.65"/><path d="M16 16 L16 5.5 A10.5 10.5 0 0 1 23.42 8.58 Z" fill="var(--accent-ink)" opacity="0.28"/><path d="M16 16 L23.42 8.58" stroke="var(--accent-ink)" stroke-width="2" stroke-linecap="round"/><circle cx="16" cy="16" r="1.7" fill="var(--accent-ink)"/><circle cx="18.9" cy="8.6" r="1.9" fill="var(--accent-ink)"/>
+          <rect width="32" height="32" rx="2" fill="var(--accent)"/><circle cx="16" cy="16" r="10.5" fill="none" stroke="var(--accent-ink)" stroke-width="1.6" opacity="0.4"/><circle cx="16" cy="16" r="5.75" fill="none" stroke="var(--accent-ink)" stroke-width="1.6" opacity="0.65"/><path d="M16 16 L16 5.5 A10.5 10.5 0 0 1 23.42 8.58 Z" fill="var(--accent-ink)" opacity="0.28"/><path d="M16 16 L23.42 8.58" stroke="var(--accent-ink)" stroke-width="2" stroke-linecap="round"/><circle cx="16" cy="16" r="1.7" fill="var(--accent-ink)"/><circle cx="18.9" cy="8.6" r="1.9" fill="var(--accent-ink)"/>
         </svg>
         <span>
           <span class="brand-name">Career Radar</span><br />
@@ -500,29 +376,6 @@
           Staged applications <span class="ext">↗</span>
         </a>
       </nav>
-
-      <div class="nav-group">
-        <div class="nav-label">Scan</div>
-        <div class="scan-box">
-          <select id="lookbackSelect" onchange="updateLookback()" title="How far back each scan looks for new postings">
-            <option value="5">Look back 5 hours</option>
-            <option value="10">Look back 10 hours</option>
-            <option value="24">Look back 24 hours</option>
-            <option value="48">Look back 48 hours</option>
-            <option value="72">Look back 3 days</option>
-            <option value="168">Look back 7 days</option>
-            <option value="336">Look back 14 days</option>
-          </select>
-          <button id="runAllBtn" class="primary" onclick="triggerRun('ALL')">Scan all hubs</button>
-          <div class="hub-list" aria-label="Scan one hub">
-            <button class="city-btn wide" onclick="triggerRun('us_national')" title="National sweep">United States</button>
-            <button class="city-btn" onclick="triggerRun('seattle_wa')">Seattle</button>
-            <button class="city-btn" onclick="triggerRun('denver_co')">Denver</button>
-            <button class="city-btn" onclick="triggerRun('portland_or')">Portland</button>
-            <button class="city-btn" onclick="triggerRun('austin_tx')">Austin</button>
-          </div>
-        </div>
-      </div>
 
       <nav class="nav-group" aria-label="Setup">
         <div class="nav-label">Setup</div>
@@ -553,16 +406,43 @@
           <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4.5h11M6 4.5V3h4v1.5M4 4.5l.7 9h6.6l.7-9"/></svg>
           Clear jobs…
         </button>
-        <select id="themeSelect" onchange="setTheme(this.value)" title="Theme">
-          <option value="dark">Theme: Dark</option>
-          <option value="light">Theme: Light</option>
-          <option value="minimal-gray">Theme: Gray</option>
-          <option value="cyberpunk">Theme: Neon</option>
-        </select>
       </div>
     </aside>
 
     <main class="main">
+      <header class="topbar" aria-label="Scan and display">
+        <div class="tb-group">
+          <select id="lookbackSelect" onchange="updateLookback()" title="How far back each scan looks for new postings" aria-label="Look-back window">
+            <option value="5">Look back 5 hours</option>
+            <option value="10">Look back 10 hours</option>
+            <option value="24">Look back 24 hours</option>
+            <option value="48">Look back 48 hours</option>
+            <option value="72">Look back 3 days</option>
+            <option value="168">Look back 7 days</option>
+            <option value="336">Look back 14 days</option>
+          </select>
+          <button id="runAllBtn" class="primary" onclick="triggerRun('ALL')">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="8" cy="8" r="5.5"/><path d="M8 8l3.5-3.5"/></svg>
+            <span id="runAllLabel">Scan all hubs</span>
+          </button>
+          <div class="hub-list" role="group" aria-label="Scan one hub">
+            <button class="city-btn" onclick="triggerRun('us_national')" title="National sweep">United States</button>
+            <button class="city-btn" onclick="triggerRun('seattle_wa')">Seattle</button>
+            <button class="city-btn" onclick="triggerRun('denver_co')">Denver</button>
+            <button class="city-btn" onclick="triggerRun('portland_or')">Portland</button>
+            <button class="city-btn" onclick="triggerRun('austin_tx')">Austin</button>
+          </div>
+        </div>
+        <div class="tb-group tb-right">
+          <select id="themeSelect" onchange="setTheme(this.value)" title="Theme">
+            <option value="dark">Theme: Dark</option>
+            <option value="light">Theme: Light</option>
+            <option value="minimal-gray">Theme: Gray</option>
+            <option value="cyberpunk">Theme: Neon</option>
+          </select>
+        </div>
+      </header>
+
       <header class="page-head">
         <div class="status">
           <h1>Open roles</h1>
@@ -573,10 +453,10 @@
       <!-- KPI strip -->
       <div class="kpi-row">
         <div class="kpi-pill"><span class="kpi-title">Matching roles</span><span id="kpiTotal" class="kpi-num">0</span></div>
-        <div class="kpi-pill"><span class="kpi-title"><i style="background: var(--emerald);"></i>Posted today</span><span id="kpiToday" class="kpi-num">0</span></div>
-        <div class="kpi-pill"><span class="kpi-title"><i style="background: var(--blue);"></i>Exact post time</span><span id="kpiExact" class="kpi-num">0</span></div>
-        <div class="kpi-pill"><span class="kpi-title"><i style="background: var(--amber);"></i>Saved</span><span id="kpiSaved" class="kpi-num">0</span></div>
-        <div class="kpi-pill"><span class="kpi-title"><i style="background: var(--purple);"></i>Fit 80% or higher</span><span id="kpiHighFit" class="kpi-num">0</span></div>
+        <div class="kpi-pill"><span class="kpi-title"><i style="background: var(--accent);"></i>Posted today</span><span id="kpiToday" class="kpi-num">0</span></div>
+        <div class="kpi-pill"><span class="kpi-title"><i style="background: var(--accent-3);"></i>Exact post time</span><span id="kpiExact" class="kpi-num">0</span></div>
+        <div class="kpi-pill"><span class="kpi-title"><i style="background: var(--accent);"></i>Saved</span><span id="kpiSaved" class="kpi-num">0</span></div>
+        <div class="kpi-pill"><span class="kpi-title"><i style="background: var(--accent-2);"></i>Fit 80% or higher</span><span id="kpiHighFit" class="kpi-num">0</span></div>
       </div>
 
       <!-- Keywords, hubs and builder settings -->
@@ -626,7 +506,7 @@
       <!-- Knowledge bank -->
       <section id="kbDrawer" class="card hidden">
         <div class="panel-head">
-          <div><h2>Knowledge bank</h2><p class="subtext">Resume bullets, STAR stories, methods and achievements. Every scanned job is scored against this text.</p></div>
+          <div><h2>Knowledge bank</h2><p class="subtext">A short summary of your experience, used only for the fit score: every scanned job is compared against this text. Application answers come from the full profile instead (work history, 24 STAR stories, skill orbit, saved answers).</p></div>
           <div class="btn-row">
             <button class="primary" onclick="saveVisualSettings()">Save knowledge bank</button>
             <button class="ghost" onclick="togglePanel('kbDrawer')" aria-label="Close">✕</button>
@@ -758,9 +638,9 @@
                   <button type="button" class="mini-btn" onclick="setMultiSelect('track', false)">Clear</button>
                 </div>
                 <div class="multi-options-list">
-                  <label class="multi-option"><input type="checkbox" value="Non-Tech / Business PM" checked onchange="onMultiCheckboxChange('track', this.value, this.checked)" /><span class="track-dot" style="background: var(--emerald);"></span><span class="multi-opt-text">Non-tech / business PM</span><span class="multi-badge" data-count-track="Non-Tech / Business PM">0</span></label>
-                  <label class="multi-option"><input type="checkbox" value="Process Improvement & Ops" checked onchange="onMultiCheckboxChange('track', this.value, this.checked)" /><span class="track-dot" style="background: var(--amber);"></span><span class="multi-opt-text">Process improvement &amp; ops</span><span class="multi-badge" data-count-track="Process Improvement & Ops">0</span></label>
-                  <label class="multi-option"><input type="checkbox" value="Technical PM (TPM)" checked onchange="onMultiCheckboxChange('track', this.value, this.checked)" /><span class="track-dot" style="background: var(--purple);"></span><span class="multi-opt-text">Technical PM (TPM)</span><span class="multi-badge" data-count-track="Technical PM (TPM)">0</span></label>
+                  <label class="multi-option"><input type="checkbox" value="Non-Tech / Business PM" checked onchange="onMultiCheckboxChange('track', this.value, this.checked)" /><span class="track-dot" style="background: var(--accent);"></span><span class="multi-opt-text">Non-tech / business PM</span><span class="multi-badge" data-count-track="Non-Tech / Business PM">0</span></label>
+                  <label class="multi-option"><input type="checkbox" value="Process Improvement & Ops" checked onchange="onMultiCheckboxChange('track', this.value, this.checked)" /><span class="track-dot" style="background: var(--accent-3);"></span><span class="multi-opt-text">Process improvement &amp; ops</span><span class="multi-badge" data-count-track="Process Improvement & Ops">0</span></label>
+                  <label class="multi-option"><input type="checkbox" value="Technical PM (TPM)" checked onchange="onMultiCheckboxChange('track', this.value, this.checked)" /><span class="track-dot" style="background: var(--accent-2);"></span><span class="multi-opt-text">Technical PM (TPM)</span><span class="multi-badge" data-count-track="Technical PM (TPM)">0</span></label>
                 </div>
               </div>
             </div>
@@ -1214,7 +1094,7 @@
             pastBox.innerHTML = vaultState.historicalApps.map(a =>
               `<div style="padding: 4px 0; border-bottom: 1px solid var(--border); display:flex; justify-content:space-between; gap:8px;">
                 <div><strong>${esc(a.company)}</strong> <span class="badge" style="font-size:10px;">${esc(a.ats)}</span> — <span style="opacity:0.85;">${esc((a.role_slug || "").replace(/[-_]+/g, ' '))}</span></div>
-                <a href="${safeUrl(a.url)}" target="_blank" style="color:var(--emerald); text-decoration:none; white-space:nowrap;">Portal ↗</a>
+                <a href="${safeUrl(a.url)}" target="_blank" style="color:var(--accent-fg); text-decoration:none; white-space:nowrap;">Portal ↗</a>
               </div>`
             ).join("");
           }
@@ -1462,8 +1342,11 @@
     async function triggerRun(profileId) {
       const btn = document.getElementById("runAllBtn");
       const lookback = state.config.lookback_hours || 24;
-      btn.textContent = `Scanning ${profileId === "ALL" ? "all hubs" : profileId} (${lookback}h)…`;
+      const label = document.getElementById("runAllLabel");
+      const hubBtns = document.querySelectorAll(".hub-list button");
+      label.textContent = `Scanning ${profileId === "ALL" ? "all hubs" : profileId} (${lookback}h)…`;
       btn.disabled = true;
+      hubBtns.forEach(b => { b.disabled = true; });
       try {
         const res = await fetch("/api/run", {
           method: "POST",
@@ -1478,8 +1361,9 @@
         console.error("Run error:", err);
         alert(`Scan did not complete.\n\n${err.message}`);
       } finally {
-        btn.textContent = "Scan all hubs";
+        label.textContent = "Scan all hubs";
         btn.disabled = false;
+        hubBtns.forEach(b => { b.disabled = false; });
         populateCompanyDropdown();
         updateMultiCounts();
         render();
@@ -2212,8 +2096,8 @@
         window.open(targetUrl, "_blank");
         if (autoBtn) {
           autoBtn.disabled = false;
-          autoBtn.style.borderColor = "var(--emerald)";
-          autoBtn.style.color = "var(--emerald)";
+          autoBtn.style.borderColor = "var(--accent)";
+          autoBtn.style.color = "var(--accent-fg)";
           autoBtn.textContent = "🛡️ Opened in Extension Tab ↗";
         }
         return { status: "ok", mode: "extension" };
@@ -2252,8 +2136,8 @@
           });
           if (autoBtn) {
             autoBtn.disabled = true;
-            autoBtn.style.borderColor = "var(--emerald)";
-            autoBtn.style.color = "var(--emerald)";
+            autoBtn.style.borderColor = "var(--accent)";
+            autoBtn.style.color = "var(--accent-fg)";
             autoBtn.textContent = rep.status === "already_applied" ? `✅ Already Applied` : `🚀 Applied! (${filledCount}f)`;
           }
           render(window.scrollY);

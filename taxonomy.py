@@ -36,10 +36,10 @@ DEFAULT_CONFIG = {
         "Director of Operations",
         "Head of Operations",
         "Business Architecture",
-        "Delivery Manager",
-        "Revenue Operations",
-        "GTM Operations"
+        "Revenue Operations"
     ],
+    # Dropped 2026-12-05 at the user's request (program management, not go-to-market):
+    # "Delivery Manager", "GTM Operations". Not added as exclusions: GTM-flavored PM roles may still match other keywords.
     "exclude_keywords": [
         "Intern", "Internship", "Cashier", "Barista", "Warehouse Associate",
         "Retail Associate", "Store Manager", "Account Executive", "Recruiter",

@@ -1,0 +1,170 @@
+/* Career Radar themes, shared by the Jobs and Metrics pages.
+
+   Accent family (every theme): a warm analogous pair plus one cool partner.
+     --accent    gold    primary actions, "good", the active row, the brand mark
+     --accent-2  orange  top-tier companies, TPM track, Cater
+     --accent-3  teal    second-tier companies, exact post times, mid fit
+   --accent-fg is the gold used as text (light themes need a darker step to stay readable).
+   --danger is reserved for errors and hard requirement gaps.
+   Corners are sharp: 2px everywhere. */
+
+:root, [data-theme="dark"] {
+  --bg: #0c0e11;
+  --panel: #14171c;
+  --panel-secondary: #1a1e24;
+  --surface2: #1a1e24;
+  --border: #242931;
+  --border-strong: #313741;
+  --text: #e8ebf0;
+  --muted: #8a93a1;
+  --text-muted: #8a93a1;
+  --accent: #f2b630;
+  --accent-fg: #f2b630;
+  --accent-ink: #1c1503;
+  --accent-2: #f28c38;
+  --accent-3: #3fb6c6;
+  --danger: #f26b6b;
+  --border-focus: #f2b630;
+  --th-bg: #14171c;
+  --input-bg: #0f1216;
+  --btn-bg: #1a1e24;
+  --btn-hover: #232830;
+  --card-hover: rgba(255, 255, 255, 0.025);
+  --link-color: #e8ebf0;
+  --comp-color: #e8ebf0;
+  --badge-bg: #1d2128;
+  --badge-text: #c9cfd8;
+  --kpi-bg: #14171c;
+  --sidebar: #101317;
+  --topbar: #101317;
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --pop-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+}
+
+[data-theme="light"] {
+  --bg: #f5f6f8;
+  --panel: #ffffff;
+  --panel-secondary: #f3f4f7;
+  --surface2: #f3f4f7;
+  --border: #e3e6eb;
+  --border-strong: #d0d5dd;
+  --text: #101828;
+  --muted: #5f6b7c;
+  --text-muted: #5f6b7c;
+  --accent: #eaa911;
+  --accent-fg: #8a5d00;
+  --accent-ink: #1c1503;
+  --accent-2: #c2540a;
+  --accent-3: #0f7285;
+  --danger: #c62828;
+  --border-focus: #c48a00;
+  --th-bg: #ffffff;
+  --input-bg: #ffffff;
+  --btn-bg: #ffffff;
+  --btn-hover: #f1f3f6;
+  --card-hover: rgba(16, 24, 40, 0.025);
+  --link-color: #101828;
+  --comp-color: #101828;
+  --badge-bg: #f1f3f6;
+  --badge-text: #344054;
+  --kpi-bg: #ffffff;
+  --sidebar: #ffffff;
+  --topbar: #ffffff;
+  --shadow: 0 1px 2px rgba(16, 24, 40, 0.05);
+  --pop-shadow: 0 12px 32px rgba(16, 24, 40, 0.14);
+}
+
+/* Gray: graphite chrome (sidebar and top bar) over a mid-gray canvas. */
+[data-theme="minimal-gray"] {
+  --bg: #c8cbd0;
+  --panel: #e2e4e7;
+  --panel-secondary: #d6d9dd;
+  --surface2: #d6d9dd;
+  --border: #b3b8bf;
+  --border-strong: #9ba1a9;
+  --text: #14171b;
+  --muted: #464c54;
+  --text-muted: #464c54;
+  --accent: #e8a817;
+  --accent-fg: #7a5200;
+  --accent-ink: #1c1503;
+  --accent-2: #b34a0b;
+  --accent-3: #0c6577;
+  --danger: #b3261e;
+  --border-focus: #9a6b00;
+  --th-bg: #d9dce0;
+  --input-bg: #eceef0;
+  --btn-bg: #e2e4e7;
+  --btn-hover: #cfd3d8;
+  --card-hover: rgba(0, 0, 0, 0.04);
+  --link-color: #14171b;
+  --comp-color: #14171b;
+  --badge-bg: #cdd1d6;
+  --badge-text: #22262b;
+  --kpi-bg: #e2e4e7;
+  --sidebar: #23262b;
+  --topbar: #23262b;
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.1);
+  --pop-shadow: 0 12px 32px rgba(0, 0, 0, 0.25);
+}
+[data-theme="minimal-gray"] .sidebar,
+[data-theme="minimal-gray"] .topbar {
+  --text: #e6e8eb;
+  --muted: #9aa1aa;
+  --panel: #2c3035;
+  --panel-secondary: #30343a;
+  --border: #383c43;
+  --border-strong: #4a4f57;
+  --btn-bg: #2c3035;
+  --btn-hover: #353a40;
+  --input-bg: #1c1f23;
+  --accent-fg: #f2b630;
+  --danger: #f26b6b;
+  --border-focus: #f2b630;
+  color: var(--text);
+}
+
+[data-theme="cyberpunk"] {
+  --bg: #07040d;
+  --panel: #110722;
+  --panel-secondary: #1a0833;
+  --surface2: #1a0833;
+  --border: rgba(255, 0, 127, 0.38);
+  --border-strong: rgba(255, 0, 127, 0.6);
+  --text: #d9fbff;
+  --muted: #f19bd0;
+  --text-muted: #f19bd0;
+  --accent: #ffe600;
+  --accent-fg: #ffe600;
+  --accent-ink: #07040d;
+  --accent-2: #ff8a3d;
+  --accent-3: #00f0ff;
+  --danger: #ff5a7a;
+  --border-focus: #00f0ff;
+  --th-bg: #110722;
+  --input-bg: #0b0217;
+  --btn-bg: #1d0a38;
+  --btn-hover: #2c1052;
+  --card-hover: rgba(255, 0, 127, 0.07);
+  --link-color: #d9fbff;
+  --comp-color: #ffe600;
+  --badge-bg: #1a0833;
+  --badge-text: #d9fbff;
+  --kpi-bg: #110722;
+  --sidebar: #0b0517;
+  --topbar: #0b0517;
+  --shadow: none;
+  --pop-shadow: 0 12px 32px rgba(0, 0, 0, 0.7);
+}
+
+/* Shared by every theme. Old names stay as aliases for markup generated elsewhere. */
+:root {
+  --radius: 2px;
+  --radius-sm: 2px;
+}
+:root, [data-theme] {
+  --emerald: var(--accent);
+  --amber: var(--accent);
+  --purple: var(--accent-2);
+  --blue: var(--accent-3);
+}

@@ -695,7 +695,7 @@
             <option value="10H">⚡ Past 10 Hours</option>
             <option value="24H">⏱ Past 24 Hours</option>
             <option value="TODAY">📅 Posted Today (Calendar)</option>
-            <option value="48H">⏱ Past 48 Hours</option>
+            <option value="48H" selected>⏱ Past 48 Hours</option>
             <option value="EXACT_ONLY">⚡ Exact Time Known Only</option>
           </select>
         </div>
@@ -1390,10 +1390,32 @@
       }
     }
 
+    // Shows failed / empty sources from the last scan (previously invisible: every source reported "OK").
+    function renderSourceHealth(health) {
+      let el = document.getElementById("sourceHealthText");
+      if (!el) {
+        el = document.createElement("p");
+        el.id = "sourceHealthText";
+        el.className = "subtext";
+        el.style.cursor = "help";
+        document.getElementById("telemetryText").insertAdjacentElement("afterend", el);
+      }
+      const warn = health.filter(h => h.status === "WARN");
+      const empty = health.filter(h => h.status === "EMPTY");
+      const stale = health.reduce((n, h) => n + (h.stale_dropped || 0), 0);
+      if (!health.length) { el.textContent = ""; el.title = ""; return; }
+      el.textContent = `Sources: ${health.length - warn.length - empty.length} OK • ${warn.length} failed • ${empty.length} returned nothing • ${stale} stale postings skipped (hover for details)`;
+      el.style.color = warn.length ? "#f87171" : "";
+      el.title = [
+        ...warn.map(h => `FAILED  ${h.source}: ${h.error || ""}`),
+        ...empty.map(h => `EMPTY   ${h.source}`),
+      ].join("\n") || "All sources responded.";
+    }
+
     function resetFilters() {
       document.getElementById("fSearch").value = "";
       document.getElementById("fSort").value = "auto_apply_recent";
-      document.getElementById("fPosted").value = "ALL";
+      document.getElementById("fPosted").value = "48H";
       document.getElementById("fStatus").value = "ACTIVE";
       document.getElementById("fTier").value = "ALL";
       document.getElementById("fCompany").value = "ALL";
@@ -1670,6 +1692,7 @@
       document.getElementById("telemetryText").textContent = m.last_run
         ? `Last Snapshot: ${m.last_run} (${m.trigger} in ${m.duration_sec}s • ${m.new_count} new roles • ${m.total_scanned} scanned) | Daily 10:00 AM Cron Active`
         : "Direct ATS endpoints (Greenhouse, Lever, Ashby, Workday, SmartRecruiters, Amazon) & LinkedIn/Indeed sweeps active.";
+      renderSourceHealth(m.health || []);
 
       const q = document.getElementById("fSearch").value.toLowerCase();
       const sortMode = document.getElementById("fSort").value;
@@ -1710,7 +1733,8 @@
         if (comp !== "ALL" && j.company !== comp) return false;
 
         const nowMs = Date.now();
-        const postMs = j.posted_at ? new Date(j.posted_at).getTime() : 0;
+        // Unknown posting date: fall back to when the radar first saw the job, so it isn't silently filtered out.
+        const postMs = j.posted_at ? new Date(j.posted_at).getTime() : (j.first_seen ? new Date(j.first_seen).getTime() : 0);
         const diffHours = postMs ? (nowMs - postMs) / (1000 * 60 * 60) : 999999;
 
         if (postedMode === "5H") {

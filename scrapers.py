@@ -4,7 +4,7 @@ import re
 import html
 import urllib.parse
 import bs4
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from jobspy import scrape_jobs
 from jobspy.indeed import Indeed
 from taxonomy import ATS_TARGETS
@@ -24,6 +24,41 @@ HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
     "Accept": "application/json, text/plain, */*"
 }
+
+class SourceError(Exception):
+    """A job source failed (HTTP error, timeout, bad payload). Surfaces as WARN in scan health."""
+
+
+class ScanResult(list):
+    """The jobs a source matched, plus telemetry: postings fetched and errors seen."""
+
+    def __init__(self):
+        super().__init__()
+        self.fetched = 0
+        self.ok_responses = 0
+        self.errors = []
+
+    def accept(self, r) -> bool:
+        if r.status_code == 200:
+            self.ok_responses += 1
+            return True
+        self.errors.append(f"HTTP {r.status_code}")
+        return False
+
+    def add_fetched(self, postings):
+        postings = postings or []
+        self.fetched += len(postings)
+        return postings
+
+    def fail(self, e: Exception) -> None:
+        self.errors.append(f"{type(e).__name__}: {str(e)[:80]}")
+
+    def finish(self):
+        # Only a failure if NO request succeeded; one failed search term among several is tolerated.
+        if not self.ok_responses and self.errors:
+            raise SourceError("; ".join(dict.fromkeys(self.errors)))
+        return self
+
 
 def extract_raw_salary_bounds(raw_text: str):
     if not raw_text:
@@ -133,19 +168,19 @@ def matches_role_keywords(title: str, config: dict) -> bool:
 
 # 1. AMAZON DIRECT JSON API (With Strict Metro Verification & Granular Timestamps)
 async def scrape_amazon_direct(client: httpx.AsyncClient, profile: dict, config: dict):
-    jobs = []
+    jobs = ScanResult()
     city_query = profile["primary_location"]
     for term in ["Program Manager", "Process Improvement", "Operational Excellence"]:
         url = "https://www.amazon.jobs/en/search.json"
         params = {"base_query": term, "loc_query": city_query, "sort": "recent", "result_limit": 35}
         try:
             r = await client.get(url, params=params, headers=HEADERS, timeout=15)
-            if r.status_code == 200:
-                for j in r.json().get("jobs", []):
+            if jobs.accept(r):
+                for j in jobs.add_fetched(r.json().get("jobs", [])):
                     title = j.get("title", "")
                     loc = j.get("normalized_location") or j.get("location", "")
                     if matches_role_keywords(title, config) and strict_location_match(loc, profile, config.get("include_remote_us", False)):
-                        raw_date = j.get("updated_time") or j.get("posted_date")
+                        raw_date = j.get("posted_date") or j.get("updated_time")
                         full_desc = f"{j.get('description', '')}\n\nBASIC QUALIFICATIONS:\n{j.get('basic_qualifications', '')}\n\nPREFERRED QUALIFICATIONS:\n{j.get('preferred_qualifications', '')}".strip()
                         s_min, s_max = extract_raw_salary_bounds(full_desc)
                         jobs.append({
@@ -161,13 +196,13 @@ async def scrape_amazon_direct(client: httpx.AsyncClient, profile: dict, config:
                             "salary_max": s_max,
                             "posted_raw": raw_date
                         })
-        except Exception:
-            pass
-    return jobs
+        except Exception as e:
+            jobs.fail(e)
+    return jobs.finish()
 
 # 2. EIGHTFOLD AI DIRECT CONNECTOR (Microsoft, Starbucks & Qualcomm)
 async def scrape_eightfold_direct(client: httpx.AsyncClient, ef_site: dict, profile: dict, config: dict):
-    jobs = []
+    jobs = ScanResult()
     city_query = profile["primary_location"]
     for term in ["Program Manager", "Process Improvement"]:
         url = f"https://{ef_site['host']}/api/apply/v2/jobs"
@@ -181,8 +216,8 @@ async def scrape_eightfold_direct(client: httpx.AsyncClient, ef_site: dict, prof
         }
         try:
             r = await client.get(url, params=params, headers=HEADERS, timeout=15)
-            if r.status_code == 200:
-                positions = r.json().get("positions", [])
+            if jobs.accept(r):
+                positions = jobs.add_fetched(r.json().get("positions", []))
                 for pos in positions:
                     title = pos.get("name", "")
                     loc_list = pos.get("locations", [pos.get("location", "")])
@@ -206,9 +241,9 @@ async def scrape_eightfold_direct(client: httpx.AsyncClient, ef_site: dict, prof
                             "salary_max": s_max,
                             "posted_raw": raw_date
                         })
-        except Exception:
-            pass
-    return jobs
+        except Exception as e:
+            jobs.fail(e)
+    return jobs.finish()
 
 # 3. WORKDAY DIRECT CXS CONNECTOR (Boeing, Salesforce/Tableau, Nike, Dell, Intel, NVIDIA, CrowdStrike, etc.)
 async def scrape_workday(client: httpx.AsyncClient, wd: dict, profiles: list, config: dict):
@@ -220,7 +255,7 @@ async def scrape_workday(client: httpx.AsyncClient, wd: dict, profiles: list, co
         "Origin": f"https://{wd['host']}",
         "Referer": f"https://{wd['host']}/en-US/{wd['site']}"
     }
-    jobs = []
+    jobs = ScanResult()
     seen_paths = set()
     lookback_days = max(1, int(config.get("lookback_hours", 24) / 24))
 
@@ -228,8 +263,8 @@ async def scrape_workday(client: httpx.AsyncClient, wd: dict, profiles: list, co
         payload = {"appliedFacets": {}, "limit": 20, "offset": 0, "searchText": term}
         try:
             r = await client.post(endpoint, json=payload, headers=wd_headers, timeout=15)
-            if r.status_code == 200:
-                for j in r.json().get("jobPostings", []):
+            if jobs.accept(r):
+                for j in jobs.add_fetched(r.json().get("jobPostings", [])):
                     ext_path = j.get("externalPath", "")
                     if ext_path and ext_path in seen_paths:
                         continue
@@ -318,18 +353,18 @@ async def scrape_workday(client: httpx.AsyncClient, wd: dict, profiles: list, co
                             "salary_max": s_max,
                             "posted_raw": j.get("postedOn") or "Posted Today"
                         })
-        except Exception:
-            pass
-    return jobs
+        except Exception as e:
+            jobs.fail(e)
+    return jobs.finish()
 
 # 4. GREENHOUSE DIRECT CONNECTOR (Stripe, Cloudflare, Figma, Datadog, Brex, GitLab, Pinterest, etc.)
 async def scrape_greenhouse(client: httpx.AsyncClient, slug: str, profiles: list, config: dict):
     try:
         r = await client.get(f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs?content=true", timeout=15)
-        if r.status_code != 200:
-            return []
-        jobs = []
-        for j in r.json().get("jobs", []):
+        jobs = ScanResult()
+        if not jobs.accept(r):
+            return jobs.finish()
+        for j in jobs.add_fetched(r.json().get("jobs", [])):
             title = j.get("title", "")
             if not matches_role_keywords(title, config):
                 continue
@@ -353,17 +388,19 @@ async def scrape_greenhouse(client: httpx.AsyncClient, slug: str, profiles: list
                         "posted_raw": raw_date
                     })
         return jobs
-    except Exception:
-        return []
+    except SourceError:
+        raise
+    except Exception as e:
+        raise SourceError(f"{type(e).__name__}: {str(e)[:80]}") from e
 
 # 5. LEVER DIRECT CONNECTOR (Palantir, Shield AI, etc.)
 async def scrape_lever(client: httpx.AsyncClient, slug: str, profiles: list, config: dict):
     try:
         r = await client.get(f"https://api.lever.co/v0/postings/{slug}?mode=json", timeout=15)
-        if r.status_code != 200:
-            return []
-        jobs = []
-        for j in r.json():
+        jobs = ScanResult()
+        if not jobs.accept(r):
+            return jobs.finish()
+        for j in jobs.add_fetched(r.json()):
             title = j.get("text", "")
             if not matches_role_keywords(title, config):
                 continue
@@ -392,17 +429,19 @@ async def scrape_lever(client: httpx.AsyncClient, slug: str, profiles: list, con
                         "posted_raw": j.get("createdAt")
                     })
         return jobs
-    except Exception:
-        return []
+    except SourceError:
+        raise
+    except Exception as e:
+        raise SourceError(f"{type(e).__name__}: {str(e)[:80]}") from e
 
 # 6. ASHBY DIRECT CONNECTOR (Ramp, Notion, Linear, Vanta, Replit)
 async def scrape_ashby(client: httpx.AsyncClient, slug: str, profiles: list, config: dict):
     try:
         r = await client.get(f"https://api.ashbyhq.com/posting-api/job-board/{slug}", timeout=15)
-        if r.status_code != 200:
-            return []
-        jobs = []
-        for j in r.json().get("jobs", []):
+        jobs = ScanResult()
+        if not jobs.accept(r):
+            return jobs.finish()
+        for j in jobs.add_fetched(r.json().get("jobs", [])):
             title = j.get("title", "")
             if not matches_role_keywords(title, config):
                 continue
@@ -431,18 +470,20 @@ async def scrape_ashby(client: httpx.AsyncClient, slug: str, profiles: list, con
                         "posted_raw": j.get("publishedAt")
                     })
         return jobs
-    except Exception:
-        return []
+    except SourceError:
+        raise
+    except Exception as e:
+        raise SourceError(f"{type(e).__name__}: {str(e)[:80]}") from e
 
 # 7. SMARTRECRUITERS DIRECT CONNECTOR (ServiceNow, Western Digital, Experian, Bosch, SGS, Colliers)
 async def scrape_smartrecruiters(client: httpx.AsyncClient, slug: str, profiles: list, config: dict):
     url = f"https://api.smartrecruiters.com/v1/companies/{slug}/postings?limit=100"
-    jobs = []
+    jobs = ScanResult()
     try:
         r = await client.get(url, headers=HEADERS, timeout=15)
-        if r.status_code != 200:
-            return []
-        postings = r.json().get("content", [])
+        if not jobs.accept(r):
+            return jobs.finish()
+        postings = jobs.add_fetched(r.json().get("content", []))
         for p_item in postings:
             title = p_item.get("name", "")
             if not matches_role_keywords(title, config):
@@ -500,8 +541,10 @@ async def scrape_smartrecruiters(client: httpx.AsyncClient, slug: str, profiles:
                     "posted_raw": p_item.get("releasedDate")
                 })
         return jobs
-    except Exception:
-        return []
+    except SourceError:
+        raise
+    except Exception as e:
+        raise SourceError(f"{type(e).__name__}: {str(e)[:80]}") from e
 
 # 8. TARGETED ENTERPRISE, STARTUP, LINKEDIN & INDEED SWEEPS (NO Glassdoor; Captures Apple, Meta, Google, Startups, etc.)
 def _run_hub_jobspy_sweep(profile: dict, config: dict):
@@ -607,6 +650,14 @@ def _run_hub_jobspy_sweep(profile: dict, config: dict):
             pass
     return collected
 
+def _is_older_than(posted_iso, cutoff: datetime) -> bool:
+    if not posted_iso:
+        return False
+    try:
+        return datetime.fromisoformat(str(posted_iso)) < cutoff
+    except ValueError:
+        return False
+
 # MASTER PIPELINE
 async def run_all_scrapers(config: dict, target_profile_id: str = "ALL"):
     active_profiles = [
@@ -649,15 +700,30 @@ async def run_all_scrapers(config: dict, target_profile_id: str = "ALL"):
 
     enriched_jobs, health_log = [], []
     enabled_tracks = set(config.get("enabled_tracks", ["Non-Tech / Business PM", "Process Improvement & Ops", "Technical PM (TPM)"]))
+    # Freshness: drop postings older than the lookback window. Jobs with an unknown date are kept.
+    cutoff = datetime.now() - timedelta(hours=int(config.get("lookback_hours", 24)))
 
     for name, res in zip(task_names, settled):
         if isinstance(res, Exception):
-            health_log.append({"source": name, "status": "WARN", "count": 0, "error": str(res)[:50]})
-        else:
-            health_log.append({"source": name, "status": "OK", "count": len(res)})
-            for raw in res:
-                job = enrich_job(raw, config)
-                if job["role_track"] in enabled_tracks:
-                    enriched_jobs.append(job)
+            health_log.append({"source": name, "status": "WARN", "count": 0, "error": str(res)[:120]})
+            continue
+        kept = stale = 0
+        for raw in res:
+            job = enrich_job(raw, config)
+            if job["role_track"] not in enabled_tracks:
+                continue
+            if _is_older_than(job.get("posted_at"), cutoff):
+                stale += 1
+                continue
+            enriched_jobs.append(job)
+            kept += 1
+        fetched = getattr(res, "fetched", None)
+        health_log.append({
+            "source": name,
+            "status": "EMPTY" if fetched == 0 else "OK",
+            "count": kept,
+            "fetched": fetched,
+            "stale_dropped": stale,
+        })
 
     return enriched_jobs, health_log

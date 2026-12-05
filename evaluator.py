@@ -144,12 +144,22 @@ def classify_seniority(title: str) -> str:
         return "Senior (Sr / L6)"
     return "Mid-Senior (L5 / II)"
 
+UNKNOWN_DATE = (None, "Date unknown", False)
+
+
+def _to_local_naive(dt: datetime) -> datetime:
+    """Converts timezone-aware datetimes (e.g. UTC from Ashby/Greenhouse) to local wall-clock time."""
+    return dt.astimezone().replace(tzinfo=None) if dt.tzinfo is not None else dt
+
+
 def parse_posted_date(val):
+    """Returns (local_naive_iso | None, display, has_exact_time). Unparseable dates return UNKNOWN_DATE
+    instead of pretending the job was posted right now."""
     now = datetime.now()
     today_date = now.date()
 
     if not val:
-        return now.isoformat(), f"Today, {now.strftime('%I:%M %p').lstrip('0')}", True
+        return UNKNOWN_DATE
 
     # 1. Numeric timestamp (Lever epoch ms)
     if isinstance(val, (int, float)):
@@ -166,11 +176,11 @@ def parse_posted_date(val):
                 disp = dt.strftime("%b %d, %I:%M %p").replace(" 0", " ")
             return iso, disp, has_time
         except Exception:
-            return now.isoformat(), "Recently", False
+            return UNKNOWN_DATE
 
     # 2. Python date or datetime object (e.g. from JobSpy / pandas)
     if isinstance(val, datetime):
-        dt = val
+        dt = _to_local_naive(val)
         has_time = not (dt.hour == 0 and dt.minute == 0 and dt.second == 0)
         iso = dt.isoformat()
         if has_time:
@@ -254,7 +264,7 @@ def parse_posted_date(val):
         yd = today_date - timedelta(days=1)
         iso = datetime.combine(yd, now.time()).isoformat()
         return iso, f"Yesterday, ~{now.strftime('%I:%M %p').lstrip('0')}", True
-    m_days = re.search(r"(\d+)\s+days?\s+ago", low)
+    m_days = re.search(r"(\d+)\+?\s+days?\s+ago", low)
     if m_days:
         num = int(m_days.group(1))
         d = today_date - timedelta(days=num)
@@ -264,7 +274,7 @@ def parse_posted_date(val):
     # ISO format (Greenhouse / Ashby / Workday)
     try:
         clean_s = s.replace("Z", "+00:00")
-        dt = datetime.fromisoformat(clean_s)
+        dt = _to_local_naive(datetime.fromisoformat(clean_s))
         has_time = not (dt.hour == 0 and dt.minute == 0 and dt.second == 0)
         iso = dt.isoformat()
         d = dt.date()
@@ -303,7 +313,7 @@ def parse_posted_date(val):
         except Exception:
             pass
 
-    return now.isoformat(), f"Today, {now.strftime('%I:%M %p').lstrip('0')}", True
+    return UNKNOWN_DATE
 
 TECH_DEGREE_PATTERN = re.compile(
     r"(?:bachelor(?:['’]s)?(?:\s+degree)?|degree|bs|b\.s\.|b\.e\.|undergraduate|4-year)\s+in\s+[^.\n;]*(?:engineering|computer science|stem|technical discipline|electrical|mechanical|software engineering|aerospace|avionics|physics|mathematics)",

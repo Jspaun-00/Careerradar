@@ -467,7 +467,7 @@ def recon_custom_portals_in_db(db_path: str = DEFAULT_DB_PATH) -> Dict[str, Any]
                 summary["auth_wall_count"] += 1
             elif cat == "dead_404":
                 conn.execute(
-                    "UPDATE jobs SET status = 'HIDDEN', original_url = ? WHERE dedup_key = ?",
+                    "UPDATE jobs SET status = 'HIDDEN', original_url = ? WHERE dedup_key = ? AND status != 'APPLIED'",
                     (orig_url, dk),
                 )
                 summary["dead_404_hidden_count"] += 1

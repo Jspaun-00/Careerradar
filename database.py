@@ -360,7 +360,7 @@ def get_recent_blocked_map() -> dict:
         if st in ("submitted", "already_applied"):
             for k in keys:
                 summary.pop(k, None)
-        elif st in ("validation_blocked", "staged_ready", "error", "auth_failed"):
+        elif st in ("validation_blocked", "staged_ready", "error", "auth_failed", "rate_limited", "custom_auth_wall"):
             err = (r.get("error_summary") or (r.get("errors") or [""])[0] or st)[:160]
             for k in keys:
                 prev = summary.get(k)
@@ -407,7 +407,7 @@ def sync_persistent_applied_ledger() -> dict:
                     for u in _url_keys_for_job(u_orig, u_fin):
                         if u:
                             ledger["by_url"][u] = "APPLIED"
-                elif st in ("closed_or_expired", "rate_limited", "skipped_cover_letter_required", "custom_auth_wall"):
+                elif st in ("closed_or_expired", "skipped_cover_letter_required"):
                     if nk and ledger["by_norm_key"].get(nk, {}).get("status") != "APPLIED":
                         ledger["by_norm_key"][nk] = {
                             "company": comp,

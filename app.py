@@ -354,6 +354,20 @@ async def api_compile_resume_pdf(payload: dict = Body(...)):
 
 
 _PATCHRIGHT_SEQUENTIAL_LOCK = threading.Lock()
+_LOCK_WAIT_SECONDS = 180
+
+
+def _busy_report(company: str, job_title: str, url: str) -> dict:
+    """Returned when another auto-apply still holds the browser after the wait: never run two at once."""
+    return {
+        "status": "busy",
+        "company": company,
+        "job_title": job_title,
+        "url": url,
+        "fields_filled": [],
+        "warnings": [],
+        "errors": ["Another auto-apply is still running. Try again when it finishes."],
+    }
 
 
 def _signal_abort_previous_wait() -> None:
@@ -475,7 +489,9 @@ async def api_auto_apply(payload: dict = Body(...)):
     def _run_sync():
         if _PATCHRIGHT_SEQUENTIAL_LOCK.locked():
             _signal_abort_previous_wait()
-        acquired = _PATCHRIGHT_SEQUENTIAL_LOCK.acquire(timeout=180)
+        acquired = _PATCHRIGHT_SEQUENTIAL_LOCK.acquire(timeout=_LOCK_WAIT_SECONDS)
+        if not acquired:
+            return _busy_report(job.get("company", ""), job.get("title", ""), job.get("url", ""))
         try:
             # Clear abort signal once we own the lock
             try:
@@ -496,11 +512,7 @@ async def api_auto_apply(payload: dict = Body(...)):
                 pass
             return rep
         finally:
-            if acquired:
-                try:
-                    _PATCHRIGHT_SEQUENTIAL_LOCK.release()
-                except Exception:
-                    pass
+            _PATCHRIGHT_SEQUENTIAL_LOCK.release()
 
     report = await asyncio.to_thread(_run_sync)
     if pacing_hold_reason:
@@ -509,7 +521,9 @@ async def api_auto_apply(payload: dict = Body(...)):
     if report.get("status") in ("submitted", "already_applied"):
         update_job_status(dedup_key, "APPLIED")
         resolved_job_status = "APPLIED"
-    elif report.get("status") in ("closed_or_expired", "rate_limited", "custom_auth_wall"):
+    elif report.get("status") == "closed_or_expired":
+        # Only a dead posting is hidden. rate_limited / custom_auth_wall are temporary or need a manual
+        # apply, so the job stays visible (the attempt still shows as a blocked badge on the card).
         update_job_status(dedup_key, "HIDDEN")
         resolved_job_status = "HIDDEN"
     else:
@@ -829,7 +843,9 @@ async def api_auto_apply_by_url(payload: dict = Body(...)):
     from generate_review_dashboard import build_dashboard
 
     def _run():
-        with _PATCHRIGHT_SEQUENTIAL_LOCK:
+        if not _PATCHRIGHT_SEQUENTIAL_LOCK.acquire(timeout=_LOCK_WAIT_SECONDS):
+            return _busy_report(company, title, url)
+        try:
             eng = AutoApplierEngine(headless=False, dry_run=False)
             rep = eng.apply_to_job(url=url, company=company, job_title=title)
             try:
@@ -837,6 +853,8 @@ async def api_auto_apply_by_url(payload: dict = Body(...)):
             except Exception:
                 pass
             return rep
+        finally:
+            _PATCHRIGHT_SEQUENTIAL_LOCK.release()
 
     report = await asyncio.to_thread(_run)
     resolved_job_status = None

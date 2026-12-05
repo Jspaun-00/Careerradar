@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Body
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 import config_env
 from database import init_db, get_config, save_config, upsert_jobs, list_jobs, update_job_status, save_meta, get_meta, update_resume_catered, clear_jobs_db
@@ -82,9 +83,20 @@ async def lifespan(app: FastAPI):
     scheduler.shutdown()
 
 app = FastAPI(lifespan=lifespan)
+# Only answer requests addressed to this machine (blocks DNS-rebinding reads of local data).
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
 app.mount("/static", StaticFiles(directory="static"), name="static")
-if os.path.isdir("auto_applier"):
-    app.mount("/auto-applier", StaticFiles(directory="auto_applier"), name="auto_applier")
+
+# Serve ONLY the review dashboard and its screenshots from auto_applier/ (never vaults, profile, logs or browser profiles).
+_APPLIER_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "auto_applier")
+_SCREENSHOTS_DIR = os.path.join(_APPLIER_DIR, "staged_screenshots")
+os.makedirs(_SCREENSHOTS_DIR, exist_ok=True)
+app.mount("/auto-applier/staged_screenshots", StaticFiles(directory=_SCREENSHOTS_DIR), name="staged_screenshots")
+
+
+@app.get("/auto-applier/staged_review_dashboard.html")
+def serve_review_dashboard():
+    return FileResponse(os.path.join(_APPLIER_DIR, "staged_review_dashboard.html"))
 
 @app.get("/")
 def serve_dashboard():

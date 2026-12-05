@@ -14,34 +14,88 @@ STOPWORDS = {
     "work", "team", "role", "experience", "years", "ability", "skills", "including", "our"
 }
 
+# Tokens that describe "anywhere in the US" rather than a specific metro.
+_GENERIC_LOCATION_TOKENS = {"remote", "us", "usa", "u.s.", "united states"}
+_US_TOKENS = {"us", "usa", "u.s.", "united states"}
+# Non-US places that must never match on their own (applies to every hub, on top of profile forbidden_tokens).
+_FOREIGN_TOKENS = (
+    "canada", "uk", "united kingdom", "england", "india", "europe", "emea", "apac", "latam",
+    "germany", "france", "ireland", "netherlands", "spain", "portugal", "poland", "italy", "sweden",
+    "switzerland", "belgium", "denmark", "norway", "finland", "austria", "czech", "romania", "ukraine",
+    "russia", "israel", "uae", "dubai", "australia", "new zealand", "singapore", "japan", "china",
+    "hong kong", "taiwan", "korea", "philippines", "vietnam", "indonesia", "malaysia", "thailand",
+    "mexico", "brazil", "argentina", "chile", "colombia", "costa rica", "south africa",
+    "london", "toronto", "ontario", "british columbia", "quebec", "bangalore", "bengaluru", "hyderabad",
+    "sydney", "melbourne, australia", "tokyo", "dublin", "berlin", "munich", "paris", "amsterdam", "tel aviv",
+)
+
+
+_US_STATES = {
+    "AL": "alabama", "AK": "alaska", "AZ": "arizona", "AR": "arkansas", "CA": "california", "CO": "colorado",
+    "CT": "connecticut", "DE": "delaware", "DC": "district of columbia", "FL": "florida", "GA": "georgia",
+    "HI": "hawaii", "ID": "idaho", "IL": "illinois", "IN": "indiana", "IA": "iowa", "KS": "kansas",
+    "KY": "kentucky", "LA": "louisiana", "ME": "maine", "MD": "maryland", "MA": "massachusetts",
+    "MI": "michigan", "MN": "minnesota", "MS": "mississippi", "MO": "missouri", "MT": "montana",
+    "NE": "nebraska", "NV": "nevada", "NH": "new hampshire", "NJ": "new jersey", "NM": "new mexico",
+    "NY": "new york", "NC": "north carolina", "ND": "north dakota", "OH": "ohio", "OK": "oklahoma",
+    "OR": "oregon", "PA": "pennsylvania", "RI": "rhode island", "SC": "south carolina", "SD": "south dakota",
+    "TN": "tennessee", "TX": "texas", "UT": "utah", "VT": "vermont", "VA": "virginia", "WA": "washington",
+    "WV": "west virginia", "WI": "wisconsin", "WY": "wyoming",
+}
+
+
+def _normalize_states(low: str) -> str:
+    """'Vancouver, Washington, United States' -> 'vancouver, wa, united states' so tokens like 'vancouver, wa' match."""
+    for code, name in _US_STATES.items():
+        low = re.sub(rf",\s*{name}(?![a-z])", f", {code.lower()}", low)
+    return low
+
+
+def _looks_like_us_location(loc_str: str) -> bool:
+    """', TX' style state code or a full state name after a comma."""
+    if any(m in _US_STATES for m in re.findall(r",\s*([A-Z]{2})\b", loc_str)):
+        return True
+    low = loc_str.lower()
+    return any(re.search(rf",\s*{name}(?![a-z])", low) for name in _US_STATES.values())
+
+
+def _has_token(low: str, token: str) -> bool:
+    """Whole-word match, so 'us' doesn't match 'Austin'/'Australia' and 'kent' doesn't match 'Kentucky'."""
+    return re.search(rf"(?<![a-z]){re.escape(token)}(?![a-z])", low) is not None
+
+
 def strict_location_match(loc_str: str, profile: dict, include_remote_us: bool = False) -> bool:
-    """Eliminates the Washington DC / Sydney NSW / Dallas TX false-positive bug."""
+    """True if a posting's location belongs to this hub profile."""
     if not loc_str:
         return False
-    low = loc_str.lower()
+    low = _normalize_states(loc_str.lower())
+    city_tokens = [t.lower() for t in profile.get("city_tokens", [])]
+    has_target_city = any(_has_token(low, t) for t in city_tokens if t not in _GENERIC_LOCATION_TOKENS)
+    lists_us = any(_has_token(low, t) for t in _US_TOKENS if t in city_tokens)
 
-    # 1. Hard block forbidden cities/states (e.g. Washington, D.C., Dallas for Austin, Sydney for WA)
-    for bad in profile.get("forbidden_tokens", []):
-        if bad.lower() in low:
-            # Only allow if an explicit target city from this hub is ALSO listed in a multi-location string
-            if not any(city in low for city in profile.get("city_tokens", [])):
-                return False
+    # 1. Block forbidden / foreign places, unless a multi-location string also lists a target city
+    #    (or, for the national profile, explicitly lists the US). "Remote" alone never overrides this.
+    forbidden = [b.lower() for b in profile.get("forbidden_tokens", [])] + list(_FOREIGN_TOKENS)
+    if any(_has_token(low, b) for b in forbidden) and not (has_target_city or lists_us):
+        return False
 
-    # 2. Check explicit metro city names (e.g., Seattle, Bellevue, Redmond, Denver, Boulder, Beaverton, Austin)
-    if any(city in low for city in profile.get("city_tokens", [])):
+    # 2. Explicit metro city names (Seattle, Bellevue, Denver, Austin, ...)
+    if has_target_city:
         return True
 
-    # 3. Check strict word-boundary State Code (e.g. ", WA" or " WA " but NEVER "New South Wales" or "Waltham")
-    state_code = profile.get("state_code", "")
-    if state_code:
-        if re.search(rf"(?:,\s*|\b){re.escape(state_code)}(?:\b|$)", loc_str):
+    # 3. National-style profiles (city_tokens include generic US tokens): any US location qualifies.
+    if any(t in _GENERIC_LOCATION_TOKENS for t in city_tokens):
+        if any(_has_token(low, t) for t in city_tokens if t in _GENERIC_LOCATION_TOKENS) or _looks_like_us_location(loc_str):
             return True
 
-    # 4. Optional US-Remote handling (off by default so remote jobs don't duplicate across all hubs)
-    if include_remote_us and ("remote" in low) and not any(x in low for x in ["canada", "uk", "india", "europe", "emea", "apac"]):
+    # 4. Strict word-boundary state code (", WA" but never "New South Wales" or "Waltham")
+    state_code = profile.get("state_code", "")
+    if state_code and re.search(rf"(?:,\s*|\b){re.escape(state_code)}(?:\b|$)", loc_str):
         return True
 
-    return False
+    # 5. Optional US-remote for city hubs (off by default so remote jobs don't duplicate across hubs)
+    return bool(include_remote_us and _has_token(low, "remote"))
+
 
 def classify_strict_3way_track(title: str, description: str, config: dict) -> str:
     """

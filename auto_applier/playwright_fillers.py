@@ -797,7 +797,12 @@ class AutoApplierEngine:
                         "value": chosen,
                         "type": "combobox"
                     })
-                    self.qe.record_learned_answer(raw_label, chosen, company, "combobox", is_fallback=(getattr(self.qe, "_last_answer_source", "") == "ollama_fallback"), job_title=job_title)
+                    self.qe.record_learned_answer(
+                        raw_label, chosen, company, "combobox",
+                        is_fallback=(getattr(self.qe, "_last_answer_source", "") == "ollama_fallback"
+                                     or getattr(self.healer, "last_pick_was_guess", False)),
+                        job_title=job_title,
+                    )
 
                     # Dynamic Greenhouse EEO cascade: selecting Hispanic/Latino = 'No' dynamically mounts #race!
                     if fid == "hispanic_ethnicity" or "hispanic" in raw_label.lower():
@@ -2471,6 +2476,34 @@ class AutoApplierEngine:
                 except Exception:
                     break
 
+    def _flush_human_edits(self, page, report: Dict[str, Any]) -> None:
+        """Saves fields you edited by hand during review as learned answers.
+        record_learned_answer() refuses to save when the last machine answer came from Ollama,
+        so mark these as human-sourced; otherwise your corrections would be silently dropped."""
+        try:
+            human_edits = page.evaluate("""() => {
+                const items = window.__agyHumanEdits || [];
+                window.__agyHumanEdits = [];
+                return items;
+            }""")
+        except Exception:
+            return
+        prev_source = getattr(self.qe, "_last_answer_source", "")
+        self.qe._last_answer_source = "human"
+        try:
+            for he in (human_edits or []):
+                try:
+                    self.qe.record_learned_answer(
+                        label=he.get("label", ""),
+                        answer=he.get("value", ""),
+                        company=report.get("company", ""),
+                        field_type=he.get("field_type", "text"),
+                    )
+                except Exception:
+                    pass
+        finally:
+            self.qe._last_answer_source = prev_source
+
     @staticmethod
     def _check_is_submitted(page: Page) -> bool:
         try:
@@ -2587,21 +2620,7 @@ class AutoApplierEngine:
 
             # Flush any live human-edited fields captured while the form is mounted through record_learned_answer()
             if elapsed % 2 == 1:
-                try:
-                    human_edits = page.evaluate("""() => {
-                        const items = window.__agyHumanEdits || [];
-                        window.__agyHumanEdits = [];
-                        return items;
-                    }""")
-                    for he in (human_edits or []):
-                        self.qe.record_learned_answer(
-                            label=he.get("label", ""),
-                            answer=he.get("value", ""),
-                            company=report.get("company", ""),
-                            field_type=he.get("field_type", "text"),
-                        )
-                except Exception:
-                    pass
+                self._flush_human_edits(page, report)
             if self._check_is_submitted(page):
                 report["status"] = "submitted"
                 try:

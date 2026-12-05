@@ -284,7 +284,12 @@ class SelfHealer:
            clicks it directly with Playwright's native mouse (or JS click fallback inside shadow roots).
         5. If the menu is an async search box (e.g. School*, Major*, Location), types a clean search query,
            waits for async options to load across Light + Shadow DOM, and clicks the matching option.
+
+        Sets self.last_pick_was_guess = True when the value came from a guess (Ollama pick, first
+        non-negative option, first search result, or an unverified ArrowDown+Enter) so callers don't
+        save it to qa_memory.json as a learned answer.
         """
+        self.last_pick_was_guess = False
         option_selector = (
             ".select__option, [id^='react-select-'][role='option'], "
             "[role='listbox'] [role='option']:not(.iti__country), "
@@ -476,13 +481,16 @@ class SelfHealer:
                     from auto_applier.question_engine import QuestionEngine
                 try:
                     clean_fl = re.sub(r"^(?:select|choose)\s+", "", (field_label or "").strip(), flags=re.I)
-                    det_re_ans = QuestionEngine().answer_question(
+                    _live_qe = QuestionEngine()
+                    det_re_ans = _live_qe.answer_question(
                         label=clean_fl,
                         field_type="select",
                         options=options_data,
                         company=company,
                         required=True,
                     )
+                    if getattr(_live_qe, "_last_answer_source", "") in ("ollama_fallback", "fallback_guess"):
+                        self.last_pick_was_guess = True
                     if det_re_ans and det_re_ans != "__NEEDS_LIVE_OPTIONS__":
                         match_idx = self._pick_best_option_index(options_data, det_re_ans)
                     else:
@@ -506,8 +514,11 @@ class SelfHealer:
                 )
                 if ol_choice:
                     match_idx = self._pick_best_option_index(options_data, ol_choice)
+                    if match_idx is not None:
+                        self.last_pick_was_guess = True
             if match_idx is None and options_data and not is_country_drawer:
                 # Safe non-negative option fallback when menu is open on screen (blocks both prefix & mid-sentence negations)
+                self.last_pick_was_guess = True
                 mid_neg_cues = ("have not", "haven't", "not had", "not led", "no significant", "no formal", "do not agree", "don't agree", "i decline")
                 for idx_fb, opt_fb in enumerate(options_data):
                     ol_fb = opt_fb.strip().lower()
@@ -608,6 +619,7 @@ class SelfHealer:
                                     break
                         else:
                             f_idx = 0
+                            self.last_pick_was_guess = True
 
                     if f_idx is not None and f_idx < len(filtered_opts):
                         chosen_text = filtered_opts[f_idx]
@@ -651,6 +663,7 @@ class SelfHealer:
                     loc.press("Enter")
                     page.wait_for_timeout(150)
                     loc.press("Escape")
+                    self.last_pick_was_guess = True  # selection not verified
                     self.log_event(ats, company, field_label or selector, "react_combobox_enter_key", True, f"Typed '{target_text}' + Enter")
                     return True, target_text, options_data
 

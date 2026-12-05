@@ -29,6 +29,10 @@ def scrub_prompt_injection(text: str) -> str:
     return re.sub(r"\s{2,}", " ", cleaned).strip()
 
 
+# Answer sources that are guesses: record_learned_answer() never saves these to qa_memory.json.
+GUESS_SOURCES = ("ollama_fallback", "fallback_guess")
+
+
 class QuestionEngine:
     """
     Deterministic + Heuristic + Canonical Narrative Question Engine.
@@ -70,7 +74,7 @@ class QuestionEngine:
         is_fallback: bool = False,
         job_title: str = "",
     ) -> None:
-        if is_fallback or getattr(self, "_last_answer_source", "") == "ollama_fallback":
+        if is_fallback or getattr(self, "_last_answer_source", "") in GUESS_SOURCES:
             return
         norm_key = self._normalize_label(label)
         if not norm_key or len(norm_key) < 3:
@@ -1630,10 +1634,12 @@ class QuestionEngine:
             or "state government" in low
             or "employed by or served" in low
             or "in any of the following" in low
-            or "within the last three (3) years" in low
-            or "within the last 3 years" in low
-            or "in the last three (3) years" in low
-            or "in the last 3 years" in low
+            # "in the last 3 years" only signals a conflict question when it's about employment/government
+            # service, not "Have you led a project in the last 3 years?"
+            or (
+                bool(re.search(r"\b(?:within|in) the (?:last|past) (?:three \(3\)|3|three) years\b", low))
+                and any(w in low for w in ("empl", "worked for", "work for", "government", "public official", "served", "contractor", "consultant", "are you currently, or within"))
+            )
             or "outside employment" in low
             or "outside business" in low
             or "side business" in low
@@ -1645,7 +1651,7 @@ class QuestionEngine:
             or "suspended or debarred" in low
             or bool(re.search(r"\brelatives?\b", low))
             or "household member" in low
-            or "related to" in low
+            or bool(re.search(r"\brelated to (?:any|an?|someone|anybody|current|employees?|staff|members?|board|persons?|people)\b", low))
             or "family member" in low
             or "immediate family" in low
             or "close personal relationship" in low
@@ -1668,7 +1674,8 @@ class QuestionEngine:
             or "ever interviewed" in low
             or "previously interviewed" in low
             or "previously applied" in low
-            or "history with " in low
+            or bool(re.search(r"\b(?:employment|work|working|prior|previous) history with\b|\bhistory with (?:us|our|the company|this company)\b", low))
+            or bool(company and f"history with {company.lower()}" in low)
             or "current employee" in low
             or "are you a current " in low
             or "worked for the us government" in low
@@ -1686,7 +1693,7 @@ class QuestionEngine:
             or "tax credit" in low
             or "wotc" in low
             or "work opportunity" in low
-            or "snap" in low
+            or bool(re.search(r"\bsnap\b", low))
             or "food stamps" in low
             or "tanf" in low
             or "afdc" in low
@@ -2055,11 +2062,11 @@ class QuestionEngine:
                 "pwc", "kpmg", "ernst", "relative", "relatives", "household member", "family", "know anyone", "know any",
                 "employed by", "previously employed", "ever been an", "current or former",
                 "worked for", "worked at", "performed services", "provided services", "provide services", "as a contract", "contractor", "contingent",
-                "previously", "interviewed", "applied", "accommodations", "adjustments",
+                "previously", "interviewed", "applied to", "applied for", "applied at", "applied with", "applied here", "accommodations", "adjustments",
                 "national guard", "reserves", "active duty", "ever held a security clearance",
                 "cuba", "iran", "syria", "north korea", "dprk", "pakistan", "crimea", "donetsk", "luhansk", "sudan", "belarus", "sanctioned", "embargoed",
                 "lgbtiq", "lgbtq", "caregiving", "neurodiverse", "health condition",
-                "tax credit", "wotc", "work opportunity", "snap", "food stamps", "tanf", "afdc",
+                "tax credit", "wotc", "work opportunity", "snap benefits", "(snap", "food stamps", "tanf", "afdc",
                 "supplemental security", "unemployment", "vocational rehabilitation", "ticket to work",
                 "empowerment zone", "rural renewal", "targeted group"
             )
@@ -2144,6 +2151,8 @@ class QuestionEngine:
                 "do you ", "have you ", "are you ", "will you ", "would you ", "can you ", "did you ", "were you ", "is there "
             )):
                 return "__NEEDS_LIVE_OPTIONS__"
+            # Last resort after rules and Ollama found nothing: a guess, so it must never be learned.
+            self._last_answer_source = "fallback_guess"
             yn = self.match_option("Yes", options) if options else "Yes"
             if yn:
                 return yn

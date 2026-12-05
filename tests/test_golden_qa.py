@@ -26,6 +26,7 @@ import database as db
 import ollama_helper
 from question_engine import QuestionEngine
 from playwright_fillers import AutoApplierEngine
+from self_healer import SelfHealer
 
 
 class _FakeLocator:
@@ -55,6 +56,52 @@ class _FakePage:
         if "ashby-application-form-submit-button" in selector or "button[type='submit']" in selector:
             return _FakeLocator(1 if self._has_form else 0)
         return _FakeLocator(0)
+
+
+class _ComboLoc:
+    """Minimal Playwright locator stand-in for SelfHealer.fill_react_combobox."""
+    first = property(lambda self: self)
+
+    def __init__(self, n=1):
+        self._n = n
+
+    def count(self):
+        return self._n
+
+    def bounding_box(self, timeout=None):
+        return None
+
+    def __getattr__(self, name):  # click, press, fill, press_sequentially, scroll_into_view_if_needed ...
+        return lambda *a, **k: None
+
+
+class _ComboPage:
+    """Fake page whose open combobox menu shows `options`."""
+
+    def __init__(self, options):
+        self._options = options
+        self.mouse = _ComboLoc()
+
+    def locator(self, selector):
+        return _ComboLoc(0 if "data-agy-opt-target" in selector else 1)
+
+    def wait_for_timeout(self, ms):
+        pass
+
+    def evaluate(self, js, arg=None):
+        if isinstance(arg, dict):
+            return {"inShadow": False}
+        if isinstance(arg, str) and ".select__option" in arg:
+            return list(self._options)
+        return None
+
+
+class _HumanEditPage:
+    def __init__(self, edits):
+        self._edits = edits
+
+    def evaluate(self, js, arg=None):
+        return self._edits
 
 
 class TestGoldenQAAndPlumbing(unittest.TestCase):
@@ -382,6 +429,59 @@ class TestGoldenQAAndPlumbing(unittest.TestCase):
                 # 3. Req 1 MUST stay APPLIED, and Req 2 MUST NOT be overwritten into APPLIED!
                 self.assertTrue(db.is_already_applied("LivaNova", "Senior Product Manager", url_req1)["applied"])
                 self.assertFalse(db.is_already_applied("LivaNova", "Senior Product Manager", url_req2)["applied"])
+
+    # --- 10. A3: over-broad conflict-of-interest substrings must not answer real experience questions "No" ---
+    def test_conflict_rules_do_not_swallow_experience_questions(self):
+        cases = [
+            ("Do you have experience related to Lean Six Sigma?", "Yes"),
+            ("Have you applied Lean Six Sigma methods in a manufacturing environment?", "Yes"),
+            ("Have you led a process improvement project in the last 3 years?", "Yes"),
+            ("Have you built KPI snapshot dashboards for executives?", "Yes"),
+            # genuine conflict / WOTC questions must stay "No"
+            ("Are you related to anyone currently employed by Acme?", "No"),
+            ("Are you related to a current Acme employee?", "No"),
+            ("Have you previously applied to Acme?", "No"),
+            ("Have you been employed by Acme in the last 3 years?", "No"),
+            ("3) Are you currently, or within the last three (3) years, have you been: An empl", "No"),
+            ("Is your family receiving SNAP benefits (food stamps)?", "No"),
+            ("Do you have a work history with Acme?", "No"),
+        ]
+        for label, expected in cases:
+            ans = self.qe.answer_question(label=label, field_type="select", options=["Yes", "No"],
+                                          company="Acme", job_title="Program Manager", required=True)
+            self.assertEqual(ans, expected, f"{label!r}")
+
+    # --- 11. A1: corrections typed during staged review are saved even right after an Ollama answer ---
+    def test_human_edits_saved_after_ollama_answer(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            mem_path = os.path.join(tmpdir, "qa_memory.json")
+            with open(mem_path, "w", encoding="utf-8") as f:
+                json.dump({"version": "1.0", "learned_answers": {}}, f)
+            eng = AutoApplierEngine.__new__(AutoApplierEngine)
+            eng.qe = QuestionEngine(memory_path=mem_path)
+            eng.qe._last_answer_source = "ollama_fallback"
+            page = _HumanEditPage([{"label": "Preferred working hours", "value": "Flexible, core hours 9-5 CT", "field_type": "text"}])
+            eng._flush_human_edits(page, {"company": "Acme"})
+            self.assertEqual(len(eng.qe.memory["learned_answers"]), 1)
+            self.assertEqual(eng.qe._last_answer_source, "ollama_fallback")  # restored afterwards
+
+    # --- 12. A2: combobox values picked by a fallback guess are flagged so they are never learned ---
+    def test_combobox_guess_is_flagged(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            healer = SelfHealer(ledger_path=os.path.join(tmpdir, "healing.json"))
+            ok, chosen, _ = healer.fill_react_combobox(
+                _ComboPage(["Alpha option", "Beta option"]), "#q", target_text="", company="Acme",
+                field_label="Zqx unusual internal routing preference")
+            self.assertTrue(ok)
+            self.assertTrue(healer.last_pick_was_guess, f"guessed {chosen!r} but not flagged")
+
+            # A rule-based answer is not a guess.
+            ok2, chosen2, _ = healer.fill_react_combobox(
+                _ComboPage(["Yes", "No"]), "#q", target_text="Yes", company="Acme",
+                field_label="Are you legally authorized to work in the United States?")
+            self.assertTrue(ok2)
+            self.assertEqual(chosen2, "Yes")
+            self.assertFalse(healer.last_pick_was_guess)
 
 
 if __name__ == "__main__":

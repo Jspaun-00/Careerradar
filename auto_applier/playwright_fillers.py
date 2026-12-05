@@ -2312,13 +2312,16 @@ class AutoApplierEngine:
 
                 ans = self.qe.answer_question(rg_text, "radio", rg_opts, company, job_title, required=True)
                 if ans:
-                    r_opt = rg.locator(f"[role='radio']:has-text('{ans}'), label:has-text('{ans}'), [data-value='{ans.lower()}']").first
+                    # filter(has_text=) instead of :has-text('...') so answers with apostrophes don't break the selector.
+                    r_opt = rg.locator("[role='radio'], label").filter(has_text=ans).or_(
+                        rg.locator(f"[data-value={json.dumps(ans.lower(), ensure_ascii=False)}]")
+                    ).first
                     if r_opt.count() > 0 and r_opt.is_visible():
                         r_opt.click()
                         report["fields_filled"].append({"field": f"radiogroup_{r_idx}", "label": rg_text[:60], "value": ans, "type": "radio"})
                     else:
                         # Fallback: click first matching radio by text or value
-                        r_sub = rg.locator(f":has-text('{ans}')").last
+                        r_sub = rg.locator("*").filter(has_text=ans).last
                         if r_sub.count() > 0 and r_sub.is_visible():
                             r_sub.click()
                             report["fields_filled"].append({"field": f"radiogroup_{r_idx}", "label": rg_text[:60], "value": ans, "type": "radio"})

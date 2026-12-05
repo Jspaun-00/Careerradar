@@ -539,6 +539,31 @@ class TestGoldenQAAndPlumbing(unittest.TestCase):
             self.assertFalse(company_matches(c), c)
         self.assertFalse(company_matches("Boeing", ("amazon", "aws")))
 
+    # --- 16. A8: answers containing apostrophes must not break option selectors ---
+    def test_apostrophe_answers_use_filter_not_quoted_has_text(self):
+        import re as _re
+        for fname in ("playwright_fillers.py", "workday_filler.py", "self_healer.py"):
+            with open(os.path.join(APPLIER_DIR, fname), encoding="utf-8") as f:
+                src = f.read()
+            bad = _re.findall(r"""f["'][^"'\n]*:has-text\('\{""", src)
+            self.assertEqual(bad, [], f"{fname} interpolates text into :has-text('...')")
+        from patchright.sync_api import sync_playwright
+        with sync_playwright() as p:
+            try:  # local system Chrome, local HTML only (sockets stay blocked; Playwright uses pipes)
+                browser = p.chromium.launch(headless=True, channel="chrome")
+            except Exception as e:
+                self.skipTest(f"local Chrome unavailable: {str(e).splitlines()[0]}")
+            try:
+                page = browser.new_page()
+                page.set_content('<div id="rg"><label><input type="radio"> Yes</label>'
+                                 '<label><input type="radio"> I don\'t wish to answer</label></div>')
+                ans = "I don't wish to answer"
+                rg = page.locator("#rg")
+                loc = rg.locator("[role='radio'], label").filter(has_text=ans).or_(
+                    rg.locator(f"[data-value={json.dumps(ans.lower())}]")).first
+                self.assertEqual(loc.inner_text().strip(), ans)
+            finally:
+                browser.close()
 
 if __name__ == "__main__":
     unittest.main()

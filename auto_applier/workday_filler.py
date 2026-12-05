@@ -895,7 +895,7 @@ class WorkdayFiller:
             "div[data-automation-id='click_filter']",
             f"button[data-automation-id='{auto_id}']",
             f"[data-automation-id='{auto_id}']",
-            f"button:has-text('{btn_text}')",
+            f"button:has-text({json.dumps(btn_text)})",
         ]
         for sel in selectors:
             try:
@@ -1669,7 +1669,7 @@ class WorkdayFiller:
             if st_btn.count() > 0 and "select" in (st_btn.inner_text() or "").lower():
                 self._human_click(page, st_btn)
                 page.wait_for_timeout(450)
-                tx_opt = page.locator(f"li[role='option']:not([aria-disabled='true']):has-text('{contact['state_full']}')").first
+                tx_opt = page.locator("li[role='option']:not([aria-disabled='true'])").filter(has_text=contact['state_full']).first
                 if tx_opt.count() > 0 and tx_opt.is_visible():
                     tx_opt.click()
                 else:
@@ -2535,7 +2535,7 @@ class WorkdayFiller:
                                             if best_idx is None:
                                                 best_idx = 0
                                             chosen_cb_txt = cb_opts[best_idx]
-                                            target_lbl = page.locator(f"{c_sel} label:has-text('{chosen_cb_txt}')").first
+                                            target_lbl = page.locator(f"{c_sel} label").filter(has_text=chosen_cb_txt).first
                                             target_cb = cbs.nth(cb_data[best_idx]["idx"])
                                             if target_lbl.count() > 0 and target_lbl.is_visible():
                                                 target_lbl.scroll_into_view_if_needed()

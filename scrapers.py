@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from jobspy import scrape_jobs
 from jobspy.indeed import Indeed
 from taxonomy import ATS_TARGETS
+import discovered_targets
 from evaluator import strict_location_match, enrich_job, SALARY_REGEX, _parse_dollar
 
 # Patch JobSpy's Indeed processor to preserve the exact millisecond timestamp from dateOnIndeed
@@ -665,6 +666,11 @@ async def run_all_scrapers(config: dict, target_profile_id: str = "ALL"):
         if (target_profile_id == "ALL" and p.get("enabled", True)) or p.get("id") == target_profile_id
     ]
     tasks, task_names = [], []
+    try:
+        targets = discovered_targets.merged(ATS_TARGETS)
+    except Exception as e:
+        print(f"[Scan] discovered_targets.json unreadable, scanning built-in targets only: {e}")
+        targets = ATS_TARGETS
 
     limits = httpx.Limits(max_connections=250, max_keepalive_connections=50)
     async with httpx.AsyncClient(follow_redirects=True, limits=limits) as client:
@@ -676,19 +682,19 @@ async def run_all_scrapers(config: dict, target_profile_id: str = "ALL"):
                 task_names.append(f"{ef['name']} ({p['id']})")
 
         if active_profiles:
-            for slug in ATS_TARGETS.get("greenhouse", []):
+            for slug in targets.get("greenhouse", []):
                 tasks.append(scrape_greenhouse(client, slug, active_profiles, config))
                 task_names.append(f"GH:{slug}")
-            for slug in ATS_TARGETS.get("lever", []):
+            for slug in targets.get("lever", []):
                 tasks.append(scrape_lever(client, slug, active_profiles, config))
                 task_names.append(f"LV:{slug}")
-            for slug in ATS_TARGETS.get("ashby", []):
+            for slug in targets.get("ashby", []):
                 tasks.append(scrape_ashby(client, slug, active_profiles, config))
                 task_names.append(f"Ashby:{slug}")
-            for slug in ATS_TARGETS.get("smartrecruiters", []):
+            for slug in targets.get("smartrecruiters", []):
                 tasks.append(scrape_smartrecruiters(client, slug, active_profiles, config))
                 task_names.append(f"SR:{slug}")
-            for wd in ATS_TARGETS.get("workday", []):
+            for wd in targets.get("workday", []):
                 tasks.append(scrape_workday(client, wd, active_profiles, config))
                 task_names.append(f"WD:{wd['name']}")
 
@@ -731,5 +737,14 @@ async def run_all_scrapers(config: dict, target_profile_id: str = "ALL"):
             "stale_dropped": stale,
             **({"error": f"{bad} posting(s) could not be parsed"} if bad else {}),
         })
+
+    # Promote the direct boards behind kept jobs (mostly LinkedIn/Indeed finds) so the next scan reads them directly.
+    try:
+        added = discovered_targets.promote(enriched_jobs, ATS_TARGETS)
+        if added:
+            print(f"[Scan] Promoted {len(added)} direct ATS board(s): {', '.join(added[:10])}")
+        health_log.append({"source": "Direct-ATS discovery", "status": "OK", "count": len(added), "fetched": len(added)})
+    except Exception as e:
+        health_log.append({"source": "Direct-ATS discovery", "status": "WARN", "count": 0, "error": str(e)[:120]})
 
     return enriched_jobs, health_log

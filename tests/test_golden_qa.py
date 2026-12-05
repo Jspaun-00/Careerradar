@@ -23,6 +23,7 @@ for _p in (REPO_ROOT, APPLIER_DIR):
         sys.path.insert(0, _p)
 
 import database as db
+import discovered_targets
 import ollama_helper
 from question_engine import QuestionEngine
 from playwright_fillers import AutoApplierEngine
@@ -129,6 +130,7 @@ class TestGoldenQAAndPlumbing(unittest.TestCase):
             patch.object(db, "LEDGER_LOCK_PATH", led + ".lock"),
             patch.object(db, "RUN_HISTORY_JSON_PATH", os.path.join(tmp, "run_history.json")),
             patch.object(db, "WORKDAY_ACCOUNTS_JSON_PATH", os.path.join(tmp, "workday_accounts.json")),
+            patch.object(discovered_targets, "PATH", os.path.join(tmp, "discovered_targets.json")),
         ]
         for p in cls._patchers:
             p.start()
@@ -856,6 +858,32 @@ class TestGoldenQAAndPlumbing(unittest.TestCase):
         if not any("walmart" in p for p in persona.prior_employers()):
             status = ["Current associate", "Previous associate", "Never been an associate"]
             self.assertEqual(ask("Please select your Walmart Associate Status/Affiliation:*", status), "Never been an associate")
+
+    # --- 26. Direct-ATS boards behind LinkedIn/Indeed jobs are promoted into the scan list ---
+    def test_direct_ats_boards_are_discovered_and_merged(self):
+        ex = discovered_targets.extract_target
+        self.assertEqual(ex("https://job-boards.greenhouse.io/acme/jobs/123"), ("greenhouse", "acme"))
+        self.assertEqual(ex("https://jobs.lever.co/acme-co/abc-123/apply"), ("lever", "acme-co"))
+        self.assertEqual(ex("https://jobs.ashbyhq.com/acme/1c58/application"), ("ashby", "acme"))
+        self.assertEqual(ex("https://jobs.smartrecruiters.com/oneclick-ui/company/AECOM2/publication/x"), ("smartrecruiters", "AECOM2"))
+        self.assertEqual(ex("https://cisco.wd5.myworkdayjobs.com/en-US/Cisco_Careers/job/Austin/PM_123"),
+                         ("workday", {"host": "cisco.wd5.myworkdayjobs.com", "tenant": "cisco", "site": "Cisco_Careers"}))
+        self.assertEqual(ex("https://www.linkedin.com/jobs/view/123"), (None, None))
+        builtin = {"greenhouse": ["acme"], "workday": [], "eightfold": []}
+        jobs = [
+            {"company": "Acme", "url": "https://www.linkedin.com/jobs/view/1", "original_url": "https://job-boards.greenhouse.io/acme/jobs/1"},
+            {"company": "Beta", "url": "https://jobs.lever.co/beta/xyz"},
+            {"company": "Cisco", "url": "https://cisco.wd5.myworkdayjobs.com/Cisco_Careers/job/x"},
+            {"company": "Beta", "url": "https://jobs.lever.co/beta/other"},
+        ]
+        added = discovered_targets.promote(jobs, builtin)
+        self.assertEqual(sorted(added), ["lever:beta", "workday:cisco.wd5.myworkdayjobs.com/cisco_careers"])
+        self.assertEqual(discovered_targets.promote(jobs, builtin), [])
+        merged = discovered_targets.merged(builtin)
+        self.assertEqual(merged["greenhouse"], ["acme"])
+        self.assertIn("beta", merged["lever"])
+        self.assertEqual(merged["workday"][0]["name"], "Cisco")
+        self.assertNotEqual(os.path.dirname(discovered_targets.PATH), os.path.dirname(os.path.abspath(discovered_targets.__file__)))
 
 if __name__ == "__main__":
     unittest.main()

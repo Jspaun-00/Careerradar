@@ -741,6 +741,53 @@ class TestGoldenQAAndPlumbing(unittest.TestCase):
         self.assertIsNone(pick(eeo_match.match_veteran, "I identify as a protected veteran", dis))
         self.assertIsNone(pick(eeo_match.match_race, "Lean Six Sigma Black Belt", ["Green Belt", "Black Belt"]))
 
+    # --- 23. Scan pipeline: JobSpy pandas Timestamps / NaT parse, and one bad posting never aborts a scan ---
+    def test_scan_pipeline_survives_pandas_dates_and_bad_postings(self):
+        import asyncio, copy
+        from datetime import datetime, timedelta
+        import pandas as pd
+        import scrapers, taxonomy
+
+        def raw(title, posted):
+            return {"title": title, "company": "Acme Robotics", "location": "Remote, US",
+                    "description": "Program manager for process improvement and operations.",
+                    "url": f"https://example.com/{title.replace(' ', '-')}", "posted_raw": posted}
+
+        def jobspy_sweep(profile, config):
+            res = scrapers.ScanResult()
+            now = pd.Timestamp.now(tz="UTC")
+            res.extend([
+                raw("Program Manager Fresh", now - pd.Timedelta(hours=3)),   # tz-aware pandas Timestamp
+                raw("Program Manager Undated", pd.NaT),                      # pandas missing date
+                raw("Program Manager Old", now - pd.Timedelta(days=30)),     # stale -> dropped
+                None,                                                        # malformed -> skipped
+            ])
+            res.add_fetched(list(res))
+            return res
+
+        async def empty_source(*a, **k):
+            r = scrapers.ScanResult()
+            r.add_fetched([])
+            return r
+
+        cfg = copy.deepcopy(taxonomy.DEFAULT_CONFIG)
+        cfg["lookback_hours"] = 48
+        cfg["profiles"] = [dict(cfg["profiles"][0], enabled=True)]
+        with patch.object(scrapers, "ATS_TARGETS", {"eightfold": []}), \
+             patch.object(scrapers, "scrape_amazon_direct", empty_source), \
+             patch.object(scrapers, "_run_hub_jobspy_sweep", jobspy_sweep):
+            jobs, health = asyncio.run(scrapers.run_all_scrapers(cfg, "ALL"))
+        titles = {j["title"] for j in jobs}
+        self.assertIn("Program Manager Undated", titles)       # unknown date is kept, not dropped
+        self.assertNotIn("Program Manager Old", titles)
+        sweep = next(h for h in health if "LinkedIn" in h["source"])
+        self.assertEqual(sweep["stale_dropped"], 1)
+        self.assertIn("could not be parsed", sweep.get("error", ""))
+        fresh = [j for j in jobs if j["title"] == "Program Manager Fresh"]
+        if fresh:  # may be filtered by role track; when kept, the date must be a real local timestamp
+            self.assertGreater(datetime.fromisoformat(fresh[0]["posted_at"]), datetime.now() - timedelta(hours=4))
+        self.assertTrue(any(h["status"] == "EMPTY" for h in health))
+
 
 if __name__ == "__main__":
     unittest.main()

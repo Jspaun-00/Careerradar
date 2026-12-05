@@ -707,9 +707,14 @@ async def run_all_scrapers(config: dict, target_profile_id: str = "ALL"):
         if isinstance(res, Exception):
             health_log.append({"source": name, "status": "WARN", "count": 0, "error": str(res)[:120]})
             continue
-        kept = stale = 0
+        kept = stale = bad = 0
         for raw in res:
-            job = enrich_job(raw, config)
+            try:
+                job = enrich_job(raw, config)
+            except Exception as e:  # one malformed posting must never abort the whole scan
+                bad += 1
+                print(f"[Scan] {name}: skipped unparseable posting ({type(e).__name__}: {str(e)[:80]})")
+                continue
             if job["role_track"] not in enabled_tracks:
                 continue
             if _is_older_than(job.get("posted_at"), cutoff):
@@ -724,6 +729,7 @@ async def run_all_scrapers(config: dict, target_profile_id: str = "ALL"):
             "count": kept,
             "fetched": fetched,
             "stale_dropped": stale,
+            **({"error": f"{bad} posting(s) could not be parsed"} if bad else {}),
         })
 
     return enriched_jobs, health_log

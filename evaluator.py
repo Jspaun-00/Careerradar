@@ -202,7 +202,10 @@ UNKNOWN_DATE = (None, "Date unknown", False)
 
 
 def _to_local_naive(dt: datetime) -> datetime:
-    """Converts timezone-aware datetimes (e.g. UTC from Ashby/Greenhouse) to local wall-clock time."""
+    """Converts timezone-aware datetimes (e.g. UTC from Ashby/Greenhouse) to local wall-clock time.
+    pandas Timestamps (JobSpy) are converted to plain datetimes first: Timestamp.astimezone() needs an argument."""
+    if hasattr(dt, "to_pydatetime"):
+        dt = dt.to_pydatetime()
     return dt.astimezone().replace(tzinfo=None) if dt.tzinfo is not None else dt
 
 
@@ -212,7 +215,7 @@ def parse_posted_date(val):
     now = datetime.now()
     today_date = now.date()
 
-    if not val:
+    if not val or str(val) in ("NaT", "nan", "None"):  # pandas NaT/NaN are truthy
         return UNKNOWN_DATE
 
     # 1. Numeric timestamp (Lever epoch ms)

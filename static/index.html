@@ -1457,11 +1457,13 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ profile_id: profileId, lookback_hours: lookback })
         });
+        if (!res.ok) throw new Error(`HTTP ${res.status}: the scan failed on the server (details in server.log)`);
         const updated = await res.json();
         state.jobs = updated.jobs;
         state.meta = updated.meta;
       } catch (err) {
         console.error("Run error:", err);
+        alert(`Scan did not complete.\n\n${err.message}`);
       } finally {
         btn.textContent = "▶ Scan All Hubs";
         btn.disabled = false;

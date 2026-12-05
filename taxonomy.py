@@ -699,6 +699,12 @@ ATS_TARGETS = {
         # {"name": "Starbucks", "host": "starbucks.eightfold.ai", "domain": "starbucks.com"},
         # {"name": "Qualcomm", "host": "qualcomm.eightfold.ai", "domain": "qualcomm.com"}
     ],
+    # Employers whose own careers API refuses automated reads (Eightfold 403 above). Their roles are searched by
+    # name on LinkedIn + Indeed instead, in the hub where they hire most.
+    "blocked_direct_anchors": {
+        "seattle_wa": ["Microsoft", "Starbucks"],
+        "us_national": ["Microsoft", "Qualcomm"],
+    },
     "greenhouse": [
         "abbyy",
         "adyen",

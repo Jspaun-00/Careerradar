@@ -28,7 +28,7 @@ CANDIDATE = {
 }
 
 # Bump when the rules change: stored scores are recomputed once per version (database.rescore_fit_if_needed).
-SCORING_VERSION = "fit-gaps-2"
+SCORING_VERSION = "fit-gaps-3"
 
 # ---------------------------------------------------------------- sections
 
@@ -101,7 +101,10 @@ _EQUIV = re.compile(r"or (?:an? )?equivalent|equivalent (?:practical |work |prof
                     r"|or (?:\w+ ){0,2}experience|other industries|or similar experience|or \d[\d\-–+]*\s*\+?\s*(?:years|yrs)"
                     r"|substitut|commensurate experience|or related (?:roles|experience|areas?|industr)", re.I)
 # "or a related (technical) field": softens a generic engineering ask, not a named discipline
-_RELATED = re.compile(r"or (?:an?(?:nother)? |other )?related(?: \w+){0,2} (?:field|discipline|area|degree)|or (?:an?(?:nother)? |other )?(?:technical|quantitative|scientific) (?:field|discipline)|or similar", re.I)
+# Only an open-ended escape counts: "or a related field", "or another quantitative/analytical field".
+# "or a related technical / engineering / scientific field" still asks for a technical degree.
+_RELATED = re.compile(r"or (?:an?(?:nother)? |other )?related (?:field|discipline|area|degree|major)"
+                      r"|or (?:an?(?:nother)? |other )?(?:[\w-]+ or )?(?:quantitative|analytical) (?:field|discipline)|or similar", re.I)
 _BUSINESS_OK = re.compile(r"\bbusiness\b|\bmba\b|management|economics|finance|operations|supply chain|any (?:field|discipline)|liberal arts|communications|marketing", re.I)
 _DEGREE = re.compile(r"(?i:\bdegree\b|\bbachelor|\bmaster['’]?s\b|\bph\.?\s?d\b|\bdoctorate|\bundergraduate degree)|\bB\.S\.|\bBSc?\b|\bM\.S\.|\bMSc?\b|\bBS/MS\b|\bMS/PhD\b")
 _ADV = re.compile(r"\b(?:master|m\.?\s?s\.?\b|ph\.?\s?d|doctorate|graduate degree|advanced degree|ms/phd)", re.I)
@@ -134,7 +137,8 @@ _DOMAINS = [
     ("Electrical / hardware design", r"\bpcb\b|schematic|circuit design|electrical design|hardware (?:design|engineering|development)|electronics design|power electronics|board bring-?up"),
     ("Mechanical design", r"mechanical (?:design|engineering)|\bcad\b|gd&t|solidworks|catia|\bcreo\b|finite element|\bfea\b|thermal (?:design|analysis)|tolerance stack"),
     ("Embedded / firmware", r"firmware|embedded (?:software|systems|development|linux)|\brtos\b|device drivers?"),
-    ("Aerospace / defense programs", r"avionics|propulsion|spacecraft|launch vehicle|missile|munitions|weapons? systems?|aerospace program|aircraft systems|\bdod\b|department of defense|defense (?:programs?|acquisition|industry|contract)|dfars|\bdcma\b|\bitar\b|mil-std|as9100"),
+    ("Aerospace / defense programs", r"avionics|propulsion|spacecraft|launch vehicle|missile|munitions|weapons? systems?|aerospace program|aircraft systems|\bdod\b|department of defense|defense (?:programs?|acquisition|industry|contract)|dfars|\bdcma\b|\bitar\b|mil-std|as9100"
+     r"|aerospace ?(?:/|and|or|&) ?defen[cs]e|defen[cs]e ?(?:/|and|or|&) ?aerospace|(?:aerospace|defen[cs]e) (?:industry|sector|customers?)|shipbuilding|naval\b|defen[cs]e (?:development|systems?)"),
     ("Government contracting", r"government contracts?|federal contracts?|\bevms\b|earned value|\bfar\b"),
     ("Software engineering (hands-on)", r"(?:as a|professional) software (?:engineer|developer)|software (?:development|engineering) experience|experience (?:in|with) software (?:development|engineering)|hands-on (?:coding|programming|software)|writing (?:production )?code|programming experience|coding experience|proficien\w* in (?:python|java|c\+\+|go\b|rust)"),
     ("ML / AI research", r"machine learning (?:research|engineering)|\bml engineering|training (?:large )?(?:language )?models|deep learning research|published research"),
@@ -182,13 +186,19 @@ def assess(title: str, description: str, candidate: Dict = CANDIDATE) -> Dict:
     aligned: List[Dict] = []
     seen = set()
 
+    rank = {"info": 0, "soft": 1, "hard": 2}
+
+    def _what(label):
+        # "Needs X", "Asks for X (or equivalent)" and "Prefers X" are the same gap at different strengths
+        return re.sub(r"^(?:Needs|Requires|Asks for|Prefers)\s+|\s*\(or equivalent\)$", "", label)
+
     def add(kind, severity, label, section, line):
-        key = (kind, label)
+        key = (kind, _what(label))
         if key in seen:
-            # keep the strongest version of the same gap
+            # keep one entry per gap, at its strongest
             for g in gaps:
-                if (g["kind"], g["label"]) == key and severity == "hard" and g["severity"] != "hard":
-                    g.update(severity="hard", section=section, evidence=_short(line))
+                if (g["kind"], _what(g["label"])) == key and rank[severity] > rank[g["severity"]]:
+                    g.update(severity=severity, label=label, section=section, evidence=_short(line))
             return
         seen.add(key)
         gaps.append({"kind": kind, "severity": severity, "label": label, "section": section, "evidence": _short(line)})
@@ -227,7 +237,8 @@ def assess(title: str, description: str, candidate: Dict = CANDIDATE) -> Dict:
         # 2. clearance
         if not candidate.get("holds_clearance"):
             gated = section in ("required", "preferred") or re.search(r"requir|\bmust\b|minimum", low)
-            if gated and _CLEAR_HELD.search(line) and not re.search(r"(?:ability|able|eligib\w*) to obtain", low):
+            held_part = re.sub(r"(?:with )?(?:the )?(?:ability|able|eligib\w*|willing\w*) to (?:obtain|acquire|be granted)(?: and maintain)?[^\n;]{0,80}(?:clearance|ts/sci|polygraph)(?:,? with (?:an? |full[- ]scope |ci )?(?:polygraph|poly)\b)?", " ", low)
+            if gated and _CLEAR_HELD.search(held_part):
                 add("clearance", "hard" if section != "preferred" else "soft", "Needs an active security clearance", section, line)
             elif gated and _CLEAR_OBTAIN.search(line):
                 add("clearance", "info", "Clearance needed (obtainable as a U.S. citizen)", section, line)
@@ -245,9 +256,13 @@ def assess(title: str, description: str, candidate: Dict = CANDIDATE) -> Dict:
                     industry_list = bool(re.search(r"high-tech|\bor (?:other |similar(?:ly)? |adjacent )?(?:[\w-]+ ){0,4}(?:environment|industr|setting|compan|field)", low))
                     if industry_list and _CANDIDATE_GROUND.search(low):
                         continue
+                    # "production, shipbuilding, or defense programs": production / manufacturing is one accepted path
+                    if re.search(r",[^,\n]{1,80},? (?:and/)?or ", low) and re.search(r"\bproduction\b|manufacturing", low):
+                        industry_list = True
                     strong = (bool(_REQ_STRENGTH.search(line)) and not _SOFT_WORDS.search(line) and not _NEGATED.search(line)
                               and not industry_list)
-                    sev = "hard" if (in_req and strong and not equiv and name != "Government contracting") else "soft"
+                    domain_escape = bool(_EQUIV.search(re.sub(r"or related roles?|or (?:\w+ ){0,2}experience in", " ", low)))
+                    sev = "hard" if (in_req and strong and not domain_escape and name != "Government contracting") else "soft"
                     verb = "Needs" if sev == "hard" else "Prefers" if section == "preferred" else "Asks for"
                     add("domain", sev, f"{verb} {name.lower()} experience", section, line)
 

@@ -10,6 +10,10 @@ from jobspy.indeed import Indeed
 from taxonomy import ATS_TARGETS
 import discovered_targets
 from evaluator import strict_location_match, enrich_job, SALARY_REGEX, _parse_dollar
+import logging
+import threading
+import time
+import source_health
 
 # Patch JobSpy's Indeed processor to preserve the exact millisecond timestamp from dateOnIndeed
 _orig_indeed_process = Indeed._process_job
@@ -559,6 +563,35 @@ def sweep_queries(keywords, per_query: int = 5):
 
 
 # 8. TARGETED ENTERPRISE, STARTUP, LINKEDIN & INDEED SWEEPS (NO Glassdoor; Captures Apple, Meta, Google, Startups, etc.)
+class _JobSpyAlarm(logging.Handler):
+    """JobSpy swallows site errors (it logs them and returns fewer rows), so a rate-limited LinkedIn used to read
+    as "OK, 0 jobs". This handler listens on JobSpy's loggers so the sweep can see and report them.
+    A 429 is per IP, so one shared record serves every concurrent sweep."""
+
+    def __init__(self):
+        super().__init__(logging.WARNING)
+        self.events = []
+        self._lock = threading.Lock()
+
+    def emit(self, record):
+        msg = record.getMessage()
+        if "429" in msg or record.levelno >= logging.ERROR:
+            with self._lock:
+                self.events.append((time.time(), record.name.split(":")[-1], msg[:160]))
+                del self.events[:-200]
+
+    def since(self, ts: float, site: str):
+        with self._lock:
+            return [m for t, s, m in self.events if t >= ts and s == site]
+
+
+_JOBSPY_ALARM = _JobSpyAlarm()
+for _site in ("LinkedIn", "Indeed"):
+    logging.getLogger(f"JobSpy:{_site}").addHandler(_JOBSPY_ALARM)
+
+SWEEP_PAUSE_S = 2.0   # between queries: LinkedIn rate-limits bursts
+
+
 def _run_hub_jobspy_sweep(profile: dict, config: dict):
     lookback = int(config.get("lookback_hours", 24))
     hub_companies = ATS_TARGETS["targeted_company_sweeps"].get(profile["id"], [])
@@ -567,27 +600,45 @@ def _run_hub_jobspy_sweep(profile: dict, config: dict):
     # stops the LinkedIn/Indeed sweeps from searching for it. Grouped 5 to a query to keep the request count flat.
     keywords = [k.strip() for k in config.get("role_keywords", []) if k and k.strip()]
     keyword_groups = sweep_queries(keywords)
+    anchor_role = next((k for k in keywords if k.lower() == "program manager"), keywords[0] if keywords else "Program Manager")
+    blocked = ATS_TARGETS.get("blocked_direct_anchors", {}).get(profile.get("id"), [])
+    blocked_queries = [f'"{c}" {anchor_role}' for c in blocked]
     if profile.get("id") == "us_national":
-        all_queries = keyword_groups
+        all_queries = blocked_queries + keyword_groups
         results_per_query = 50
     else:
-        anchor_role = next((k for k in keywords if k.lower() == "program manager"), keywords[0] if keywords else "Program Manager")
-        anchor_queries = [f'"{c}" {anchor_role}' for c in hub_companies[:3]]
-        all_queries = anchor_queries + keyword_groups
+        anchor_queries = [f'"{c}" {anchor_role}' for c in hub_companies[:3] if c not in blocked]
+        all_queries = blocked_queries + anchor_queries + keyword_groups
         results_per_query = 45
 
-    collected = []
+    collected = ScanResult()
     seen_keys = set()
     active_sites = ["indeed", "linkedin"]
+    started = time.time()
 
-    for q in all_queries:
+    def linkedin_off(reason):
+        # Circuit breaker: once LinkedIn says "slow down", more requests only extend the block. Finish on Indeed.
+        if "linkedin" in active_sites:
+            active_sites.remove("linkedin")
+            collected.errors.append(f"LinkedIn {reason}: rest of this sweep ran on Indeed only")
+
+    for qi, q in enumerate(all_queries):
+        if qi:
+            time.sleep(SWEEP_PAUSE_S)
+        if "linkedin" in active_sites and any("429" in m for m in _JOBSPY_ALARM.since(started, "LinkedIn")):
+            linkedin_off("HTTP 429 (rate-limited)")
+        q_started = time.time()
         try:
             # Query LinkedIn guest search directly for exact post times (e.g. "3 hours ago", "9 hours ago")
             li_time_map = {}
             try:
-                li_url = f"https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords={urllib.parse.quote(q)}&location={urllib.parse.quote(profile['primary_location'])}"
-                li_resp = httpx.get(li_url, headers=HEADERS, timeout=8)
-                if li_resp.status_code == 200:
+                li_resp = None
+                if "linkedin" in active_sites:
+                    li_url = f"https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords={urllib.parse.quote(q)}&location={urllib.parse.quote(profile['primary_location'])}"
+                    li_resp = httpx.get(li_url, headers=HEADERS, timeout=8)
+                    if li_resp.status_code == 429:
+                        linkedin_off("HTTP 429 (rate-limited)")
+                if li_resp is not None and li_resp.status_code == 200:
                     li_soup = bs4.BeautifulSoup(li_resp.text, "html.parser")
                     for li_elem in li_soup.find_all("li"):
                         link_tag = li_elem.find("a", class_="base-card__full-link")
@@ -609,6 +660,10 @@ def _run_hub_jobspy_sweep(profile: dict, config: dict):
                 fetch_description=True,
                 linkedin_fetch_description=True
             )
+            collected.ok_responses += 1
+            collected.fetched += len(df)
+            for m in _JOBSPY_ALARM.since(q_started, "Indeed"):
+                collected.errors.append(f"Indeed: {m}")
             for _, row in df.iterrows():
                 title = str(row.get("title", ""))
                 company = str(row.get("company", "Unknown"))
@@ -652,9 +707,11 @@ def _run_hub_jobspy_sweep(profile: dict, config: dict):
                         "salary_max": sal_max,
                         "posted_raw": posted_val
                     })
-        except Exception:
-            pass
-    return collected
+        except Exception as e:
+            collected.fail(e)
+    if "linkedin" in active_sites and any("429" in m for m in _JOBSPY_ALARM.since(started, "LinkedIn")):
+        linkedin_off("HTTP 429 (rate-limited)")
+    return collected.finish()
 
 def _is_older_than(posted_iso, cutoff: datetime) -> bool:
     if not posted_iso:
@@ -678,34 +735,37 @@ async def run_all_scrapers(config: dict, target_profile_id: str = "ALL"):
         targets = ATS_TARGETS
 
     limits = httpx.Limits(max_connections=250, max_keepalive_connections=50)
+    health_state = source_health.load()
+    paused = []
+
+    def queue(coro_fn, name):
+        # Sources that failed the same lasting way 3 scans running (board gone, access blocked) rest for a week.
+        if source_health.should_skip(name, data=health_state):
+            paused.append(name)
+            return
+        tasks.append(coro_fn())
+        task_names.append(name)
+
     async with httpx.AsyncClient(follow_redirects=True, limits=limits) as client:
         for p in active_profiles:
-            tasks.append(scrape_amazon_direct(client, p, config))
-            task_names.append(f"Amazon ({p['id']})")
+            queue(lambda p=p: scrape_amazon_direct(client, p, config), f"Amazon ({p['id']})")
             for ef in ATS_TARGETS["eightfold"]:
-                tasks.append(scrape_eightfold_direct(client, ef, p, config))
-                task_names.append(f"{ef['name']} ({p['id']})")
+                queue(lambda ef=ef, p=p: scrape_eightfold_direct(client, ef, p, config), f"{ef['name']} ({p['id']})")
 
         if active_profiles:
             for slug in targets.get("greenhouse", []):
-                tasks.append(scrape_greenhouse(client, slug, active_profiles, config))
-                task_names.append(f"GH:{slug}")
+                queue(lambda slug=slug: scrape_greenhouse(client, slug, active_profiles, config), f"GH:{slug}")
             for slug in targets.get("lever", []):
-                tasks.append(scrape_lever(client, slug, active_profiles, config))
-                task_names.append(f"LV:{slug}")
+                queue(lambda slug=slug: scrape_lever(client, slug, active_profiles, config), f"LV:{slug}")
             for slug in targets.get("ashby", []):
-                tasks.append(scrape_ashby(client, slug, active_profiles, config))
-                task_names.append(f"Ashby:{slug}")
+                queue(lambda slug=slug: scrape_ashby(client, slug, active_profiles, config), f"Ashby:{slug}")
             for slug in targets.get("smartrecruiters", []):
-                tasks.append(scrape_smartrecruiters(client, slug, active_profiles, config))
-                task_names.append(f"SR:{slug}")
+                queue(lambda slug=slug: scrape_smartrecruiters(client, slug, active_profiles, config), f"SR:{slug}")
             for wd in targets.get("workday", []):
-                tasks.append(scrape_workday(client, wd, active_profiles, config))
-                task_names.append(f"WD:{wd['name']}")
+                queue(lambda wd=wd: scrape_workday(client, wd, active_profiles, config), f"WD:{wd['name']}")
 
         for p in active_profiles:
-            tasks.append(asyncio.to_thread(_run_hub_jobspy_sweep, p, config))
-            task_names.append(f"Enterprise & Startup LinkedIn+Indeed ({p['id']})")
+            queue(lambda p=p: asyncio.to_thread(_run_hub_jobspy_sweep, p, config), f"Enterprise & Startup LinkedIn+Indeed ({p['id']})")
 
         settled = await asyncio.gather(*tasks, return_exceptions=True)
 
@@ -734,14 +794,20 @@ async def run_all_scrapers(config: dict, target_profile_id: str = "ALL"):
             enriched_jobs.append(job)
             kept += 1
         fetched = getattr(res, "fetched", None)
+        # Some requests failed but others worked (e.g. LinkedIn rate-limited, Indeed fine): PARTIAL, not OK.
+        partial = list(dict.fromkeys(getattr(res, "errors", None) or []))
+        notes = partial[:3] + ([f"{bad} posting(s) could not be parsed"] if bad else [])
         health_log.append({
             "source": name,
-            "status": "EMPTY" if fetched == 0 else "OK",
+            "status": "PARTIAL" if partial else ("EMPTY" if fetched == 0 else "OK"),
             "count": kept,
             "fetched": fetched,
             "stale_dropped": stale,
-            **({"error": f"{bad} posting(s) could not be parsed"} if bad else {}),
+            **({"error": "; ".join(notes)[:240]} if notes else {}),
         })
+    for name in paused:
+        health_log.append({"source": name, "status": "PAUSED", "count": 0,
+                           "error": f"Skipped until {source_health.paused_until(name, health_state)}: failed {source_health.PAUSE_AFTER} scans in a row"})
 
     # Promote the direct boards behind kept jobs (mostly LinkedIn/Indeed finds) so the next scan reads them directly.
     try:

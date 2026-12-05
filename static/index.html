@@ -426,6 +426,17 @@
 
     /* Drawers (setup panels) */
     .drawer-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+    .src-rows { display: grid; gap: 8px; margin-top: 12px; }
+    .src-row { display: grid; grid-template-columns: minmax(160px, 1.1fr) 2.4fr auto; gap: 14px; align-items: start; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); font-size: 12.5px; }
+    .src-row .src-name { font-weight: 600; word-break: break-word; }
+    .src-row .src-why { color: var(--muted); line-height: 1.45; }
+    .src-row .src-why b { color: var(--text); font-weight: 600; }
+    .src-state { font-size: 11.5px; font-weight: 600; padding: 2px 8px; border-radius: 999px; white-space: nowrap; border: 1px solid var(--border); }
+    .src-state.persistent { color: var(--amber); border-color: currentColor; }
+    .src-state.paused { color: var(--muted); }
+    .src-legend { margin: 8px 0 0 18px; padding: 0; font-size: 12.5px; line-height: 1.55; color: var(--muted); }
+    .src-legend b { color: var(--text); }
+    #sourceHealthText.link { cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; }
     .drawer-section { padding-top: 16px; margin-top: 16px; border-top: 1px solid var(--border); }
     .chip-box { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; padding: 8px; background: var(--input-bg); border-radius: var(--radius-sm); border: 1px solid var(--border); min-height: 44px; }
     .chip { background: var(--badge-bg); color: var(--text); padding: 3px 4px 3px 9px; border-radius: 999px; font-size: 12.5px; display: inline-flex; align-items: center; gap: 4px; }
@@ -525,6 +536,10 @@
           <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="5.5" cy="10.5" r="3"/><path d="M7.7 8.3 13.5 2.5M11 5l1.5 1.5"/></svg>
           Vault &amp; past apps <span class="count" id="vaultCountTop">152</span>
         </button>
+        <button class="nav-item" data-panel="sourcesDrawer" aria-pressed="false" onclick="togglePanel('sourcesDrawer')">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M1.5 8h3l1.5-4 3 8 1.5-4h4"/></svg>
+          Sources <span class="count" id="sourcesAttnCount" hidden></span>
+        </button>
       </nav>
 
       <div class="sidebar-foot">
@@ -619,6 +634,24 @@
       </section>
 
       <!-- Vault & past applications -->
+      <section id="sourcesDrawer" class="card hidden">
+        <div class="panel-head">
+          <div><h2>Source health</h2><p class="subtext">Each scan reads several hundred job boards plus LinkedIn and Indeed. One failed scan is normal; this tracks the sources that keep failing and what that means for you.</p></div>
+          <button class="ghost" onclick="togglePanel('sourcesDrawer')" aria-label="Close">✕</button>
+        </div>
+        <p id="srcLastScan" class="subtext"></p>
+        <div id="srcRows" class="src-rows"></div>
+        <div class="drawer-section">
+          <span class="field-label">How failures are handled</span>
+          <ul class="src-legend">
+            <li><b>Empty</b> means the board answered but had no matching roles in your window. That's normal and not a failure.</li>
+            <li><b>Rate-limited, timed out, site error</b>: temporary. They clear on their own, and nothing is ever paused for them.</li>
+            <li><b>Board not found (404) or blocked (403)</b>: lasting. After <span id="srcPauseAfter">3</span> failed scans in a row the source is paused and retried every <span id="srcRetryDays">7</span> days, so a dead board stops cluttering the report but comes back by itself if it recovers.</li>
+            <li>A single successful scan clears a source's record. You don't need to do anything unless a row below says so.</li>
+          </ul>
+        </div>
+      </section>
+
       <section id="vaultDrawer" class="card hidden">
         <div class="panel-head">
           <div><h2>Vault &amp; past applications</h2><p class="subtext">Saved ATS sign-ins from your password export (used for one-click sign-in) and roles you applied to before.</p></div>
@@ -1332,16 +1365,55 @@
         el.style.cursor = "help";
         document.getElementById("telemetryText").insertAdjacentElement("afterend", el);
       }
-      const warn = health.filter(h => h.status === "WARN");
-      const empty = health.filter(h => h.status === "EMPTY");
-      const stale = health.reduce((n, h) => n + (h.stale_dropped || 0), 0);
+      const by = st => health.filter(h => h.status === st);
+      const warn = by("WARN"), partial = by("PARTIAL"), empty = by("EMPTY"), paused = by("PAUSED");
+      const ok = health.length - warn.length - partial.length - empty.length - paused.length;
       if (!health.length) { el.textContent = ""; el.title = ""; return; }
-      el.textContent = `Sources: ${health.length - warn.length - empty.length} OK, ${warn.length} failed, ${empty.length} empty, ${stale} stale postings skipped. Hover for details.`;
-      el.style.color = warn.length ? "var(--danger)" : "";
+      el.textContent = `Sources: ${ok} OK` + (partial.length ? `, ${partial.length} partial` : "") +
+        `, ${warn.length} failed, ${empty.length} empty` + (paused.length ? `, ${paused.length} paused` : "") + ". What does this mean?";
+      el.classList.add("link");
+      el.onclick = () => { if (document.getElementById("sourcesDrawer").classList.contains("hidden")) togglePanel("sourcesDrawer"); };
       el.title = [
-        ...warn.map(h => `FAILED  ${h.source}: ${h.error || ""}`),
-        ...empty.map(h => `EMPTY   ${h.source}`),
+        ...warn.map(h => `FAILED   ${h.source}: ${h.error || ""}`),
+        ...partial.map(h => `PARTIAL  ${h.source}: ${h.error || ""}`),
+        ...paused.map(h => `PAUSED   ${h.source}`),
       ].join("\n") || "All sources responded.";
+      document.getElementById("srcLastScan").textContent = `Last scan: ${ok} sources answered with roles, ${empty.length} answered with none (normal)` +
+        (partial.length ? `, ${partial.length} partly failed` : "") + `, ${warn.length} failed` + (paused.length ? `, ${paused.length} skipped while paused` : "") + ".";
+      loadSourceHealth();
+    }
+
+    // Sources drawer: failures across scans, explained. Built with textContent (source names come from the web).
+    async function loadSourceHealth() {
+      let d;
+      try { d = await (await fetch("/api/source-health")).json(); } catch (e) { return; }
+      const box = document.getElementById("srcRows");
+      box.replaceChildren();
+      document.getElementById("srcPauseAfter").textContent = d.pause_after;
+      document.getElementById("srcRetryDays").textContent = d.retry_days;
+      const attn = d.rows.filter(r => r.state === "persistent").length;
+      const badge = document.getElementById("sourcesAttnCount");
+      badge.hidden = !attn; badge.textContent = attn;
+      if (!d.rows.length) {
+        const p = document.createElement("p"); p.className = "subtext";
+        p.textContent = "No source is failing. Everything answered on its last scan.";
+        box.append(p); return;
+      }
+      const fmt = iso => iso ? new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : "";
+      for (const r of d.rows) {
+        const row = document.createElement("div"); row.className = "src-row";
+        const name = document.createElement("div"); name.className = "src-name"; name.textContent = r.source;
+        const why = document.createElement("div"); why.className = "src-why";
+        const t = document.createElement("b"); t.textContent = r.title + (r.partial ? " (some requests still worked)" : "") + ". ";
+        why.append(t, document.createTextNode(r.why));
+        if (r.last_error) why.title = r.last_error;
+        const state = document.createElement("span"); state.className = "src-state " + r.state;
+        state.textContent = r.state === "paused" ? `Paused · retry ${fmt(r.paused_until)}`
+          : r.state === "persistent" ? `Failing ${r.consecutive} scans`
+          : `${r.consecutive} of ${d.pause_after}` + (["gone", "blocked"].includes(r.kind) && !r.partial ? " before pause" : " · watching");
+        row.append(name, why, state);
+        box.append(row);
+      }
     }
 
     function resetFilters() {

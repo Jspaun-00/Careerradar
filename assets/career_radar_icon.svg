@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#43e3a9"/>
+      <stop offset="1" stop-color="#14a06c"/>
+    </linearGradient>
+    <linearGradient id="sweep" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#052e1f" stop-opacity="0"/>
+      <stop offset="1" stop-color="#052e1f" stop-opacity="0.32"/>
+    </linearGradient>
+    <filter id="shadow" x="-10%" y="-10%" width="120%" height="125%">
+      <feDropShadow dx="0" dy="10" stdDeviation="14" flood-color="#000" flood-opacity="0.28"/>
+    </filter>
+    <linearGradient id="hi" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff" stop-opacity="0.16"/>
+      <stop offset="0.5" stop-color="#fff" stop-opacity="0"/>
+    </linearGradient>
+    <clipPath id="tile"><rect x="100" y="100" width="824" height="824" rx="185"/></clipPath>
+  </defs>
+  <g filter="url(#shadow)">
+    <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#bg)"/>
+  </g>
+  <g clip-path="url(#tile)">
+    <!-- soft top highlight -->
+    <rect x="100" y="100" width="824" height="824" fill="url(#hi)"/>
+    <!-- scope -->
+    <circle cx="512" cy="512" r="300" fill="none" stroke="#052e1f" stroke-width="30" opacity="0.38"/>
+    <circle cx="512" cy="512" r="165" fill="none" stroke="#052e1f" stroke-width="30" opacity="0.62"/>
+    <!-- sweep trail: 12 o'clock to 45 degrees -->
+    <path d="M512 512 L512 212 A300 300 0 0 1 724.13 299.87 Z" fill="#052e1f" opacity="0.26"/>
+    <!-- arm -->
+    <path d="M512 512 L724.13 299.87" stroke="#052e1f" stroke-width="40" stroke-linecap="round"/>
+    <circle cx="512" cy="512" r="46" fill="#052e1f"/>
+    <!-- blip inside the trail -->
+    <circle cx="590" cy="266" r="62" fill="#052e1f" opacity="0.18"/>
+    <circle cx="590" cy="266" r="40" fill="#052e1f"/>
+  </g>
+</svg>

@@ -1100,6 +1100,23 @@ class TestGoldenQAAndPlumbing(unittest.TestCase):
         self.assertEqual(labels("Requirements:\n• No JD or formal legal degree required\n"), [])
         self.assertEqual(labels("Requirements:\n• 10+ years leading ramps in a high-tech, semiconductor or electronics manufacturing environment\n", "hard"), [])
         self.assertEqual(labels("Requirements:\n• 3+ years of software development experience\n", "hard"), ["Needs software engineering (hands-on) experience"])
+        # fact-check fixes (fit-gaps-3): "related technical field" still asks for a technical degree;
+        # an analytical / quantitative field or a bare "related field" is a genuine opening
+        self.assertEqual(labels("Requirements:\n• Bachelor's degree in engineering or a related technical field\n", "hard"),
+                         ["Requires a degree in engineering"])
+        self.assertEqual(labels("Requirements:\n• A BA/BS in computer science, engineering, analytics, or another technical or analytical field\n", "hard"), [])
+        # holding one clearance while able to obtain a higher one is still "active clearance required"
+        self.assertEqual(labels("Requirements:\n• Must be a U.S. Citizen and possess a Secret Clearance with the ability to obtain and maintain a Top-Secret Clearance\n", "hard"),
+                         ["Needs an active security clearance"])
+        self.assertEqual(labels("Requirements:\n• Currently possesses and is able to maintain an active U.S. Top Secret security clearance\n", "hard"),
+                         ["Needs an active security clearance"])
+        self.assertEqual(labels("Requirements:\n• Eligible to obtain and maintain an active U.S. Top Secret security clearance\n", "hard"), [])
+        self.assertEqual(labels("Requirements:\n• Ability to obtain and maintain a TS/SCI clearance with polygraph\n", "hard"), [])
+        # "or related roles" loosens the title, not the industry; one gap is listed once, at its strongest
+        jd = "Requirements:\n• 7+ years in product management, program management, or related roles in aerospace/defense\n• Experience with DoD contracts\n"
+        self.assertEqual(labels(jd), ["Needs aerospace / defense programs experience"])
+        # production / manufacturing offered as one path of several: not a blocker
+        self.assertEqual(labels("Requirements:\n• 9+ years of program management of large-scale production, shipbuilding, or complex defense development programs\n", "hard"), [])
         # scoring: a hard gap caps below every high-fit queue threshold; soft gaps nudge
         hard = fr.assess("PM", "Requirements:\n• Active TS/SCI clearance\n")
         self.assertEqual(fr.adjust_score(95, hard), fr.HARD_CAP)
@@ -1113,6 +1130,64 @@ class TestGoldenQAAndPlumbing(unittest.TestCase):
         q = scrapers.sweep_queries(["Program Manager", "BizOps", "program manager", "Lean Six Sigma", "A", "B", "C"])
         self.assertEqual(q, ['("Program Manager" OR "BizOps" OR "Lean Six Sigma" OR "A" OR "B")', '("C")'])
         self.assertNotIn("Chief of Staff", taxonomy.DEFAULT_CONFIG["role_keywords"])
+
+    def test_source_health_pauses_only_lasting_failures(self):
+        import source_health as sh
+        from datetime import datetime, timedelta
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        path = os.path.join(tmp, "source_health.json")
+        t0 = datetime(2026, 12, 1, 10, 0)
+        scan = [{"source": "GH:gone", "status": "WARN", "error": "HTTP 404"},
+                {"source": "LV:slow", "status": "WARN", "error": "ReadTimeout: "},
+                {"source": "Sweep", "status": "PARTIAL", "error": "LinkedIn HTTP 429 (rate-limited): rest of this sweep ran on Indeed only"},
+                {"source": "GH:fine", "status": "OK", "count": 3}]
+        for i in range(3):
+            data = sh.record(scan, now=t0 + timedelta(days=i), path=path)
+        later = t0 + timedelta(days=3)
+        self.assertTrue(sh.should_skip("GH:gone", now=later, data=data))        # 404 three times: paused
+        self.assertFalse(sh.should_skip("LV:slow", now=later, data=data))       # timeouts never pause
+        self.assertFalse(sh.should_skip("Sweep", now=later, data=data))         # partial (rate limit) never pauses
+        self.assertFalse(sh.should_skip("GH:gone", now=t0 + timedelta(days=10), data=data))   # weekly retry
+        rows = {r["source"]: r for r in sh.summary(path=path, now=later)["rows"]}
+        self.assertEqual(rows["GH:gone"]["state"], "paused")
+        self.assertEqual(rows["LV:slow"]["state"], "persistent")
+        self.assertEqual(rows["Sweep"]["kind"], "rate_limited")
+        self.assertNotIn("GH:fine", rows)
+        # one success clears the record
+        sh.record([{"source": "GH:gone", "status": "OK", "count": 1}], now=t0 + timedelta(days=10), path=path)
+        self.assertNotIn("GH:gone", {r["source"] for r in sh.summary(path=path)["rows"]})
+        self.assertEqual(sh.classify("HTTP 403"), "blocked")
+        self.assertEqual(sh.classify("HTTP 503"), "server_error")
+
+    def test_sweep_reports_linkedin_rate_limit_and_falls_back_to_indeed(self):
+        import logging
+        import pandas as pd
+        import scrapers
+
+        calls, terms = [], []
+
+        def fake_scrape(**kw):
+            calls.append(list(kw["site_name"]))
+            terms.append(kw["search_term"])
+            if "linkedin" in kw["site_name"]:
+                logging.getLogger("JobSpy:LinkedIn").warning("LinkedIn response status code 429")
+            return pd.DataFrame([])
+
+        class Resp:
+            status_code, text = 200, ""
+
+        cfg = {"role_keywords": [f"K{i}" for i in range(12)], "lookback_hours": 24}
+        profile = {"id": "us_national", "name": "US", "primary_location": "United States"}
+        with patch.object(scrapers, "scrape_jobs", fake_scrape), patch.object(scrapers.httpx, "get", lambda *a, **k: Resp()), \
+                patch.object(scrapers, "SWEEP_PAUSE_S", 0):
+            res = scrapers._run_hub_jobspy_sweep(profile, cfg)
+        self.assertEqual(calls[0], ["indeed", "linkedin"])
+        self.assertTrue(all(c == ["indeed"] for c in calls[1:]), calls)   # circuit breaker after the first 429
+        self.assertTrue(any("429" in e for e in res.errors))
+        self.assertEqual(res.ok_responses, len(calls))
+        # employers whose careers API blocks us are searched by name first
+        self.assertEqual(terms[:2], ['"Microsoft" K0', '"Qualcomm" K0'])
 
 if __name__ == "__main__":
     unittest.main()

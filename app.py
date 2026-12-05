@@ -57,6 +57,11 @@ async def execute_snapshot(trigger_source: str = "Scheduled 10:00 AM", profile_i
         },
     }
     save_meta(meta)
+    try:
+        import source_health
+        source_health.record(health)
+    except Exception as e:
+        print(f"[source health] skipped: {e}")
 
     # Check the mailbox for replies to applications (read-only, background, at most every hour)
     try:
@@ -128,6 +133,15 @@ def api_get_state():
     importlib.reload(_db_mod)
     return {"jobs": _db_mod.list_jobs(), "meta": _db_mod.get_meta(), "config": _db_mod.get_config(),
             "portal_email": persona.portal_email()}
+
+@app.get("/api/source-health")
+def api_source_health():
+    """Failing sources across scans, with a plain-language reason and what (if anything) to do."""
+    import source_health
+    out = source_health.summary()
+    out["kinds"] = {k: {"title": t, "why": w} for k, (t, w) in source_health.KINDS.items()}
+    return out
+
 
 @app.post("/api/run")
 async def api_run_snapshot(payload: dict = Body(...)):

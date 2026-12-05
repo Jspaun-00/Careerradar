@@ -135,6 +135,9 @@ _US_STATE_TZ = {
 _COMMON_ACRONYMS = {"US", "USA", "U", "S", "UK", "EU", "AI", "ML", "IT", "HR", "PM", "TPM", "OR", "AND", "I", "A", "II", "III", "IV", "LLC", "INC", "CEO", "VP", "KPI", "KPIS", "OKR", "OKRS", "B2B", "B2C", "SAAS", "API", "APIS", "PST", "EST", "CST", "NYC", "SF", "LA", "DC", "TX", "CA", "NY", "WA", "CO",
                      "BI", "CS", "CX", "UX", "UI", "PMO", "QA", "QBR", "QBRS", "GTM", "ROI", "SOP", "SOPS", "SLA", "SLAS", "CRM", "P&L", "PNL"}
 _CORPUS_CACHE: Dict[str, Any] = {}
+# Acronyms that name a credential: "Do you have a PMP?" asks about the certificate, not the knowledge.
+_CREDENTIAL_ACRONYMS = {"PMP", "CAPM", "PGMP", "PFMP", "CSM", "CSPO", "PSM", "SAFE", "CISSP", "CISM", "CISA", "CPA", "CFA", "PE", "SHRM",
+                        "PHR", "SPHR", "CCNA", "CCNP", "CPIM", "CSCP", "CLSSBB", "LSSBB", "ITIL", "CRISC"}
 
 
 def _candidate_corpus(profile: Dict[str, Any]) -> str:
@@ -152,8 +155,33 @@ def _candidate_corpus(profile: Dict[str, Any]) -> str:
         except Exception:
             pass
         parts.append(str(persona.private("knowledge_bank_text") or ""))
+        for o in _skill_orbit():
+            parts.append(" ".join([str(o.get("area") or "")] + [str(a) for a in o.get("aliases") or []]))
         _CORPUS_CACHE.update(key=key, text=" ".join(parts).lower())
     return _CORPUS_CACHE["text"]
+
+
+def _skill_orbit() -> List[Dict[str, Any]]:
+    """Adjacent skills the candidate works with but that no job title names (persona_private.json "skill_orbit"):
+    [{"area": "SQL", "aliases": [...], "years": 3 or null, "certified": false}]. Experience questions treat them
+    as real experience; certification questions never do unless "certified" is true."""
+    o = persona.private("skill_orbit")
+    return [x for x in o if isinstance(x, dict)] if isinstance(o, list) else []
+
+
+def _orbit_entry(phrases: List[str]) -> Optional[Dict[str, Any]]:
+    for o in _skill_orbit():
+        names = [str(o.get("area") or "").lower()] + [str(a).lower() for a in o.get("aliases") or []]
+        if any(n and any(re.search(r"\b" + re.escape(n) + r"\b", p) or re.search(r"\b" + re.escape(p) + r"\b", n) for p in phrases) for n in names):
+            return o
+    return None
+
+
+def _certification_corpus(profile: Dict[str, Any]) -> str:
+    """Only credentials actually held: profile certifications plus orbit entries marked certified."""
+    parts = [json.dumps(profile.get("certifications") or [])]
+    parts += [" ".join([str(o.get("area") or "")] + [str(a) for a in o.get("aliases") or []]) for o in _skill_orbit() if o.get("certified") is True]
+    return " ".join(parts).lower()
 
 
 _EXP_GENERIC = {"technology", "technologies", "operations", "management", "development", "engineering", "systems", "tools", "and", "the", "of"}
@@ -187,6 +215,10 @@ def _experience_bracket(area: str, options: List[str], profile: Dict[str, Any]) 
     titles = re.sub(r"\bmanager\b", "management", titles)
     in_titles = any(p in titles for p in phrases)
     in_record = any(re.search(r"\b" + re.escape(p) + r"\b", corpus) for p in phrases)
+    orbit = _orbit_entry(phrases) if not in_titles else None
+    if orbit and isinstance(orbit.get("years"), (int, float)) and orbit["years"] > 0:
+        fitting = [o for b, o in graded if b <= float(orbit["years"])]
+        return fitting[-1] if fitting else graded[0][1]
     if in_titles:
         return graded[-1][1]
     if in_record:
@@ -2398,12 +2430,16 @@ class QuestionEngine:
                     cur_title = str((curr or {}).get("title") or "").lower()
                     ans = "Yes" if m_role.group(1).strip() in cur_title else "No"
                 # "Do you have GRC / TPRM / SOX experience?": named acronyms must appear somewhere in the candidate's record
-                elif re.search(r"\b(?:experience|familiar|knowledge|background|exposure|worked with|used|certifi\w*|certified|licen[sc]\w*|credential)\b", short_low) and not re.search(
+                elif (re.search(r"\b(?:experience|familiar|knowledge|background|exposure|worked with|used|certifi\w*|certified|licen[sc]\w*|credential)\b", short_low)
+                      or any(a in _CREDENTIAL_ACRONYMS for a in re.findall(r"\b[A-Z][A-Za-z]{1,5}\b", clean_label) if a.upper() == a or a == "PgMP")) and not re.search(
                     r"\bor\s+(?![A-Z]{2})[A-Za-z]{3,}", clean_label
                 ):
                     acronyms = [a for a in re.findall(r"\b[A-Z][A-Z0-9&]{1,6}\b", clean_label) if a not in _COMMON_ACRONYMS]
                     if acronyms:
-                        corpus = _candidate_corpus(self.profile)
+                        is_cred_q = bool(re.search(r"\b(?:certifi\w*|certified|licen[sc]\w*|credential\w*)\b", short_low)) or (
+                            any(a.upper() in _CREDENTIAL_ACRONYMS for a in acronyms)
+                            and not re.search(r"\b(?:experience|familiar|knowledge|exposure|background|understanding)\b", short_low))
+                        corpus = _certification_corpus(self.profile) if is_cred_q else _candidate_corpus(self.profile)
                         def _known(a: str) -> bool:
                             if re.search(r"\b" + re.escape(a.lower()) + r"\b", corpus):
                                 return True

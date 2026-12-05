@@ -972,5 +972,23 @@ class TestGoldenQAAndPlumbing(unittest.TestCase):
         if p["work_preferences"].get("is_us_citizen"):
             self.assertEqual(ask("EXPORT COMPLIANCE", "select", ["I am currently a “U.S. Person”", 'I am not a “U.S. Person"']), "I am currently a “U.S. Person”")
 
+    # --- 32. Skill orbit: adjacent skills count as experience, never as a credential ---
+    def test_skill_orbit(self):
+        import question_engine as qe_mod
+        orbit = [{"area": "Zorbix", "aliases": ["zorbix analytics"], "years": 3, "certified": False},
+                 {"area": "PMP", "aliases": ["pmbok"], "years": None, "certified": False}]
+        qe_mod._CORPUS_CACHE.clear()
+        try:
+            with patch.object(qe_mod, "_skill_orbit", return_value=orbit):
+                yn = ["Yes", "No"]
+                br = ["No Prior Experience", "Less than 1 Year", "1-3 Years", "3-5 Years", "5+ Years"]
+                ask = lambda q, o: self.qe.answer_question(q, "select", o, "Acme", "PM", True)
+                self.assertEqual(ask("Tell us how much experience you have working with Zorbix*", br), "3-5 Years")
+                self.assertEqual(ask("Do you have PMP knowledge or experience?", yn), "Yes")
+                self.assertEqual(ask("Are you PMP certified?", yn), "No")
+                self.assertEqual(ask("Do you have a PMP?", yn), "No")
+        finally:
+            qe_mod._CORPUS_CACHE.clear()
+
 if __name__ == "__main__":
     unittest.main()

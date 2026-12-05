@@ -36,7 +36,18 @@ FORBIDDEN_OUTPUT_TOKENS = (
 
 def candidate_facts_compact() -> str:
     """Candidate facts for LLM prompts, with the start date computed fresh (never a stale literal)."""
-    return persona.text("llm_candidate_facts_template", start_date=earliest_start_date())
+    facts = persona.text("llm_candidate_facts_template", start_date=earliest_start_date())
+    orbit = persona.private("skill_orbit")
+    if isinstance(orbit, list) and orbit:
+        items = []
+        for o in orbit:
+            if isinstance(o, dict) and o.get("area"):
+                yrs = f" (~{o['years']} yrs)" if isinstance(o.get("years"), (int, float)) and o["years"] > 0 else ""
+                items.append(f"{o['area']}{yrs}")
+        certs = [str(o["area"]) for o in orbit if isinstance(o, dict) and o.get("certified") is True]
+        facts += ("\nAlso works with (adjacent experience, answer experience questions as Yes): " + ", ".join(items) + "."
+                  + ("" if certs else " Holds no certification for these unless listed in certifications."))
+    return facts
 
 
 def ensure_ollama_running() -> bool:

@@ -59,5 +59,16 @@
     "<your text here>",
     "<your text here>"
   ],
-  "llm_story_match_hints": "<optional hints mapping question topics to your story ids; end with a newline>"
+  "llm_story_match_hints": "<optional hints mapping question topics to your story ids; end with a newline>",
+  "skill_orbit": [
+    {
+      "area": "<skill>",
+      "aliases": [
+        "<alias>"
+      ],
+      "years": null,
+      "certified": false,
+      "basis": "<where you used it>"
+    }
+  ]
 }

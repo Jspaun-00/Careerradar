@@ -695,14 +695,13 @@ def normalize_company(raw_name: str):
 
 # Direct Multi-ATS Endpoints Across Seattle, Denver, Portland, Austin, & National Tech Leaders
 ATS_TARGETS = {
-    "eightfold": [
-        {"name": "Microsoft", "host": "apply.careers.microsoft.com", "domain": "microsoft.com"},
-        {"name": "Starbucks", "host": "starbucks.eightfold.ai", "domain": "starbucks.com"},
-        {"name": "Qualcomm", "host": "qualcomm.eightfold.ai", "domain": "qualcomm.com"}
+    "eightfold": [  # off: Eightfold's /api/apply/v2 returns 403 since Dec 2026; their PCSX API needs a browser session
+        # {"name": "Microsoft", "host": "apply.careers.microsoft.com", "domain": "microsoft.com"},
+        # {"name": "Starbucks", "host": "starbucks.eightfold.ai", "domain": "starbucks.com"},
+        # {"name": "Qualcomm", "host": "qualcomm.eightfold.ai", "domain": "qualcomm.com"}
     ],
     "greenhouse": [
         "abbyy",
-        "abnormalsecurity",
         "adyen",
         "affirm",
         "airtable",
@@ -855,7 +854,6 @@ ATS_TARGETS = {
         "tripactions",
         "twilio",
         "typeform",
-        "udemy",
         "upgrade",
         "uplift",
         "upstart",
@@ -886,7 +884,6 @@ ATS_TARGETS = {
         "houzz",
         "jumpcloud",
         "kpmg",
-        "kraken",
         "lever",
         "nielsen",
         "noodle",
@@ -910,6 +907,8 @@ ATS_TARGETS = {
         "zoox"
 ],
     "ashby": [
+        "payward",  # Kraken (moved from Lever)
+        "kraken.com",  # Kraken Pro
         "airbyte",
         "alchemy",
         "amplitude",
@@ -919,7 +918,6 @@ ATS_TARGETS = {
         "ashby",
         "astronomer",
         "attio",
-        "axiom",
         "baseten",
         "benchling",
         "benchsci",
@@ -941,7 +939,6 @@ ATS_TARGETS = {
         "credal",
         "crusoe",
         "cube",
-        "cursor",
         "d-matrix",
         "decagon",
         "deel",
@@ -989,7 +986,6 @@ ATS_TARGETS = {
         "neon",
         "neptune",
         "notion",
-        "noyo",
         "ollama",
         "omni",
         "openai",

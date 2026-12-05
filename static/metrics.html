@@ -334,7 +334,7 @@
     const tip = tooltip(container);
     days.forEach((d, i) => {
       const cx = padL + band * i + band / 2;
-      if (i % every === 0 || i === days.length - 1) svg.appendChild(sv("text", { class: "axis", x: cx, y: H - 6, "text-anchor": "middle" }, shortDay(d)));
+      if ((days.length - 1 - i) % every === 0) svg.appendChild(sv("text", { class: "axis", x: cx, y: H - 6, "text-anchor": "middle" }, shortDay(d)));
       const g = sv("g", { class: "col", tabindex: 0, "aria-label": `${longDay(d)}: ` + series.map(s => `${s.values[i]} ${s.name}`).join(", ") });
       g.appendChild(sv("rect", { class: "hit", x: padL + band * i, y: padT, width: band, height: plotH }));
       let base = padT + plotH;

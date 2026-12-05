@@ -485,6 +485,24 @@ class QuestionEngine:
         field_name: str = "",
         description: str = ""
     ) -> Optional[str]:
+        """Answers one form question and logs (full label, answer, source) for the run's audit trail."""
+        ans = self._answer_question_impl(label, field_type, options, company, job_title, required, field_name, description)
+        log = self.__dict__.setdefault("answer_log", [])
+        log.append({"label": label or "", "answer": ans, "source": getattr(self, "_last_answer_source", "")})
+        del log[:-400]
+        return ans
+
+    def _answer_question_impl(
+        self,
+        label: str,
+        field_type: str = "text",
+        options: Optional[List[str]] = None,
+        company: str = "",
+        job_title: str = "",
+        required: bool = False,
+        field_name: str = "",
+        description: str = ""
+    ) -> Optional[str]:
         """
         Determines the appropriate value to fill for any form question.
         """
@@ -2227,6 +2245,7 @@ class QuestionEngine:
                 field_type=field_type
             )
             if essay_ans is not None:
+                self._last_answer_source = "essay"
                 return essay_ans
             if not required and (field_type == "textarea" or is_positive_exp_followup):
                 return ""
@@ -2240,6 +2259,7 @@ class QuestionEngine:
                 entry = learned_map[mem_key]
                 saved = self._sanitize_outbound_answer(entry.get("answer", ""))
                 if saved and entry.get("field_type") != "textarea" and len(saved) <= 80:
+                    self._last_answer_source = "memory"
                     return self.match_option(saved, options) if options else saved
 
         # --- 16. Layer 2 Local Ollama Smart Question & Option Parser (qwen2.5:3b) + Safe Fallbacks ---
@@ -2297,7 +2317,10 @@ class QuestionEngine:
             yn = self.match_option("Yes", options) if options else "Yes"
             if yn:
                 return yn
-            return options[0] if options else "Yes"
+            # No rule, no model answer, no Yes option: leave it for a human (the filler reports it and notifies)
+            # instead of guessing the first option.
+            self._last_answer_source = "needs_human"
+            return ""
 
         if required and not is_discrete_field:
             if field_type == "number" or "how many" in low:

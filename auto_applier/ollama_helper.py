@@ -233,6 +233,11 @@ def ask_ollama_question_fallback(
     return QuestionEngine._clean_natural_english(scrub_prompt_injection(ans))
 
 
+PAGE_LIMIT_RE = re.compile(r"limit the number of applications|reached (?:this|the|your) (?:application )?limit|maximum number of applications|too many applications")
+PAGE_CLOSED_RE = re.compile(r"no longer accepting applications|position has been filled|this (?:job|position|posting|role) (?:is )?(?:no longer available|has (?:been )?closed|is closed)|job (?:posting )?(?:has )?expired")
+OPT_IN_RE = re.compile(r"text message|\bsms\b|whatsapp|newsletter|marketing (?:email|communication|message)|talent community|job alerts?\b", re.I)
+
+
 def heal_unfilled_or_error_fields_with_vision(
     page: Any,
     company: str,
@@ -253,6 +258,20 @@ def heal_unfilled_or_error_fields_with_vision(
        only when Layer 1 has no rule for that label.
     """
     if not ensure_ollama_running():
+        return 0
+
+    # Page-level messages are not form fields: an employer application cap or a closed posting cannot be "filled".
+    try:
+        body_low = (page.locator("body").inner_text(timeout=2000) or "").lower()
+    except Exception:
+        body_low = ""
+    if PAGE_LIMIT_RE.search(body_low):
+        report["status"] = "application_limit_reached"
+        report.setdefault("errors", []).append("Employer application limit reached for this company; not submitted.")
+        return 0
+    if PAGE_CLOSED_RE.search(body_low):
+        report["status"] = "closed_or_expired"
+        report.setdefault("errors", []).append("Posting is closed or no longer accepting applications.")
         return 0
 
     try:
@@ -646,6 +665,9 @@ def heal_unfilled_or_error_fields_with_vision(
 
         if not _validate_fallback_value(inferred_q, effective_ftype, final_val, options=bf.get("options"), field_name=bf.get("id") or bf.get("name") or ""):
             continue
+        # Never opt the candidate in to marketing / SMS / WhatsApp from the vision fallback.
+        if OPT_IN_RE.search(inferred_q or ""):
+            continue
 
         sel = f"[data-agy-heal-key='{bf['healKey']}']"
         try:
@@ -660,12 +682,7 @@ def heal_unfilled_or_error_fields_with_vision(
                     }""")
                     valid_opts = [o for o in opts if o.strip().lower() not in ("select one", "select an option", "--", "choose one", "–select–", "-select-")]
                     ans_wd = qe.answer_question(inferred_q, "select", valid_opts or opts, company, job_title, required=True) or final_val
-                    best_idx = healer._pick_best_option_index(opts, ans_wd) if opts else None
-                    if best_idx is None and opts:
-                        for i_o, o_txt in enumerate(opts):
-                            if o_txt.strip().lower() not in ("select one", "select an option", "–select–", "-select-"):
-                                best_idx = i_o
-                                break
+                    best_idx = healer._pick_best_option_index(opts, ans_wd) if opts else None  # no match: leave it for a human
                     if best_idx is not None:
                         opt_loc = page.locator("li[role='option']:not([aria-disabled='true']), div[role='option']:not([aria-disabled='true']), .fab-MenuOption").nth(best_idx)
                         if opt_loc.count() > 0:
@@ -756,7 +773,9 @@ def heal_unfilled_or_error_fields_with_vision(
                                 company=company,
                                 job_title=job_title,
                             )
-                            matched_opt = ol_opt if (ol_opt and ol_opt in bf["options"]) else bf["options"][0]
+                            matched_opt = ol_opt if (ol_opt and ol_opt in bf["options"]) else None
+                if not matched_opt or matched_opt not in bf["options"]:
+                    continue  # no confident option: leave it for a human rather than picking the first one
                 page.locator(sel).first.select_option(label=matched_opt, timeout=2500)
                 healed_count += 1
                 report["fields_filled"].append({

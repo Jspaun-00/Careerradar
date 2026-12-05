@@ -267,6 +267,43 @@ def _notify_needs_human(report, max_wait_sec: int) -> None:
         pass
 
 
+_SOURCE_NAMES = {
+    "deterministic": "rule", "memory": "memory", "ollama_fallback": "ollama", "fallback_guess": "guess",
+    "needs_human": "needs_human", "essay": "essay", "human": "human",
+}
+
+
+def _norm_label(text: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"[*✱]", "", str(text or ""))).strip().lower()
+
+
+def annotate_answer_sources(report: Dict[str, Any], answer_log: List[Dict[str, Any]]) -> None:
+    """Adds 'source' (rule / memory / ollama / guess / essay / vision / human / profile) and the full, untruncated
+    'question' to every filled field, so a run can be audited without guessing where an answer came from."""
+    logs = [(_norm_label(e.get("label")), e) for e in (answer_log or []) if e.get("label")]
+    human = {_norm_label(h.get("label"))[:60] for h in report.get("human_edits") or []}
+    for f in report.get("fields_filled") or []:
+        raw = str(f.get("label") or "")
+        vision = raw.startswith("[Ollama Vision Healed]")
+        key = _norm_label(raw.replace("[Ollama Vision Healed]", ""))
+        hit = None
+        if len(key) >= 3:
+            for lbl, e in reversed(logs):
+                if lbl == key or lbl.startswith(key):
+                    hit = e
+                    break
+        if hit and len(hit["label"]) > len(raw):
+            f["question"] = hit["label"]
+        if key[:60] in human:
+            f["source"] = "human"
+        elif vision:
+            f["source"] = "vision"
+        elif hit:
+            f["source"] = _SOURCE_NAMES.get(hit.get("source") or "", hit.get("source") or "rule")
+        else:
+            f["source"] = "profile"
+
+
 def _browser_channel() -> str:
     try:
         from email_code_fetcher import _load_env_vars
@@ -496,6 +533,10 @@ class AutoApplierEngine:
                         pass
 
         report["duration_sec"] = round(time.time() - start_ts, 2)
+        try:
+            annotate_answer_sources(report, getattr(self.qe, "answer_log", []))
+        except Exception:
+            pass
         self._append_run_history(report)
         if report.get("status") == "submitted":
             try:
@@ -1113,7 +1154,8 @@ class AutoApplierEngine:
                                 except Exception:
                                     pass
                         if not matched_opt or matched_opt not in s_opts:
-                            matched_opt = s_opts[0]
+                            report.setdefault("fields_skipped", []).append({"field": s_name, "label": s_lbl, "required": True, "reason": "no confident option"})
+                            continue
                         try:
                             page.locator(f"select[name='{s_name}']").first.select_option(label=matched_opt, timeout=2000)
                             filled_lever_names.add(s_name)
@@ -1941,7 +1983,7 @@ class AutoApplierEngine:
                     if bi is not None and 0 <= bi < len(rg["options"]):
                         target_item = rg["options"][bi]
                 if not target_item:
-                    target_item = next((o for o in rg["options"] if ans.lower() in o["optLabel"].lower()), rg["options"][0])
+                    target_item = next((o for o in rg["options"] if ans.lower() in o["optLabel"].lower()), None)  # no match: leave for a human
                 if target_item:
                     r_key = target_item["rKey"]
                     click_res = page.evaluate("""(rKey) => {
@@ -2024,7 +2066,10 @@ class AutoApplierEngine:
                     matched_opt = self.qe.match_option(ans, sf["options"]) or ans
                     if sf["options"] and matched_opt not in sf["options"]:
                         bi = self.healer._pick_best_option_index(sf["options"], ans)
-                        matched_opt = sf["options"][bi] if (bi is not None and 0 <= bi < len(sf["options"])) else sf["options"][0]
+                        matched_opt = sf["options"][bi] if (bi is not None and 0 <= bi < len(sf["options"])) else None
+                    if not matched_opt:
+                        report.setdefault("fields_skipped", []).append({"field": sf["name"], "label": lbl_s, "required": True, "reason": "no confident option"})
+                        continue
                     loc.select_option(label=matched_opt, timeout=2000)
                     report["fields_filled"].append({"field": sf["name"], "label": lbl_s[:80], "value": matched_opt, "type": "select"})
                 elif sf["role"] == "combobox":
@@ -2542,6 +2587,7 @@ class AutoApplierEngine:
         self.qe._last_answer_source = "human"
         try:
             for he in (human_edits or []):
+                report.setdefault("human_edits", []).append({"label": he.get("label", ""), "value": he.get("value", "")})
                 try:
                     self.qe.record_learned_answer(
                         label=he.get("label", ""),

@@ -885,5 +885,32 @@ class TestGoldenQAAndPlumbing(unittest.TestCase):
         self.assertEqual(merged["workday"][0]["name"], "Cisco")
         self.assertNotEqual(os.path.dirname(discovered_targets.PATH), os.path.dirname(os.path.abspath(discovered_targets.__file__)))
 
+    # --- 27. No first-option guesses; vision guards; every filled field carries its answer source and full question ---
+    def test_no_first_option_guess_and_answer_sources(self):
+        import ollama_helper as oh
+        import playwright_fillers as pf
+        opts = ["Purple", "Orange", "Teal"]
+        ans = self.qe.answer_question("Which colour best describes your workstyle?", field_type="select", options=opts,
+                                      company="Acme", job_title="PM", required=True)
+        self.assertEqual(ans, "")
+        self.assertEqual(self.qe._last_answer_source, "needs_human")
+        self.assertEqual(self.qe.answer_log[-1]["source"], "needs_human")
+        self.assertTrue(oh.PAGE_LIMIT_RE.search("to ensure a fair process, we limit the number of applications"))
+        self.assertTrue(oh.PAGE_CLOSED_RE.search("this position is no longer accepting applications"))
+        self.assertTrue(oh.OPT_IN_RE.search("Would you like to receive mobile text message updates?"))
+        long_q = "Will you now or in the future require sponsorship for an employment visa in order to work in the United States?"
+        self.qe.answer_question(long_q, field_type="select", options=["Yes", "No"], company="Acme", job_title="PM", required=True)
+        report = {"fields_filled": [
+            {"label": long_q[:80], "value": "No"},
+            {"label": "[Ollama Vision Healed] Pronouns", "value": "He/Him"},
+            {"label": "First Name", "value": "x"},
+        ], "human_edits": []}
+        pf.annotate_answer_sources(report, self.qe.answer_log)
+        first, vision, name = report["fields_filled"]
+        self.assertEqual(first["source"], "rule")
+        self.assertEqual(first["question"], long_q)
+        self.assertEqual(vision["source"], "vision")
+        self.assertIn(name["source"], ("rule", "profile"))
+
 if __name__ == "__main__":
     unittest.main()

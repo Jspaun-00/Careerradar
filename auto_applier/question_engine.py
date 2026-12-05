@@ -704,7 +704,10 @@ class QuestionEngine:
             return self.match_option(prefs.get("ai_policy_acknowledgement") or "Yes", options)
         if yn and re.search(r"were you referred .{0,80}\b(?:senior leader|decision.maker|government official|client)\b", low):
             return self.match_option("No", options)
-        m = re.match(r"^are you (?:currently )?(?:an? )?(.+?) (?:employee|team member)$", sl)
+        # "Are you currently a Starbucks partner (employee)?" / "...an employee of Starbucks?": a named company that
+        # isn't the current employer is always No
+        m = (re.match(r"^are you (?:currently )?(?:an? )?(.+?) (?:employee|team member|partner|associate)(?: \((?:employee|team member)\))?$", sl)
+             or re.match(r"^are you (?:currently )?an? (?:employee|team member|partner) (?:of|at|with) (.+)$", sl))
         if yn and m and curr.get("company") and not company_matches(m.group(1), [curr["company"]]):
             return self.match_option("No", options)
         return None

@@ -370,6 +370,12 @@ class AutoApplierEngine:
             if custom_resume_path and os.path.exists(custom_resume_path)
             else resolve_resume_pdf(company, job_title)
         )
+        # Drafts only (fill, never submit): with no company-tailored resume yet, attach the general base resume.
+        # The user chose this on 5 Dec 2026; a real submission still requires the tailored one.
+        if not resume_path and self.dry_run:
+            base_resume = os.path.join(BASE_DIR, "base_resumes", "Jeremy Spaunhurst Resume.pdf")
+            if os.path.exists(base_resume):
+                resume_path, resume_source = base_resume, "base_resume (draft only)"
 
         report: Dict[str, Any] = {
             "timestamp": datetime.now().isoformat(),

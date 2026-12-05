@@ -167,6 +167,36 @@ def pick_option(page, loc, text: str, pattern: str) -> bool:
     return False
 
 
+def google_signup(run: Run, email: str, wait_s: int = 300) -> str:
+    """'Sign up using Google': pick the user's account in Google's chooser. Google's own password / 2-step pages
+    are left to the user in the visible window; this waits for them and never types a Google password."""
+    page = run.page
+    box = auth_box(page)
+    run.click_text(["Sign up using Google"], scope=box)
+    deadline, told = time.time() + wait_s, False
+    while time.time() < deadline:
+        page.wait_for_timeout(2500)
+        pages = [pg for pg in page.context.pages if not pg.is_closed()]
+        google = next((pg for pg in pages if "accounts.google.com" in pg.url), None)
+        if google:
+            chooser = google.locator(f"[data-identifier='{email}'], [data-email='{email}']")
+            if chooser.count() and chooser.first.is_visible():
+                chooser.first.click()
+                continue
+            consent = google.get_by_role("button", name=re.compile(r"^(continue|allow)$", re.I))
+            if consent.count() and consent.first.is_visible() and "consent" in google.url:
+                consent.first.click()
+                continue
+            if not told:
+                print(f"[{run.site}] Google is asking you to sign in: please finish it in the open Chrome window "
+                      f"(waiting up to {wait_s // 60} min)")
+                told = True
+            continue
+        if auth_box(page) is None and "careers" in page.url:
+            return "signed_in"
+    return "google_signin_not_finished"
+
+
 def authenticate(run: Run, contact: Dict, password: str, mode: str = "create") -> str:
     """Drives the candidate sign-up / sign-in box. Returns 'signed_in', 'exists', or a reason it stopped."""
     page = run.page
@@ -180,10 +210,14 @@ def authenticate(run: Run, contact: Dict, password: str, mode: str = "create") -
             return "signed_in"
         info = run.snap("auth step")
         run.wait_for_challenge()
-        if any(re.search(r"already (exists|registered|have an account)|account exists", e, re.I) for e in info["errors"]):
+        if any(re.search(r"account (?:already )?exists|already registered|email is already", e, re.I) for e in info["errors"]):
             return "exists"
         if any(re.search(r"incorrect|invalid password|wrong password", e, re.I) for e in info["errors"]):
             return "password_rejected"
+        # sign-up offered only through an identity provider (Microsoft careers): use the user's Google account
+        if (mode == "create" and not any(f["type"] in ("email", "password", "text") for f in info["fields"])
+                and any(re.match(r"sign up using google", b, re.I) for b in info["buttons"])):
+            return google_signup(run, contact["email"])
         step_started = time.time()
         box = auth_box(page)
         if box is None:
@@ -214,7 +248,12 @@ def authenticate(run: Run, contact: Dict, password: str, mode: str = "create") -
                         loc.check()
                 elif "country" in lab and (not meta["value"] or any("country" in e.lower() for e in info["errors"])):
                     pick_option(page, loc, "United States", r"^\s*United States( of America)?\s*$")
-                elif typ in ("hidden", "radio") or meta["value"]:
+                elif typ == "radio":
+                    # Microsoft "AI-insights visibility": the user chose "Yes, allow" (5 Dec 2026)
+                    if re.match(r"\s*yes,? allow .*recruit", lab) and not meta["checked"]:
+                        loc.check(force=True)
+                    continue
+                elif typ == "hidden" or meta["value"]:
                     continue
                 elif typ == "email" or "email" in lab:
                     loc.fill(contact["email"])

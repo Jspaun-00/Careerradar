@@ -1146,6 +1146,13 @@ class TestGoldenQAAndPlumbing(unittest.TestCase):
         self.assertEqual(q, ['("Program Manager" OR "BizOps" OR "Lean Six Sigma" OR "A" OR "B")', '("C")'])
         self.assertNotIn("Chief of Staff", taxonomy.DEFAULT_CONFIG["role_keywords"])
 
+    def test_named_company_employee_questions(self):
+        # Starbucks application (Eightfold): a company that isn't the current employer is always "No"
+        for q in ("Are you currently a Starbucks partner (employee)?", "Are you currently an employee of Starbucks?",
+                  "Are you a current Starbucks partner?"):
+            self.assertEqual(self.qe.answer_question(q, "select", ["Yes", "No"], company="Starbucks", required=True), "No", q)
+        self.assertEqual(self.qe.answer_question("Are you currently employed?", "select", ["Yes", "No"], required=True), "Yes")
+
     def test_source_health_pauses_only_lasting_failures(self):
         import source_health as sh
         from datetime import datetime, timedelta

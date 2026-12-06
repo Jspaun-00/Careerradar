@@ -48,6 +48,9 @@ def detect_ats_type(url: str, ats_label: str = "") -> str:
         return "smartrecruiters"
     if "myworkdayjobs.com" in u or "myworkdaysite.com" in u or "workday" in a:
         return "workday"
+    import eightfold_filler
+    if eightfold_filler.is_eightfold_url(url) or "eightfold" in a:
+        return "eightfold"
     if "workable.com" in u:
         return "workable"
     if "bamboohr.com" in u:
@@ -472,6 +475,9 @@ class AutoApplierEngine:
                     self.workday.fill_workday(page, url, company, job_title, resume_path, report, dry_run=self.dry_run)
                 elif ats == "smartrecruiters":
                     self._fill_smartrecruiters(page, url, company, job_title, resume_path, report)
+                elif ats == "eightfold":
+                    import eightfold_filler
+                    eightfold_filler.fill_eightfold(page, url, company, job_title, resume_path, report, self.qe)
                 elif ats in ("workable", "bamboohr"):
                     self._fill_generic_ats(page, url, ats, company, job_title, resume_path, report)
                 # Umbrella 2: Sandboxed Universal Guest-Form Filler (Pinpoint, BreezyHR, JazzHR, Paylocity, Dover, Recruitee, Rippling, Guest Forms)
@@ -485,7 +491,12 @@ class AutoApplierEngine:
                 # Live submit attempt if applicable
                 if report["status"] in ("staged_ready", "submitted", "pending", "skipped_cover_letter_required"):
                     if not self.dry_run and ats != "workday" and report["status"] != "skipped_cover_letter_required":
-                        self._attempt_live_submit(page, report)
+                        if ats == "eightfold":
+                            import eightfold_filler
+                            # only the form's own "Submit application" button, never another submit-type control
+                            self._attempt_live_submit(page, report, submit_locator=eightfold_filler.submit_button(page))
+                        else:
+                            self._attempt_live_submit(page, report)
 
                 # Visual verification highlight & full-page screenshot (ALWAYS captured, even on validation errors)
                 if not page.is_closed():
@@ -2470,7 +2481,7 @@ class AutoApplierEngine:
 
         report["status"] = "staged_ready"
 
-    def _attempt_live_submit(self, page: Page, report: Dict[str, Any]) -> None:
+    def _attempt_live_submit(self, page: Page, report: Dict[str, Any], submit_locator=None) -> None:
         """
         Submits the populated form in the browser window when dry_run=False.
         Ignores passive corner badges (e.g. 256x60 reCAPTCHA v3 anchor) and only
@@ -2493,7 +2504,7 @@ class AutoApplierEngine:
                 self._wait_for_human_or_confirmation(page, report, max_wait_sec=120)
             return
 
-        submit_btn = page.locator(
+        submit_btn = submit_locator if submit_locator is not None else page.locator(
             "button.ashby-application-form-submit-button, "
             "button#submit_app, "
             "[data-test='footer-submit'], "

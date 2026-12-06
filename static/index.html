@@ -1416,6 +1416,7 @@
         u.includes("dover.com") ||
         u.includes("recruitee.com") ||
         u.includes("personio.") ||
+        isEightfoldJob(j) ||
         a.includes("greenhouse") ||
         a.includes("lever") ||
         a.includes("ashby") ||
@@ -1423,6 +1424,13 @@
         a.includes("smartrecruiters") ||
         a.includes("easy apply")
       );
+    }
+
+    // Eightfold careers portals (Starbucks, Qualcomm, Microsoft): the applier signs in with the saved portal login
+    function isEightfoldJob(j) {
+      const u = ((j && j.url) || "").toLowerCase();
+      const a = ((j && j.ats) || "").toLowerCase();
+      return a.includes("eightfold") || /:\/\/(apply\.starbucks\.com|apply\.careers\.microsoft\.com|careers\.qualcomm\.com|[a-z0-9-]+\.eightfold\.ai)\//.test(u);
     }
 
     function isWorkdayJob(j) {
@@ -1461,6 +1469,7 @@
       else if (u.includes("icims.com")) detected = "iCIMS";
       else if (u.includes("ultipro.com") || u.includes("ukg.net")) detected = "UKG";
       else if (u.includes("dayforcehcm.com")) detected = "Dayforce";
+      else if (isEightfoldJob(j)) detected = "Eightfold";
       if (detected && !a.includes(detected.toLowerCase())) {
         return `${detected} · ${rawAts}`;
       }

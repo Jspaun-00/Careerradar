@@ -1205,6 +1205,40 @@ class TestGoldenQAAndPlumbing(unittest.TestCase):
         loc = scrapers._workable_location({"telecommuting": True, "locations": [{"city": "Hillsboro", "region": "Oregon", "country": "United States"}]})
         self.assertEqual(loc, "Remote, Hillsboro, Oregon, United States")
 
+    def test_eightfold_jobs_route_to_the_eightfold_filler(self):
+        import eightfold_filler as ef_fill
+        import playwright_fillers as pf
+        job = "https://apply.starbucks.com/careers/job/481082193981?hl=en&domain=starbucks.com"
+        self.assertTrue(ef_fill.is_eightfold_url(job))
+        self.assertEqual(ef_fill.apply_url(job), "https://apply.starbucks.com/careers/apply?pid=481082193981")
+        self.assertEqual(ef_fill.apply_url("https://starbucks.eightfold.ai/careers/apply?pid=42"), "https://starbucks.eightfold.ai/careers/apply?pid=42")
+        self.assertEqual(ef_fill.apply_url("https://apply.careers.microsoft.com/careers/job/1970393557076489"),
+                         "https://apply.careers.microsoft.com/careers/apply?pid=1970393557076489")
+        self.assertIsNone(ef_fill.apply_url("https://apply.starbucks.com/careers"))
+        self.assertEqual(pf.detect_ats_type(job), "eightfold")
+        self.assertNotEqual(pf.detect_ats_type("https://job-boards.greenhouse.io/acme/jobs/1"), "eightfold")
+        self.assertEqual(discovered_targets.direct_ats_label(job, "Indeed"), "Eightfold Direct")
+        self.assertTrue(ef_fill.SUBMIT_NAME.match("Submit application"))
+        self.assertFalse(ef_fill.SUBMIT_NAME.match("Submit"))
+
+    def test_board_discovery_queries_and_provider_order(self):
+        import discover_new_ats as dna
+        cfg = {"role_keywords": [f"K{i}" for i in range(8)],
+               "profiles": [{"id": "seattle_wa", "primary_location": "Seattle, WA"},
+                            {"id": "us_national", "primary_location": "United States"},
+                            {"id": "off", "enabled": False, "primary_location": "Boston, MA"}]}
+        qs = dna.build_queries(cfg, 100)
+        self.assertEqual(len(qs), 2 * len(dna.SITES))            # 2 keyword groups x every board host
+        self.assertEqual([a for a, _ in qs[:len(dna.SITES)]], [a for _, a in dna.SITES])  # every host before any repeats
+        self.assertIn('("Seattle" OR "Remote")', qs[0][1])
+        self.assertNotIn("Boston", qs[0][1])
+        self.assertEqual(len(dna.build_queries(cfg, 3)), 3)
+        with patch.dict(os.environ, {"SERPER_API_KEY": "a", "SERPAPI_API_KEY": "b"}):
+            self.assertEqual(dna.pick_provider("auto"), ("serper", "a"))
+            self.assertEqual(dna.pick_provider("serpapi"), ("serpapi", "b"))
+        with patch.dict(os.environ, {"SERPER_API_KEY": "", "SERPAPI_API_KEY": "b"}):
+            self.assertEqual(dna.pick_provider("auto"), ("serpapi", "b"))
+
     def test_source_health_pauses_only_lasting_failures(self):
         import source_health as sh
         from datetime import datetime, timedelta

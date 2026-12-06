@@ -62,6 +62,7 @@ _DIRECT_LABELS = (
     (re.compile(r"myworkdayjobs\.com|myworkdaysite\.com", re.I), "Workday Direct"),
     (re.compile(r"amazon\.jobs/", re.I), "Amazon Direct"),
     (re.compile(r"apply\.workable\.com/", re.I), "Workable Direct"),
+    (re.compile(r"//(?:apply\.starbucks\.com|apply\.careers\.microsoft\.com|careers\.qualcomm\.com|[a-z0-9-]+\.eightfold\.ai)/", re.I), "Eightfold Direct"),
     (re.compile(r"[a-z0-9-]+\.recruitee\.com/", re.I), "Recruitee Direct"),
 )
 

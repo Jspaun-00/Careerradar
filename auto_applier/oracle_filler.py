@@ -26,35 +26,7 @@ def code_senders(company: str) -> List[str]:
     words = [w for w in re.findall(r"[a-z0-9]+", (company or "").lower()) if len(w) > 3 and w not in _GENERIC_WORDS]
     return CODE_SENDERS + words[:3] + (["".join(words[:2])] if len(words) > 1 else [])
 MAX_STEPS = 8
-# Each email entry makes the employer send a code email. At most one sign-in per site per day, ever.
-import json as _json
-import os as _os
-SIGNIN_LOG = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "logs", "oracle_signins.json")
-SIGNIN_MIN_GAP_SEC = 24 * 3600
 
-
-def _signin_allowed(host: str, now: Optional[float] = None, path: str = "") -> bool:
-    try:
-        with open(path or SIGNIN_LOG, "r", encoding="utf-8") as f:
-            last = (_json.load(f) or {}).get(host)
-    except (OSError, ValueError):
-        last = None
-    return last is None or ((now or time.time()) - float(last)) >= SIGNIN_MIN_GAP_SEC
-
-
-def _record_signin(host: str, now: Optional[float] = None, path: str = "") -> None:
-    path = path or SIGNIN_LOG
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            data = _json.load(f) or {}
-    except (OSError, ValueError):
-        data = {}
-    data[host] = now or time.time()
-    _os.makedirs(_os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        _json.dump(data, f, indent=1)
-    _os.replace(tmp, path)
 
 
 def is_oracle_url(url: str) -> bool:
@@ -135,12 +107,6 @@ def _authenticate(page, email: str, report: Dict[str, Any], company: str = "") -
     em = page.locator("input[name=primary-email], input[type=email]").first
     if not em.count():
         return True   # already signed in (session cookie) - the form is showing
-    host = re.sub(r"^https?://", "", page.url).split("/")[0].lower()
-    if not _signin_allowed(host):
-        report["status"] = "auth_rate_limited"
-        report["errors"].append(f"Already signed in to {host} in the last 24 h; not sending another code email today.")
-        return False
-    _record_signin(host)
     em.fill(email)
     _tick_required_ack(page)   # "I agree with the terms and conditions" / "I have read the Important Privacy Information"
     t0 = time.time() - 5

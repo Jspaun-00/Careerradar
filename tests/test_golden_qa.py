@@ -1240,16 +1240,6 @@ class TestGoldenQAAndPlumbing(unittest.TestCase):
         # JPMorgan's contacthr.com links bounce to the Oracle posting: the scan follows them
         self.assertTrue(discovered_targets.needs_resolving("https://JPMorganChase.contacthr.com/154395865"))
 
-    def test_oracle_signs_in_to_a_site_at_most_once_a_day(self):
-        import oracle_filler as orc
-        path = os.path.join(tempfile.mkdtemp(), "signins.json")
-        host = "acme.fa.us2.oraclecloud.com"
-        self.assertTrue(orc._signin_allowed(host, now=1000.0, path=path))
-        orc._record_signin(host, now=1000.0, path=path)
-        self.assertFalse(orc._signin_allowed(host, now=1000.0 + 3600, path=path))
-        self.assertTrue(orc._signin_allowed("other.fa.us2.oraclecloud.com", now=1000.0 + 3600, path=path))
-        self.assertTrue(orc._signin_allowed(host, now=1000.0 + 24 * 3600 + 1, path=path))
-
     def test_option_matching_never_confuses_male_and_female(self):
         import universal_filler as uf
         healer = SelfHealer()

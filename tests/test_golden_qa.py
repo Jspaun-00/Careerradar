@@ -1170,6 +1170,41 @@ class TestGoldenQAAndPlumbing(unittest.TestCase):
             self.assertEqual(self.qe.answer_question(q, "select", ["Yes", "No"], company="Starbucks", required=True), "No", q)
         self.assertEqual(self.qe.answer_question("Are you currently employed?", "select", ["Yes", "No"], required=True), "Yes")
 
+    def test_eightfold_device_type_and_veteran_invitation(self):
+        # "Device type" for the phone on file is Mobile; the VEVRAA "categories apply" question follows veteran_status
+        self.assertEqual(self.qe.answer_question("Device type", "select", ["Mobile", "Landline"], company="Starbucks", required=True), "Mobile")
+        self.assertEqual(self.qe._last_answer_source, "deterministic")
+        opts = ["Yes, I believe one or more of the above categories apply to me.",
+                "No, I do not believe one or more of the above categories apply to me", "I do not wish to self-identify"]
+        ans = self.qe.answer_question("Please indicate whether you believe any of the above categories apply to you", "select", opts,
+                                      company="Starbucks", required=True)
+        vet = str(self.qe.profile.get("eeo_demographics", {}).get("veteran_status", "")).lower()
+        if "not a" in vet:
+            self.assertEqual(ans, opts[1])
+            self.assertEqual(self.qe._last_answer_source, "deterministic")
+
+    def test_workable_recruitee_boards_and_tracker_links(self):
+        import scrapers
+        ex = discovered_targets.extract_target
+        self.assertEqual(ex("https://apply.workable.com/planar-systems/j/ABC123/"), ("workable", "planar-systems"))
+        self.assertEqual(ex("https://apply.workable.com/j/ABC123"), (None, None))   # short link: no company in it
+        self.assertEqual(ex("https://bunq.recruitee.com/o/product-owner"), ("recruitee", "bunq"))
+        self.assertEqual(discovered_targets.direct_ats_label("https://apply.workable.com/acme/j/1", "Indeed"), "Workable Direct")
+        self.assertEqual(discovered_targets.direct_ats_label("https://acme.recruitee.com/o/pm", "Indeed"), "Recruitee Direct")
+        rt = discovered_targets.resolve_tracker
+        self.assertTrue(discovered_targets.needs_resolving("https://grnh.se/abc123"))
+        self.assertFalse(discovered_targets.needs_resolving("https://job-boards.greenhouse.io/acme/jobs/1"))
+        # redirect trackers: the final URL wins
+        self.assertEqual(rt("https://grnh.se/x", lambda u: ("https://job-boards.greenhouse.io/acme/jobs/1?gh_src=x", "")),
+                         "https://job-boards.greenhouse.io/acme/jobs/1?gh_src=x")
+        # appcast: a 200 page whose script sends the browser on; utm values naming appcast don't disqualify the link
+        page = 'navigateTo(window.parent, window, "https://apply.acme.com/careers/job/42?utm_source=appcast_indeed");'
+        self.assertEqual(rt("https://click.appcast.io/t/x", lambda u: (u, page)), "https://apply.acme.com/careers/job/42?utm_source=appcast_indeed")
+        self.assertEqual(rt("https://click.appcast.io/t/x", lambda u: (u, "<script src='https://cdn.appcast.io/a.js'></script>")),
+                         "https://click.appcast.io/t/x")
+        loc = scrapers._workable_location({"telecommuting": True, "locations": [{"city": "Hillsboro", "region": "Oregon", "country": "United States"}]})
+        self.assertEqual(loc, "Remote, Hillsboro, Oregon, United States")
+
     def test_source_health_pauses_only_lasting_failures(self):
         import source_health as sh
         from datetime import datetime, timedelta

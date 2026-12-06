@@ -604,6 +604,18 @@ class QuestionEngine:
         opts_low = [o.strip().lower() for o in options]
         is_text = not options
 
+        # Phone "Device type" (Eightfold contact step): the number on file is a mobile
+        if options and sl in ("device type", "phone device type", "phone type") and self.match_option("Mobile", options):
+            return self.match_option("Mobile", options)
+        # VEVRAA protected-veteran invitation ("...whether you believe any of the above categories apply to you"):
+        # follows veteran_status, never a guess
+        if options and re.search(r"(?:believe|whether) (?:any|one or more) of the (?:above )?categories apply to you", sl):
+            vet = str((self.profile.get("eeo_demographics") or {}).get("veteran_status") or "").lower()
+            if vet and ("not a" in vet or vet.startswith("no")):
+                pick = next((o for o in options if re.match(r"^\s*no\b", o, re.I)), None)
+                if pick:
+                    return pick
+
         # names, address, location
         if is_text and sl in ("name", "your name", "applicant name"):
             return ident["full_name"]

@@ -480,6 +480,107 @@ async def scrape_ashby(client: httpx.AsyncClient, slug: str, profiles: list, con
     except Exception as e:
         raise SourceError(f"{type(e).__name__}: {str(e)[:80]}") from e
 
+# 6b. WORKABLE DIRECT CONNECTOR: the public careers-widget feed, one request per company, descriptions included
+def _workable_location(j: dict) -> str:
+    places = []
+    for l in (j.get("locations") or [{"city": j.get("city"), "region": j.get("state"), "country": j.get("country")}]):
+        parts = [l.get("city"), l.get("region") or l.get("state"), l.get("country")]
+        place = ", ".join(str(x) for x in parts if x)
+        if place and place not in places:
+            places.append(place)
+    loc = " / ".join(places)
+    if j.get("telecommuting"):
+        loc = f"Remote, {loc}" if loc else "Remote"
+    return loc
+
+
+async def scrape_workable(client: httpx.AsyncClient, slug: str, profiles: list, config: dict):
+    try:
+        r = await client.get(f"https://apply.workable.com/api/v1/widget/accounts/{slug}", params={"details": "true"}, timeout=20)
+        jobs = ScanResult()
+        if not jobs.accept(r):
+            return jobs.finish()
+        data = r.json()
+        company = (data.get("name") or slug).strip()
+        for j in jobs.add_fetched(data.get("jobs", [])):
+            title = j.get("title", "")
+            if not matches_role_keywords(title, config):
+                continue
+            loc = _workable_location(j)
+            for p in profiles:
+                if strict_location_match(loc, p, config.get("include_remote_us", False)):
+                    raw_desc = j.get("description", "") or ""
+                    s_min, s_max = extract_raw_salary_bounds(raw_desc)
+                    jobs.append({
+                        "profile_id": p["id"],
+                        "profile_name": p["name"],
+                        "company": company,
+                        "title": title,
+                        "location": loc,
+                        "url": j.get("url") or j.get("shortlink"),
+                        "ats": "Workable Direct",
+                        "description": clean_and_prune_description(raw_desc, pre_min=s_min, pre_max=s_max),
+                        "salary_min": s_min,
+                        "salary_max": s_max,
+                        "posted_raw": j.get("published_on") or j.get("created_at"),
+                    })
+        return jobs
+    except SourceError:
+        raise
+    except Exception as e:
+        raise SourceError(f"{type(e).__name__}: {str(e)[:80]}") from e
+
+
+# 6c. RECRUITEE DIRECT CONNECTOR: <company>.recruitee.com/api/offers/, the board's own public feed
+async def scrape_recruitee(client: httpx.AsyncClient, slug: str, profiles: list, config: dict):
+    try:
+        r = await client.get(f"https://{slug}.recruitee.com/api/offers/", timeout=20)
+        jobs = ScanResult()
+        if not jobs.accept(r):
+            return jobs.finish()
+        for j in jobs.add_fetched(r.json().get("offers", [])):
+            title = j.get("title", "")
+            if not matches_role_keywords(title, config):
+                continue
+            loc = j.get("location") or ", ".join(x for x in (j.get("city"), j.get("state_name"), j.get("country")) if x)
+            if j.get("remote"):
+                loc = f"Remote, {loc}" if loc else "Remote"
+            for p in profiles:
+                if strict_location_match(loc, p, config.get("include_remote_us", False)):
+                    raw_desc = f"{j.get('description', '')}\n\n{j.get('requirements', '')}"
+                    s_min, s_max = extract_raw_salary_bounds(raw_desc)
+                    sal = j.get("salary") or {}
+                    if (sal.get("period") or "").lower() in ("year", "annual", "yearly"):
+                        s_min = _to_num(sal.get("min")) or s_min
+                        s_max = _to_num(sal.get("max")) or s_max
+                    jobs.append({
+                        "profile_id": p["id"],
+                        "profile_name": p["name"],
+                        "company": (j.get("company_name") or slug).strip(),
+                        "title": title,
+                        "location": loc,
+                        # the recruitee.com address (not a custom careers domain) so the applier knows the form
+                        "url": f"https://{slug}.recruitee.com/o/{j['slug']}" if j.get("slug") else j.get("careers_url"),
+                        "ats": "Recruitee Direct",
+                        "description": clean_and_prune_description(raw_desc, pre_min=s_min, pre_max=s_max),
+                        "salary_min": s_min,
+                        "salary_max": s_max,
+                        "posted_raw": j.get("published_at") or j.get("created_at"),
+                    })
+        return jobs
+    except SourceError:
+        raise
+    except Exception as e:
+        raise SourceError(f"{type(e).__name__}: {str(e)[:80]}") from e
+
+
+def _to_num(v):
+    try:
+        return float(str(v).replace(",", "")) if v not in (None, "") else None
+    except ValueError:
+        return None
+
+
 # 7. SMARTRECRUITERS DIRECT CONNECTOR (ServiceNow, Western Digital, Experian, Bosch, SGS, Colliers)
 async def scrape_smartrecruiters(client: httpx.AsyncClient, slug: str, profiles: list, config: dict):
     url = f"https://api.smartrecruiters.com/v1/companies/{slug}/postings?limit=100"
@@ -592,6 +693,23 @@ for _site in ("LinkedIn", "Indeed"):
 SWEEP_PAUSE_S = 2.0   # between queries: LinkedIn rate-limits bursts
 
 
+_TRACKER_CACHE: dict = {}
+
+
+def _resolve_tracker_cached(url: str) -> str:
+    """Follow an ad-tracker / short link (appcast, grnh.se, Workable /j/) to the employer's own job page, so the
+    job is labelled by its real board and promote() can add that board. Falls back to the link on any error."""
+    if url not in _TRACKER_CACHE:
+        try:
+            def _get(u):
+                r = httpx.get(u, headers=HEADERS, follow_redirects=True, timeout=8)
+                return str(r.url), r.text[:20000]
+            _TRACKER_CACHE[url] = discovered_targets.resolve_tracker(url, _get)
+        except Exception:
+            _TRACKER_CACHE[url] = url
+    return _TRACKER_CACHE[url]
+
+
 def _run_hub_jobspy_sweep(profile: dict, config: dict):
     lookback = int(config.get("lookback_hours", 24))
     hub_companies = ATS_TARGETS["targeted_company_sweeps"].get(profile["id"], [])
@@ -687,7 +805,10 @@ def _run_hub_jobspy_sweep(profile: dict, config: dict):
                         ats_label = "Indeed"
                     else:
                         ats_label = site_str.capitalize()
-                    ats_label = discovered_targets.direct_ats_label(str(row.get("job_url_direct") or ""), ats_label)
+                    job_url = str(row.get("job_url_direct") or row.get("job_url"))
+                    if discovered_targets.needs_resolving(job_url):
+                        job_url = _resolve_tracker_cached(job_url)
+                    ats_label = discovered_targets.direct_ats_label(job_url if row.get("job_url_direct") else "", ats_label)
 
                     raw_desc = str(row.get("description", ""))
                     s_min, s_max = extract_raw_salary_bounds(raw_desc)
@@ -700,7 +821,7 @@ def _run_hub_jobspy_sweep(profile: dict, config: dict):
                         "company": company,
                         "title": title,
                         "location": loc,
-                        "url": str(row.get("job_url_direct") or row.get("job_url")),
+                        "url": job_url,
                         "ats": ats_label,
                         "description": clean_and_prune_description(raw_desc, pre_min=sal_min, pre_max=sal_max),
                         "salary_min": sal_min,
@@ -733,7 +854,8 @@ def current_source_names(config: dict) -> set:
         names.add(f"Amazon ({p['id']})")
         names.update(f"{ef['name']} ({p['id']})" for ef in ATS_TARGETS["eightfold"])
         names.add(f"Enterprise & Startup LinkedIn+Indeed ({p['id']})")
-    for prefix, key in (("GH", "greenhouse"), ("LV", "lever"), ("Ashby", "ashby"), ("SR", "smartrecruiters")):
+    for prefix, key in (("GH", "greenhouse"), ("LV", "lever"), ("Ashby", "ashby"), ("SR", "smartrecruiters"),
+                        ("WK", "workable"), ("RC", "recruitee")):
         names.update(f"{prefix}:{slug}" for slug in targets.get(key, []))
     names.update(f"WD:{wd['name']}" for wd in targets.get("workday", []))
     if profiles:
@@ -784,6 +906,10 @@ async def run_all_scrapers(config: dict, target_profile_id: str = "ALL"):
                 queue(lambda slug=slug: scrape_smartrecruiters(client, slug, active_profiles, config), f"SR:{slug}")
             for wd in targets.get("workday", []):
                 queue(lambda wd=wd: scrape_workday(client, wd, active_profiles, config), f"WD:{wd['name']}")
+            for slug in targets.get("workable", []):
+                queue(lambda slug=slug: scrape_workable(client, slug, active_profiles, config), f"WK:{slug}")
+            for slug in targets.get("recruitee", []):
+                queue(lambda slug=slug: scrape_recruitee(client, slug, active_profiles, config), f"RC:{slug}")
 
             # Microsoft / Starbucks / Qualcomm: their job API refuses plain HTTP, so these read the careers pages in a browser
             import browser_eightfold

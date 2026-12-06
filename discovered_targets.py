@@ -15,8 +15,9 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "discovered_targets.json")
 
-SLUG_ATS = ("greenhouse", "lever", "ashby", "smartrecruiters")
-_IGNORED_SLUGS = {"embed", "jobs", "job", "search", "apply", "api", "v1", "boards", "oneclick-ui", "company", "en", "en-us"}
+SLUG_ATS = ("greenhouse", "lever", "ashby", "smartrecruiters", "workable", "recruitee")
+_IGNORED_SLUGS = {"embed", "jobs", "job", "search", "apply", "api", "v1", "boards", "oneclick-ui", "company", "en", "en-us",
+                  "j", "www", "app", "careers", "help", "support", "blog"}
 _LOCALE = re.compile(r"^[a-z]{2}(?:-[a-z]{2})?$", re.I)
 
 
@@ -36,6 +37,12 @@ def extract_target(url: str) -> Tuple[Optional[str], Any]:
     m = re.search(r"(?:jobs|careers)\.smartrecruiters\.com/(?:oneclick-ui/company/)?([A-Za-z0-9_-]+)", u)
     if m:
         return _slug("smartrecruiters", m.group(1), keep_case=True)
+    m = re.search(r"apply\.workable\.com/([a-z0-9_-]+)(?:/|$|\?)", low)
+    if m:
+        return _slug("workable", m.group(1))
+    m = re.search(r"https?://([a-z0-9-]+)\.recruitee\.com", low)
+    if m:
+        return _slug("recruitee", m.group(1))
     m = re.search(r"https?://([a-z0-9-]+)\.(wd\d+)\.myworkdayjobs\.com/([^?#]*)", u, re.I)
     if m:
         tenant, wd_n = m.group(1).lower(), m.group(2).lower()
@@ -54,6 +61,8 @@ _DIRECT_LABELS = (
     (re.compile(r"smartrecruiters\.com/", re.I), "SmartRecruiters Direct"),
     (re.compile(r"myworkdayjobs\.com|myworkdaysite\.com", re.I), "Workday Direct"),
     (re.compile(r"amazon\.jobs/", re.I), "Amazon Direct"),
+    (re.compile(r"apply\.workable\.com/", re.I), "Workable Direct"),
+    (re.compile(r"[a-z0-9-]+\.recruitee\.com/", re.I), "Recruitee Direct"),
 )
 
 
@@ -64,6 +73,32 @@ def direct_ats_label(url: str, fallback: str) -> str:
         if rx.search(url or ""):
             return label
     return fallback
+
+
+# Links that only bounce to the employer's page: followed once so the job points at (and promotes) the real board
+_TRACKERS = re.compile(r"^https?://(?:grnh\.se/|apply\.workable\.com/j/|click\.appcast\.io/|[a-z0-9.-]*jobs\.appcast\.io/)", re.I)
+_EMBEDDED_URL = re.compile(r"https?://[^\s\"'<>\\]+")
+
+
+def needs_resolving(url: str) -> bool:
+    return bool(_TRACKERS.match(url or ""))
+
+
+def resolve_tracker(url: str, get) -> str:
+    """The employer URL behind a tracker link, or the link itself when it can't be resolved.
+    get(url) -> (final_url, html); network errors are the caller's to swallow."""
+    final, body = get(url)
+    if final and not needs_resolving(final):
+        return final
+    # appcast answers 200 with a page that sends the browser on: take the first employer link in it
+    for cand in _EMBEDDED_URL.findall(body or ""):
+        cand = cand.replace("&amp;", "&")
+        if extract_target(cand)[0] or re.search(r"/(?:careers?|jobs?)/", cand, re.I):
+            host = re.sub(r"^https?://", "", cand).split("/")[0]
+            path = cand.split("?")[0]
+            if not re.search(r"appcast|indeed\.|google|doubleclick|facebook", host, re.I) and not re.search(r"\.(?:js|css|png|svg)$", path, re.I):
+                return cand
+    return url
 
 
 def _slug(ats: str, slug: str, keep_case: bool = False) -> Tuple[Optional[str], Any]:

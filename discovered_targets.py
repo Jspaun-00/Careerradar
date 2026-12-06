@@ -64,6 +64,7 @@ _DIRECT_LABELS = (
     (re.compile(r"apply\.workable\.com/", re.I), "Workable Direct"),
     (re.compile(r"//(?:apply\.starbucks\.com|apply\.careers\.microsoft\.com|careers\.qualcomm\.com|[a-z0-9-]+\.eightfold\.ai)/", re.I), "Eightfold Direct"),
     (re.compile(r"[a-z0-9-]+\.recruitee\.com/", re.I), "Recruitee Direct"),
+    (re.compile(r"[a-z0-9-]+\.fa\.(?:[a-z0-9-]+\.)*oraclecloud\.com(?::443)?/hcmUI/CandidateExperience/", re.I), "Oracle HCM Direct"),
 )
 
 
@@ -77,7 +78,7 @@ def direct_ats_label(url: str, fallback: str) -> str:
 
 
 # Links that only bounce to the employer's page: followed once so the job points at (and promotes) the real board
-_TRACKERS = re.compile(r"^https?://(?:grnh\.se/|apply\.workable\.com/j/|click\.appcast\.io/|[a-z0-9.-]*jobs\.appcast\.io/)", re.I)
+_TRACKERS = re.compile(r"^https?://(?:grnh\.se/|apply\.workable\.com/j/|click\.appcast\.io/|[a-z0-9.-]*jobs\.appcast\.io/|[a-z0-9-]+\.contacthr\.com/)", re.I)
 _EMBEDDED_URL = re.compile(r"https?://[^\s\"'<>\\]+")
 
 
@@ -100,6 +101,35 @@ def resolve_tracker(url: str, get) -> str:
             if not re.search(r"appcast|indeed\.|google|doubleclick|facebook", host, re.I) and not re.search(r"\.(?:js|css|png|svg)$", path, re.I):
                 return cand
     return url
+
+
+# Company career sites built on Phenom (jobs.cvshealth.com, centerwellcareers.com, careers.davita.com, ...) embed the
+# posting's real apply link as "applyUrl". When that link is on a system the applier fills, the job uses it.
+_PHENOM_APPLY = re.compile(r'"applyUrl"\s*:\s*"(https?:[^"]+)"')
+_NO_UNWRAP = re.compile(r"(?:^|\.)(?:indeed\.com|linkedin\.com|google\.com|glassdoor\.com|ziprecruiter\.com)$", re.I)
+
+
+def needs_unwrapping(url: str) -> bool:
+    """An employer page (not a job board, not a link the applier already fills) that may wrap a supported system."""
+    if not url or needs_resolving(url) or direct_ats_label(url, ""):
+        return False
+    host = re.sub(r"^https?://", "", url).split("/")[0].split(":")[0]
+    return bool(host) and not _NO_UNWRAP.search(host)
+
+
+def unwrap_career_page(url: str, get) -> str:
+    """The supported apply link inside a Phenom career page, or the url itself. get(url) -> (final_url, html)."""
+    final, body = get(url)
+    body = body or ""
+    if "phenompeople" not in body:
+        return url
+    m = _PHENOM_APPLY.search(body)
+    if not m:
+        return url
+    cand = m.group(1).replace("\\/", "/").replace("\\u002F", "/").replace("&amp;", "&")
+    if not direct_ats_label(cand, "") or "amazon.jobs" in cand:
+        return url
+    return re.sub(r"/apply/?$", "", cand)
 
 
 def _slug(ats: str, slug: str, keep_case: bool = False) -> Tuple[Optional[str], Any]:

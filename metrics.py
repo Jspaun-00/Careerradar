@@ -47,7 +47,7 @@ def _local_date(ts: str) -> Optional[date]:
 
 def _ats_family(label: str) -> str:
     low = (label or "").lower()
-    for fam in ("greenhouse", "ashby", "lever", "workday", "smartrecruiters", "amazon", "linkedin", "indeed"):
+    for fam in ("greenhouse", "ashby", "lever", "workday", "smartrecruiters", "eightfold", "oracle", "amazon", "linkedin", "indeed"):
         if fam in low:
             return {"smartrecruiters": "SmartRecruiters"}.get(fam, fam.capitalize())
     return "Other" if low else "Unknown"

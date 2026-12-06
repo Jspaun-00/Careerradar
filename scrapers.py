@@ -721,6 +721,22 @@ def _resolve_tracker_cached(url: str) -> str:
     return _TRACKER_CACHE[url]
 
 
+_UNWRAP_CACHE: dict = {}
+
+
+def _unwrap_career_page_cached(url: str) -> str:
+    """Phenom-hosted company career page -> the Workday/Greenhouse/... link inside it (see discovered_targets)."""
+    if url not in _UNWRAP_CACHE:
+        try:
+            def _get(u):
+                r = httpx.get(u, headers=HEADERS, follow_redirects=True, timeout=8)
+                return str(r.url), r.text[:400000]
+            _UNWRAP_CACHE[url] = discovered_targets.unwrap_career_page(url, _get)
+        except Exception:
+            _UNWRAP_CACHE[url] = url
+    return _UNWRAP_CACHE[url]
+
+
 def _run_hub_jobspy_sweep(profile: dict, config: dict):
     lookback = int(config.get("lookback_hours", 24))
     hub_companies = ATS_TARGETS["targeted_company_sweeps"].get(profile["id"], [])
@@ -819,6 +835,8 @@ def _run_hub_jobspy_sweep(profile: dict, config: dict):
                     job_url = str(row.get("job_url_direct") or row.get("job_url"))
                     if discovered_targets.needs_resolving(job_url):
                         job_url = _resolve_tracker_cached(job_url)
+                    if row.get("job_url_direct") and discovered_targets.needs_unwrapping(job_url):
+                        job_url = _unwrap_career_page_cached(job_url)
                     ats_label = discovered_targets.direct_ats_label(job_url if row.get("job_url_direct") else "", ats_label)
 
                     raw_desc = str(row.get("description", ""))

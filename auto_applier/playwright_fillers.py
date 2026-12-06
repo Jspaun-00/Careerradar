@@ -51,6 +51,9 @@ def detect_ats_type(url: str, ats_label: str = "") -> str:
     import eightfold_filler
     if eightfold_filler.is_eightfold_url(url) or "eightfold" in a:
         return "eightfold"
+    import oracle_filler
+    if oracle_filler.is_oracle_url(url) or "oracle hcm" in a:
+        return "oracle"
     if "workable.com" in u:
         return "workable"
     if "bamboohr.com" in u:
@@ -478,6 +481,9 @@ class AutoApplierEngine:
                 elif ats == "eightfold":
                     import eightfold_filler
                     eightfold_filler.fill_eightfold(page, url, company, job_title, resume_path, report, self.qe)
+                elif ats == "oracle":
+                    import oracle_filler
+                    oracle_filler.fill_oracle(page, url, company, job_title, resume_path, report, self.qe, self.universal)
                 elif ats in ("workable", "bamboohr"):
                     self._fill_generic_ats(page, url, ats, company, job_title, resume_path, report)
                 # Umbrella 2: Sandboxed Universal Guest-Form Filler (Pinpoint, BreezyHR, JazzHR, Paylocity, Dover, Recruitee, Rippling, Guest Forms)
@@ -495,6 +501,9 @@ class AutoApplierEngine:
                             import eightfold_filler
                             # only the form's own "Submit application" button, never another submit-type control
                             self._attempt_live_submit(page, report, submit_locator=eightfold_filler.submit_button(page))
+                        elif ats == "oracle":
+                            import oracle_filler
+                            self._attempt_live_submit(page, report, submit_locator=oracle_filler.submit_button(page))
                         else:
                             self._attempt_live_submit(page, report)
 

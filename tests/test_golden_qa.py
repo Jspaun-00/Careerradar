@@ -1221,6 +1221,69 @@ class TestGoldenQAAndPlumbing(unittest.TestCase):
         self.assertTrue(ef_fill.SUBMIT_NAME.match("Submit application"))
         self.assertFalse(ef_fill.SUBMIT_NAME.match("Submit"))
 
+    def test_oracle_jobs_route_to_the_oracle_filler(self):
+        import oracle_filler as orc
+        import playwright_fillers as pf
+        preview = "https://icfcjb.fa.ocs.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1/requisitions/preview/129862"
+        jpmc = "https://jpmc.fa.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1001/job/210804257?utm_medium=jobboard"
+        no_site = "https://hdox.fa.us6.oraclecloud.com:443/hcmUI/CandidateExperience/en/job/74653"
+        for u in (preview, jpmc, no_site):
+            self.assertTrue(orc.is_oracle_url(u), u)
+            self.assertEqual(pf.detect_ats_type(u), "oracle")
+            self.assertEqual(discovered_targets.direct_ats_label(u, "Indeed"), "Oracle HCM Direct")
+        self.assertEqual(orc.apply_url(preview), "https://icfcjb.fa.ocs.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1/job/129862/apply/email")
+        self.assertEqual(orc.apply_url(jpmc), "https://jpmc.fa.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1001/job/210804257/apply/email")
+        self.assertEqual(orc.apply_url(no_site), "https://hdox.fa.us6.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1/job/74653/apply/email")
+        self.assertFalse(orc.is_oracle_url("https://www.oracle.com/careers/"))
+        self.assertTrue(orc.SUBMIT_NAME.match("Submit"))
+        self.assertFalse(orc.SUBMIT_NAME.match("Submit application later"))
+        # JPMorgan's contacthr.com links bounce to the Oracle posting: the scan follows them
+        self.assertTrue(discovered_targets.needs_resolving("https://JPMorganChase.contacthr.com/154395865"))
+
+    def test_oracle_signs_in_to_a_site_at_most_once_a_day(self):
+        import oracle_filler as orc
+        path = os.path.join(tempfile.mkdtemp(), "signins.json")
+        host = "acme.fa.us2.oraclecloud.com"
+        self.assertTrue(orc._signin_allowed(host, now=1000.0, path=path))
+        orc._record_signin(host, now=1000.0, path=path)
+        self.assertFalse(orc._signin_allowed(host, now=1000.0 + 3600, path=path))
+        self.assertTrue(orc._signin_allowed("other.fa.us2.oraclecloud.com", now=1000.0 + 3600, path=path))
+        self.assertTrue(orc._signin_allowed(host, now=1000.0 + 24 * 3600 + 1, path=path))
+
+    def test_option_matching_never_confuses_male_and_female(self):
+        import universal_filler as uf
+        healer = SelfHealer()
+        self.assertIsNone(healer.find_best_select_option("Male", ["Female"]))
+        self.assertEqual(healer.find_best_select_option("Male", ["Female", "Male", "Decline"]), "Male")
+        self.assertEqual(healer.find_best_select_option("Bachelor", ["Bachelor's Degree", "Master"]), "Bachelor's Degree")
+        self.assertFalse(uf._word_contains("female", "male"))
+        self.assertTrue(uf._word_contains("male (he/him)", "male"))
+        self.assertFalse(uf._word_contains("none", "no"))
+
+    def test_self_id_radio_sets_are_answered_from_the_profile_label(self):
+        import universal_filler as uf
+        dis = ["Yes, I have a disability (or previously had a disability)",
+               "No, I do not have a disability and have not had one in the past", "I do not want to answer"]
+        self.assertEqual(uf._self_id_label(dis), "Disability Status")
+        self.assertEqual(uf._self_id_label(["I am not a protected veteran", "I identify as one or more protected veterans"]), "Veteran Status")
+        self.assertEqual(uf._self_id_label(["Male", "Female", "Decline to self-identify"]), "Gender")
+        self.assertEqual(uf._self_id_label(["Yes", "No"]), "")
+
+    def test_phenom_career_pages_unwrap_to_their_workday_posting(self):
+        page = "https://jobs.cvshealth.com/us/en/job/R1117907/Director-Strategic-Operations"
+        wd = "https://cvshealth.wd1.myworkdayjobs.com/CVS_Health_Careers/job/AZ---Scottsdale/Director_R1117907"
+        html = '<script src="https://cdn.phenompeople.com/x.js"></script>{"applyUrl":"' + wd + '/apply","atsName":"WORKDAY"}'
+        self.assertTrue(discovered_targets.needs_unwrapping(page))
+        self.assertEqual(discovered_targets.unwrap_career_page(page, lambda u: (u, html)), wd)
+        # not Phenom, or Phenom pointing somewhere the applier can't fill: unchanged
+        self.assertEqual(discovered_targets.unwrap_career_page(page, lambda u: (u, '{"applyUrl":"' + wd + '"}')), page)
+        other = '<x phenompeople>{"applyUrl":"https://acme.taleo.net/careersection/apply?job=1"}'
+        self.assertEqual(discovered_targets.unwrap_career_page(page, lambda u: (u, other)), page)
+        # job boards and links already on a supported system are never fetched
+        for u in ("https://www.indeed.com/viewjob?jk=1", "https://www.linkedin.com/jobs/view/1", wd,
+                  "https://job-boards.greenhouse.io/acme/jobs/1", "https://grnh.se/abc"):
+            self.assertFalse(discovered_targets.needs_unwrapping(u), u)
+
     def test_board_discovery_queries_and_provider_order(self):
         import discover_new_ats as dna
         cfg = {"role_keywords": [f"K{i}" for i in range(8)],

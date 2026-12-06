@@ -12,6 +12,23 @@ from recon_custom_portals import is_enterprise_auth_wall_url, normalize_boutique
 from self_healer import SelfHealer
 
 
+def _word_contains(hay: str, needle: str) -> bool:
+    """needle appears in hay as whole words: 'male' is in 'male (he/him)' but not in 'female'."""
+    return bool(needle) and re.search(r"(?<![a-z0-9])" + re.escape(needle) + r"(?![a-z0-9])", hay) is not None
+
+
+def _self_id_label(options: List[str]) -> str:
+    """'Disability Status' / 'Veteran Status' / 'Gender' when the options are that standard self-ID set, else ''."""
+    low = " | ".join(o.lower() for o in options)
+    if "have a disability" in low or "had a disability" in low:
+        return "Disability Status"
+    if "protected veteran" in low or "not a veteran" in low or "i am a veteran" in low:
+        return "Veteran Status"
+    if re.search(r"(?<![a-z])female(?![a-z])", low) and re.search(r"(?<![a-z])male(?![a-z])", low):
+        return "Gender"
+    return ""
+
+
 def is_honeypot_field(meta: Dict[str, Any]) -> bool:
     """
     Detects bot-trap / honeypot inputs across Boutique & Custom ATS forms,
@@ -590,17 +607,18 @@ class UniversalGuestFiller:
                             const sel = document.querySelector(`[data-agy-univ-idx="${idx}"]`);
                             if (!sel || !sel.options) return null;
                             const tLow = target.toLowerCase().trim();
-                            for (const o of sel.options) {
-                                const txt = (o.text || '').trim();
-                                const tl = txt.toLowerCase();
-                                if (!tl || tl.startsWith('select') || tl.startsWith('choose') || tl === '--') continue;
-                                if (tl === tLow || tl.includes(tLow) || tLow.includes(tl)) {
-                                    sel.value = o.value;
-                                    sel.dispatchEvent(new Event('change', { bubbles: true }));
-                                    return txt;
-                                }
-                            }
-                            return null;
+                            // exact first, then whole-word containment only ("Male" never picks "Female")
+                            const word = (hay, nd) => { if (!nd) return false; let i = hay.indexOf(nd); while (i >= 0) { const e = i + nd.length; if ((i === 0 || !/[a-z0-9]/.test(hay[i - 1])) && (e >= hay.length || !/[a-z0-9]/.test(hay[e]))) return true; i = hay.indexOf(nd, i + 1); } return false; };
+                            const opts = Array.from(sel.options).filter(o => {
+                                const tl = (o.text || '').trim().toLowerCase();
+                                return tl && !tl.startsWith('select') && !tl.startsWith('choose') && tl !== '--';
+                            });
+                            const o = opts.find(o => (o.text || '').trim().toLowerCase() === tLow) ||
+                                      opts.find(o => { const tl = (o.text || '').trim().toLowerCase(); return word(tl, tLow) || word(tLow, tl); });
+                            if (!o) return null;
+                            sel.value = o.value;
+                            sel.dispatchEvent(new Event('change', { bubbles: true }));
+                            return (o.text || '').trim();
                         }""",
                             [idx, str(matched_opt)],
                         )
@@ -725,16 +743,15 @@ class UniversalGuestFiller:
                     const items = Array.from(document.querySelectorAll(
                         '[role="option"], .select2-results__option, .select__option, ul[role="listbox"] li'
                     )).filter(isVis);
-                    const tLow = target.toLowerCase();
-                    for (const item of items) {
-                        const txt = (item.innerText || '').replace(/\\s+/g, ' ').trim();
-                        const tl = txt.toLowerCase();
-                        if (tl === tLow || tl.includes(tLow) || tLow.includes(tl)) {
-                            item.click();
-                            return txt;
-                        }
-                    }
-                    return null;
+                    const tLow = target.toLowerCase().trim();
+                    // exact first, then whole-word containment only ("Male" never picks "Female")
+                    const word = (hay, nd) => { if (!nd) return false; let i = hay.indexOf(nd); while (i >= 0) { const e = i + nd.length; if ((i === 0 || !/[a-z0-9]/.test(hay[i - 1])) && (e >= hay.length || !/[a-z0-9]/.test(hay[e]))) return true; i = hay.indexOf(nd, i + 1); } return false; };
+                    const norm = el => (el.innerText || '').replace(/\\s+/g, ' ').trim();
+                    const item = items.find(el => norm(el).toLowerCase() === tLow) ||
+                                 items.find(el => { const tl = norm(el).toLowerCase(); return word(tl, tLow) || word(tLow, tl); });
+                    if (!item) return null;
+                    item.click();
+                    return norm(item);
                 }""",
                     target_str,
                 )
@@ -766,7 +783,7 @@ class UniversalGuestFiller:
                 }
                 const result = [];
                 for (const [name, arr] of byName.entries()) {
-                    if (arr.some(r => r.checked)) continue;
+                    const checkedIdx = arr.findIndex(r => r.checked);
                     const options = arr.map((r, i) => {
                         r.setAttribute('data-agy-radio-item', `${name}__${i}`);
                         const lFor = r.id ? document.querySelector(`label[for="${CSS.escape(r.id)}"]`) : null;
@@ -788,7 +805,7 @@ class UniversalGuestFiller:
                             }
                         }
                     }
-                    result.push({ name, label: qLabel || name, options });
+                    result.push({ name, label: qLabel || name, options, checked: checkedIdx });
                 }
                 return result;
             }"""
@@ -803,6 +820,13 @@ class UniversalGuestFiller:
             opt_texts = [o.get("text") or "" for o in opts_meta if o.get("text")]
             if not opt_texts:
                 continue
+            # Self-ID option sets are answered from the profile whatever text sits above them (an accommodation
+            # preamble above the disability options once made the engine answer "No" to the wrong question)
+            self_id = _self_id_label(opt_texts)
+            glabel = self_id or glabel
+            checked_idx = grp.get("checked", -1)
+            if checked_idx is not None and checked_idx >= 0 and not self_id:
+                continue   # already answered; only self-ID answers are re-checked against the profile
 
             ans = self.qe.answer_question(
                 label=glabel,
@@ -818,14 +842,15 @@ class UniversalGuestFiller:
 
             best_opt = self.healer.find_best_select_option(ans, opt_texts, question_label=glabel) or ans
             target_low = str(best_opt).strip().lower()
-            chosen_meta = None
-            for o in opts_meta:
-                ot = (o.get("text") or "").strip().lower()
-                if ot == target_low or target_low in ot or ot in target_low:
-                    chosen_meta = o
-                    break
+            # exact first, then whole-word containment only ("Male" never picks "Female")
+            chosen_meta = next((o for o in opts_meta if (o.get("text") or "").strip().lower() == target_low), None)
+            if chosen_meta is None:
+                chosen_meta = next((o for o in opts_meta if _word_contains((o.get("text") or "").strip().lower(), target_low)
+                                    or _word_contains(target_low, (o.get("text") or "").strip().lower())), None)
             if not chosen_meta and opts_meta:
                 continue
+            if chosen_meta and checked_idx is not None and checked_idx >= 0 and chosen_meta.get("key", "").endswith(f"__{checked_idx}"):
+                continue   # the saved answer already matches the profile
 
             rkey = chosen_meta["key"]
             try:
@@ -875,6 +900,10 @@ class UniversalGuestFiller:
                     const wrap = cb.closest('.form-group, .field, div') || cb.parentElement;
                     const txt = ((lFor ? lFor.innerText : (pLbl ? pLbl.innerText : (wrap ? wrap.innerText : ''))) || '').replace(/\\s+/g, ' ').trim();
                     const tl = txt.toLowerCase();
+                    // Opt-ins are the user's call: never tick marketing / job-alert / talent-community boxes unless required
+                    const optIn = /marketing|promotional|newsletter|job alerts?|receive (email )?updates|new job opportunit|future (job )?opportunit|talent (community|network|pool)|keep me (informed|updated)|subscribe/.test(tl);
+                    const isRequired = cb.required || cb.getAttribute('aria-required') === 'true';
+                    if (optIn && !isRequired) continue;
                     if (
                         (cb.required || tl.includes('privacy') || tl.includes('agree') || tl.includes('consent') || tl.includes('acknowledge') || tl.includes('certify') || tl.includes('terms')) &&
                         !tl.includes('parse') && !tl.includes('populate')

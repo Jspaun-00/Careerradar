@@ -592,6 +592,7 @@ async def api_auto_apply(payload: dict = Body(...)):
     import workday_filler
     import eightfold_portal
     import eightfold_filler
+    import oracle_filler
     import playwright_fillers
     importlib.reload(resume_bridge)
     importlib.reload(email_code_fetcher)
@@ -603,6 +604,7 @@ async def api_auto_apply(payload: dict = Body(...)):
     importlib.reload(workday_filler)
     importlib.reload(eightfold_portal)
     importlib.reload(eightfold_filler)
+    importlib.reload(oracle_filler)
     importlib.reload(playwright_fillers)
     from playwright_fillers import AutoApplierEngine
     from generate_review_dashboard import build_dashboard

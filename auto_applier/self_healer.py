@@ -65,6 +65,13 @@ class SelfHealer:
             self.ledger["events"] = self.ledger["events"][-500:]
         self.save()
 
+    def find_best_select_option(self, answer: Any, options_list: List[str], question_label: str = "") -> Optional[str]:
+        """Option text that best matches the engine's answer (used by the guest-form filler); None when nothing fits."""
+        if not options_list or answer is None:
+            return None
+        idx = self._pick_best_option_index(list(options_list), str(answer))
+        return options_list[idx] if idx is not None else None
+
     @staticmethod
     def _pick_best_option_index(options_list: List[str], target_text: str) -> Optional[int]:
         if not options_list or not target_text:
@@ -167,8 +174,13 @@ class SelfHealer:
 
         # 4. Substring containment (only when target is at least 3 chars so 'no' never matches 'not', and never matches 'I identify as a veteran' or 'Partial Master')
         if len(t_low) >= 3:
+            def _contains(hay: str, nd: str) -> bool:
+                # short words must match whole ('male' is not in 'female', 'man' is not in 'woman')
+                if len(nd) > 5:
+                    return nd in hay
+                return re.search(r"(?<![a-z0-9])" + re.escape(nd) + r"(?![a-z0-9])", hay) is not None
             for i, raw, low in clean:
-                if t_low in low or (len(low) >= 3 and low in t_low):
+                if _contains(low, t_low) or (len(low) >= 3 and _contains(t_low, low)):
                     if ("not a protected veteran" in t_low or "not a veteran" in t_low) and (
                         low.startswith("i identify as a veteran") or low.startswith("i am a veteran") or low.startswith("yes")
                     ):

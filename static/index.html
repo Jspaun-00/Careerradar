@@ -1433,6 +1433,14 @@
       return a.includes("eightfold") || /:\/\/(apply\.starbucks\.com|apply\.careers\.microsoft\.com|careers\.qualcomm\.com|[a-z0-9-]+\.eightfold\.ai)\//.test(u);
     }
 
+    // Oracle Recruiting Cloud (JPMorgan, Oracle, Con Edison, Honeywell, Quest...): email sign-in, then a 3-6 step form.
+    // Labelled only for now; joins isLowFrictionJob once a clean stage run has confirmed the Experience/Education step.
+    function isOracleJob(j) {
+      const u = ((j && j.url) || "").toLowerCase();
+      const a = ((j && j.ats) || "").toLowerCase();
+      return a.includes("oracle hcm") || /:\/\/[a-z0-9-]+\.fa\.([a-z0-9-]+\.)*oraclecloud\.com(:443)?\/hcmui\/candidateexperience\//.test(u);
+    }
+
     function isWorkdayJob(j) {
       const u = ((j && j.url) || "").toLowerCase();
       const a = ((j && j.ats) || "").toLowerCase();
@@ -1470,6 +1478,7 @@
       else if (u.includes("ultipro.com") || u.includes("ukg.net")) detected = "UKG";
       else if (u.includes("dayforcehcm.com")) detected = "Dayforce";
       else if (isEightfoldJob(j)) detected = "Eightfold";
+      else if (isOracleJob(j)) detected = "Oracle HCM";
       if (detected && !a.includes(detected.toLowerCase())) {
         return `${detected} · ${rawAts}`;
       }

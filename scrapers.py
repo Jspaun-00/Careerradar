@@ -864,6 +864,11 @@ def current_source_names(config: dict) -> set:
     return names
 
 
+SCAN_CONCURRENCY = 48        # boards read at once
+PER_FAMILY_CONCURRENCY = 8   # per board family (GH, Ashby, LV, WK, RC, SR): one shared server each
+FAMILY_CONCURRENCY = {"WD": 20, "RC": 4}   # Workday tenants are separate hosts; Recruitee rate-limits by caller
+
+
 # MASTER PIPELINE
 async def run_all_scrapers(config: dict, target_profile_id: str = "ALL"):
     active_profiles = [
@@ -881,15 +886,27 @@ async def run_all_scrapers(config: dict, target_profile_id: str = "ALL"):
     health_state = source_health.load()
     paused = []
 
+    # ~900 boards: started all at once they exhaust the connection pool and time out (PoolTimeout). Cap the
+    # boards read at once overall, and per board family (all Ashby / Lever / Greenhouse boards share one server).
+    gate_all = asyncio.Semaphore(SCAN_CONCURRENCY)
+    gate_family: dict = {}
+
+    async def _gated(coro_fn, family):
+        fam = gate_family.setdefault(family, asyncio.Semaphore(FAMILY_CONCURRENCY.get(family, PER_FAMILY_CONCURRENCY)))
+        async with fam:
+            async with gate_all:
+                return await coro_fn()
+
     def queue(coro_fn, name):
         # Sources that failed the same lasting way 3 scans running (board gone, access blocked) rest for a week.
         if source_health.should_skip(name, data=health_state):
             paused.append(name)
             return
-        tasks.append(coro_fn())
+        family = name.split(":")[0] if ":" in name else name
+        tasks.append(_gated(coro_fn, family))
         task_names.append(name)
 
-    async with httpx.AsyncClient(follow_redirects=True, limits=limits) as client:
+    async with httpx.AsyncClient(follow_redirects=True, limits=limits, timeout=httpx.Timeout(20.0, pool=60.0)) as client:
         for p in active_profiles:
             queue(lambda p=p: scrape_amazon_direct(client, p, config), f"Amazon ({p['id']})")
             for ef in ATS_TARGETS["eightfold"]:

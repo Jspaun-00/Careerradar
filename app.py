@@ -2,7 +2,7 @@ import os
 import threading
 import time
 import webbrowser
-from datetime import datetime
+from datetime import datetime, timedelta
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Body
 from fastapi.staticfiles import StaticFiles
@@ -86,6 +86,24 @@ def reschedule_daily_job():
         minute=mm,
         kwargs={"trigger_source": "Scheduled Daily Run", "profile_id": "ALL"}
     )
+    # Board discovery (discover_new_ats.py): checked hourly and shortly after startup; it only searches when a
+    # weekly (SerpApi, past week) or monthly (Serper, full) run is due, so the check itself costs nothing.
+    scheduler.add_job(
+        _discovery_if_due,
+        "interval",
+        hours=1,
+        next_run_time=datetime.now() + timedelta(minutes=3),
+        id="board_discovery",
+        replace_existing=True,
+    )
+
+
+async def _discovery_if_due():
+    import asyncio
+    import discover_new_ats
+    res = await asyncio.to_thread(discover_new_ats.run_if_due)
+    if res:
+        print(f"[discovery] {res.get('mode')} run: {res.get('searches')} searches, {len(res.get('added') or [])} boards added")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -229,6 +247,13 @@ def api_clear_jobs(keep_saved: bool = True):
     import database as _db_mod
     importlib.reload(_db_mod)
     return _db_mod.clear_jobs_db(keep_saved=keep_saved)
+
+@app.get("/api/discovery")
+def api_discovery_status():
+    """Board discovery index: when each mode last ran, what's due, recent runs. Uses no searches."""
+    import discover_new_ats
+    return discover_new_ats.status()
+
 
 @app.post("/api/config")
 def api_save_config(new_cfg: dict = Body(...)):

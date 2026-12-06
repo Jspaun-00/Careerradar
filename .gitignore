@@ -48,3 +48,5 @@ GEMINI.md
 discovered_targets.json
 discovered_targets.json.bak
 auto_applier/base_resumes/
+discovery_state.json
+discovery_state.json.tmp

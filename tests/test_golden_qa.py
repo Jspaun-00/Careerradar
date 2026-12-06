@@ -1234,10 +1234,27 @@ class TestGoldenQAAndPlumbing(unittest.TestCase):
         self.assertNotIn("Boston", qs[0][1])
         self.assertEqual(len(dna.build_queries(cfg, 3)), 3)
         with patch.dict(os.environ, {"SERPER_API_KEY": "a", "SERPAPI_API_KEY": "b"}):
+            self.assertEqual(dna.pick_provider("auto"), ("serpapi", "b"))                   # SerpApi goes first
+            self.assertEqual(dna.pick_provider("auto", ("serper", "serpapi")), ("serper", "a"))
+        with patch.dict(os.environ, {"SERPER_API_KEY": "a", "SERPAPI_API_KEY": ""}):
             self.assertEqual(dna.pick_provider("auto"), ("serper", "a"))
-            self.assertEqual(dna.pick_provider("serpapi"), ("serpapi", "b"))
-        with patch.dict(os.environ, {"SERPER_API_KEY": "", "SERPAPI_API_KEY": "b"}):
-            self.assertEqual(dna.pick_provider("auto"), ("serpapi", "b"))
+        # schedule: weekly is SerpApi past-week, monthly is Serper full search
+        self.assertEqual(dna.MODES["weekly"]["providers"][0], "serpapi")
+        self.assertEqual(dna.MODES["weekly"]["recent"], "qdr:w")
+        self.assertEqual(dna.MODES["monthly"]["providers"][0], "serper")
+        self.assertIsNone(dna.MODES["monthly"]["recent"])
+        from datetime import datetime as _dt
+        st = {"last_run": {"weekly": "2026-12-05T18:00:00", "monthly": "2026-12-05T19:00:00"}, "runs": [], "rejected": {}}
+        self.assertIsNone(dna.due_mode(st, _dt(2026, 12, 11, 9)))
+        self.assertEqual(dna.due_mode(st, _dt(2026, 12, 12, 19)), "weekly")
+        self.assertEqual(dna.due_mode(st, _dt(2027, 1, 1, 8)), "monthly")                 # new month beats weekly
+        self.assertEqual(dna.due_mode({"last_run": {}, "runs": [], "rejected": {}}, _dt(2026, 12, 6)), "monthly")
+        # the index round-trips and never writes to the live file in tests
+        tmp = os.path.join(tempfile.mkdtemp(), "st.json")
+        st2 = dna.load_state(tmp)
+        st2["rejected"]["lever:x"] = "2026-12-05T00:00:00"
+        dna.save_state(st2, tmp)
+        self.assertEqual(dna.load_state(tmp)["rejected"], {"lever:x": "2026-12-05T00:00:00"})
 
     def test_source_health_pauses_only_lasting_failures(self):
         import source_health as sh

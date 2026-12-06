@@ -163,7 +163,57 @@ def fetch_lever(url: str, company: str) -> List[Dict[str, Any]]:
     return out
 
 
-FETCHERS = {"greenhouse": fetch_greenhouse, "ashby": fetch_ashby, "lever": fetch_lever}
+def fetch_workable(url: str, company: str) -> List[Dict[str, Any]]:
+    """apply.workable.com/<account>/j/<SHORTCODE>: the public form definition (/api/v1/jobs/<code>/form)."""
+    m = re.search(r"apply\.workable\.com/(?:[^/]+/)?j/([0-9A-F]{6,})", url, re.I)
+    if not m:
+        raise ValueError("no workable shortcode")
+    sections = json.loads(_get(f"https://apply.workable.com/api/v1/jobs/{m.group(1)}/form"))
+    out = []
+    tmap = {"text": "text", "email": "text", "phone": "text", "paragraph": "textarea", "multiple": "select",
+            "dropdown": "select", "boolean": "select", "date": "text", "numeric": "text", "number": "text", "file": "file",
+            "checkbox": "checkbox"}
+    for sec in sections if isinstance(sections, list) else [sections]:
+        for f in sec.get("fields") or []:
+            t = f.get("type", "")
+            if t in ("group",):        # education / experience repeaters: filled from the resume
+                continue
+            opts = [o.get("value") or o.get("body") or o.get("name") or "" for o in (f.get("choices") or f.get("options") or [])]
+            if t == "multiple" and not f.get("singleOption", True):
+                t = "checkbox"
+            if t == "boolean" and not opts:
+                opts = ["Yes", "No"]
+            out.append({"label": _strip_html(f.get("label") or f.get("id") or ""), "type": tmap.get(t, t), "options": opts,
+                        "required": bool(f.get("required")), "description": ""})
+    return out
+
+
+def fetch_recruitee(url: str, company: str) -> List[Dict[str, Any]]:
+    """<slug>.recruitee.com/o/<offer>: the offer's open_questions from the board's public offers feed."""
+    m = re.search(r"https?://([a-z0-9-]+)\.recruitee\.com/o/([^/?#]+)", url, re.I)
+    if not m:
+        raise ValueError("no recruitee offer")
+    offers = json.loads(_get(f"https://{m.group(1)}.recruitee.com/api/offers/")).get("offers", [])
+    offer = next((o for o in offers if o.get("slug") == m.group(2)), None)
+    if not offer:
+        raise ValueError("offer no longer listed")
+    out = []
+    for q in offer.get("open_questions") or []:
+        kind = q.get("kind", "")
+        if kind in ("infobox", "info"):      # information text, not a question
+            continue
+        opts = [o.get("body", "") for o in q.get("open_question_options") or []]
+        t = {"string": "text", "text": "textarea", "single_choice": "select", "multi_choice": "checkbox",
+             "boolean": "select", "date": "text", "number": "text", "file": "file"}.get(kind, kind)
+        if kind == "boolean" and not opts:
+            opts = ["Yes", "No"]
+        out.append({"label": _strip_html(q.get("body") or ""), "type": t, "options": opts, "required": bool(q.get("required")),
+                    "description": ""})
+    return out
+
+
+FETCHERS = {"greenhouse": fetch_greenhouse, "ashby": fetch_ashby, "lever": fetch_lever,
+            "workable": fetch_workable, "recruitee": fetch_recruitee}
 
 
 def ats_of(url: str, ats_col: str) -> Optional[str]:
@@ -174,6 +224,10 @@ def ats_of(url: str, ats_col: str) -> Optional[str]:
         return "lever"
     if "greenhouse" in low or "gh_jid=" in low or "greenhouse" in (ats_col or "").lower():
         return "greenhouse"
+    if "apply.workable.com" in low:
+        return "workable"
+    if ".recruitee.com/o/" in low:
+        return "recruitee"
     return None
 
 
@@ -249,7 +303,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--limit", type=int, default=0, help="only scan this many jobs")
     ap.add_argument("--refresh", action="store_true", help="ignore the cache")
-    ap.add_argument("--ats", default="greenhouse,ashby,lever")
+    ap.add_argument("--ats", default="greenhouse,ashby,lever,workable,recruitee")
     ap.add_argument("--statuses", default="NEW,SAVED")
     args = ap.parse_args()
     want = set(args.ats.split(","))

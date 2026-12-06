@@ -1256,6 +1256,30 @@ class TestGoldenQAAndPlumbing(unittest.TestCase):
         dna.save_state(st2, tmp)
         self.assertEqual(dna.load_state(tmp)["rejected"], {"lever:x": "2026-12-05T00:00:00"})
 
+    def test_recruitee_and_workable_keep_us_postings_only(self):
+        import asyncio, httpx, scrapers
+        rc = {"offers": [
+            {"title": "Program Manager", "slug": "pm-us", "remote": True, "description": "", "requirements": "",
+             "locations": [{"city": "Remote", "state": "Texas", "country": "United States", "country_code": "US"}]},
+            {"title": "Program Manager", "slug": "pm-de", "remote": True, "description": "", "requirements": "",
+             "locations": [{"city": "Remote", "state": "Niedersachsen", "country": "Deutschland", "country_code": "DE"}]}]}
+        wk = {"name": "Acme", "jobs": [
+            {"title": "Program Manager", "url": "https://apply.workable.com/acme/j/A1", "telecommuting": True, "description": "",
+             "locations": [{"city": "Austin", "region": "Texas", "country": "United States", "countryCode": "US"}]},
+            {"title": "Program Manager", "url": "https://apply.workable.com/acme/j/B2", "telecommuting": True, "description": "",
+             "locations": [{"city": "Buenos Aires", "region": "", "country": "Argentina", "countryCode": "AR"}]}]}
+        def handler(req):
+            return httpx.Response(200, json=rc if "recruitee" in str(req.url) else wk)
+        cfg = {"role_keywords": ["Program Manager"], "include_remote_us": True}
+        prof = [{"id": "us_national", "name": "US", "primary_location": "United States",
+                 "city_tokens": ["united states", "remote", "us", "usa"], "forbidden_tokens": []}]
+        async def go():
+            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+                return await scrapers.scrape_recruitee(c, "acme", prof, cfg), await scrapers.scrape_workable(c, "acme", prof, cfg)
+        r, w = asyncio.run(go())
+        self.assertEqual([j["url"] for j in r], ["https://acme.recruitee.com/o/pm-us"])
+        self.assertEqual([j["url"] for j in w], ["https://apply.workable.com/acme/j/A1"])
+
     def test_source_health_pauses_only_lasting_failures(self):
         import source_health as sh
         from datetime import datetime, timedelta

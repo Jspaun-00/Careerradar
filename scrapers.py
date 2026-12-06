@@ -506,6 +506,9 @@ async def scrape_workable(client: httpx.AsyncClient, slug: str, profiles: list, 
             title = j.get("title", "")
             if not matches_role_keywords(title, config):
                 continue
+            codes = {(l.get("countryCode") or "").upper() for l in (j.get("locations") or [])}
+            if codes and "US" not in codes:
+                continue          # US postings only (remote-from-abroad included otherwise)
             loc = _workable_location(j)
             for p in profiles:
                 if strict_location_match(loc, p, config.get("include_remote_us", False)):
@@ -542,9 +545,17 @@ async def scrape_recruitee(client: httpx.AsyncClient, slug: str, profiles: list,
             title = j.get("title", "")
             if not matches_role_keywords(title, config):
                 continue
-            loc = j.get("location") or ", ".join(x for x in (j.get("city"), j.get("state_name"), j.get("country")) if x)
+            # US postings only: a "remote" offer from a German or Argentine company is remote from there
+            places = j.get("locations") or [{"city": j.get("city"), "state": j.get("state_name"), "country": j.get("country"),
+                                             "country_code": j.get("country_code")}]
+            us = [l for l in places if (l.get("country_code") or "").upper() == "US"]
+            if not us:
+                continue
+            l0 = us[0]
+            city = l0.get("city") if (l0.get("city") or "").strip() not in ("", "-", "Remote") else ""
+            loc = ", ".join(x for x in (city, l0.get("state"), "United States") if x)
             if j.get("remote"):
-                loc = f"Remote, {loc}" if loc else "Remote"
+                loc = f"Remote, {loc}"
             for p in profiles:
                 if strict_location_match(loc, p, config.get("include_remote_us", False)):
                     raw_desc = f"{j.get('description', '')}\n\n{j.get('requirements', '')}"

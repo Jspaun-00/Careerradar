@@ -760,6 +760,10 @@
                 </div>
               </div>
             </div>
+            <div class="pop">
+              <button type="button" onclick="renderQueueManager(); togglePop('queueManager', event)" aria-haspopup="true" title="See every job in the queue, including old ones hidden by filters, and remove them">Manage queue</button>
+              <div id="queueManager" class="popover hidden" style="min-width:380px;max-height:60vh;overflow:auto"></div>
+            </div>
             <button id="runBatchQueueBtn" class="primary" onclick="runBatchAutoApplyQueue()">Run queue (0)</button>
           </div>
         </div>
@@ -1521,6 +1525,33 @@
         seenQueueKeys.add(ctKey);
         return true;
       }).sort((a, b) => (b.resume_catered ? 1 : 0) - (a.resume_catered ? 1 : 0));
+    }
+
+    function renderQueueManager() {
+      const box = document.getElementById("queueManager");
+      if (!box) return;
+      const items = getBatchQueueCandidateJobs();
+      const esc = (t) => String(t || "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+      box.innerHTML = items.length
+        ? `<div style="font-size:12px;opacity:.75;margin-bottom:6px">${items.length} in queue (ignores all feed filters). ✕ removes it from the queue and keeps the job.</div>` +
+          items.map(j => `<div style="display:flex;gap:8px;align-items:center;padding:4px 0;border-top:1px solid var(--border,#3333)">
+            <span style="flex:1;font-size:12.5px"><strong>${esc(j.company)}</strong> — ${esc(j.title)}${j.blocked_count ? ` <em style="opacity:.7">(${j.blocked_count} failed)</em>` : ""}</span>
+            <button type="button" onclick="removeFromQueue('${j.dedup_key}', event)" title="Remove from queue">✕</button></div>`).join("")
+        : `<div style="font-size:12.5px">Queue is empty.</div>`;
+    }
+
+    async function removeFromQueue(dedupKey, ev) {
+      if (ev) ev.stopPropagation();
+      const job = state.jobs.find(j => j.dedup_key === dedupKey);
+      if (!job) return;
+      await fetch("/api/job/status", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ dedup_key: dedupKey, status: "NEW" })
+      });
+      state.jobs.forEach(o => { if (o.dedup_key === dedupKey || (job.url && o.url === job.url)) o.status = "NEW"; });
+      render(window.scrollY);
+      renderQueueManager();
     }
 
     function updateBatchQueueCounter() {

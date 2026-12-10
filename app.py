@@ -651,6 +651,27 @@ async def api_auto_apply(payload: dict = Body(...)):
         resolved_job_status = "HIDDEN"
     else:
         resolved_job_status = job.get("status")
+        # Auto-clean the queue: a starred job that keeps failing (never submitted) is dropped back to NEW
+        # after 3 straight failed attempts, so dead/broken postings stop being retried every run.
+        if job.get("status") == "SAVED" and report.get("status") not in ("busy", "staged_ready", "staged_captcha_gate"):
+            try:
+                import json as _json
+                with open(os.path.join(_APPLIER_DIR, "logs", "run_history.json"), "r", encoding="utf-8") as _f:
+                    _hist = _json.load(_f)
+                _hist = _hist if isinstance(_hist, list) else _hist.get("runs", [])
+                _mine = [r for r in _hist if (r.get("url") or "") == (job.get("url") or "") or
+                         ((r.get("company") or "") == (job.get("company") or "") and (r.get("job_title") or "") == (job.get("title") or ""))]
+                _streak = 0
+                for r in reversed(_mine):
+                    if r.get("status") in ("submitted", "already_applied", "staged_ready"):
+                        break
+                    _streak += 1
+                if _streak >= 3:
+                    update_job_status(dedup_key, "NEW")
+                    resolved_job_status = "NEW"
+                    report.setdefault("warnings", []).append(f"Removed from auto-apply queue after {_streak} failed attempts (unstarred).")
+            except Exception:
+                pass
 
     shot_path = report.get("screenshot_path", "")
     shot_url = ""

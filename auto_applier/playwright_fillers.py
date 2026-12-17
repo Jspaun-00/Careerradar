@@ -25,6 +25,7 @@ from email_code_fetcher import (
 from question_engine import GUESS_SOURCES, QuestionEngine
 from resume_bridge import resolve_resume_pdf
 from self_healer import SelfHealer
+from form_recovery import SUBMIT_BUTTON_SELECTOR, blocked_field_keys, blocked_fields_filled
 from universal_filler import UniversalGuestFiller
 from workday_filler import WorkdayFiller
 
@@ -544,7 +545,7 @@ class AutoApplierEngine:
                     # Safety guarantee: if running in a visible Chrome window in live submit mode and not yet confirmed submitted,
                     # NEVER close the window automatically—keep it open so the user can see/complete it! (Except when skipping a required cover letter, closed/404 job, already_applied, rate_limited, lost_link_redirect, or custom_auth_wall)
                     if not self.headless and not self.dry_run and report.get("status") not in ("submitted", "already_applied", "rate_limited", "skipped_cover_letter_required", "closed_or_expired", "lost_link_redirect", "custom_auth_wall") and not page.is_closed():
-                        self._wait_for_human_or_confirmation(page, report, max_wait_sec=600)
+                        self._wait_for_human_or_confirmation(page, report, max_wait_sec=int(report.pop("_human_wait_left", 600)))
 
             except Exception as e:
                 report["status"] = "error"
@@ -2777,9 +2778,34 @@ class AutoApplierEngine:
         except Exception:
             pass
 
+        blocked = blocked_field_keys(page) if report.get("status") == "validation_blocked" else []
+        filled_polls, auto_resubmits = 0, 0
         for elapsed in range(max_wait_sec):
             if page.is_closed():
                 break
+            # You filled the fields the form flagged but didn't press Submit: press it for you (max 3 times).
+            if blocked and auto_resubmits < 3:
+                if blocked_fields_filled(page, blocked):
+                    filled_polls += 1
+                else:
+                    filled_polls = 0
+                if filled_polls >= 2:
+                    filled_polls = 0
+                    auto_resubmits += 1
+                    try:
+                        self._flush_human_edits(page, report)
+                        sub_btn = page.locator(SUBMIT_BUTTON_SELECTOR).first
+                        if sub_btn.count() > 0 and sub_btn.is_visible() and sub_btn.is_enabled():
+                            sub_btn.scroll_into_view_if_needed(timeout=2000)
+                            sub_btn.click(timeout=5000)
+                            report.setdefault("warnings", []).append("You fixed the flagged fields; pressed Submit for you.")
+                            page.wait_for_timeout(3500)
+                            if self._check_is_submitted(page):
+                                report["status"] = "submitted"
+                                break
+                        blocked = blocked_field_keys(page)  # anything still flagged after the resubmit
+                    except Exception:
+                        pass
             if os.path.exists(abort_sig_file):
                 try:
                     os.remove(abort_sig_file)

@@ -6,6 +6,7 @@ except ImportError:
 import os
 import random
 import re
+import time
 import urllib.parse
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
@@ -322,6 +323,8 @@ class WorkdayFiller:
         # 3. Walk through Workday's multi-step wizard (up to 16 steps)
         last_step_text = ""
         same_step_repetition = 0
+        error_answer_rounds = 0
+        self._human_wait_budget = 600  # total seconds this application may wait on a human, across all steps
 
         for step_iter in range(16):
             page.wait_for_timeout(1500)
@@ -436,7 +439,15 @@ class WorkdayFiller:
                 same_step_repetition += 1
             else:
                 same_step_repetition = 0
+                error_answer_rounds = 0
                 last_step_text = step_text
+
+            # Still on the same step after Save and Continue: answer the flagged fields from the real
+            # choices on the page before asking for a human (at most 2 rounds per step).
+            if same_step_repetition >= 2 and error_answer_rounds < 2:
+                error_answer_rounds += 1
+                if self._answer_workday_field_errors(page, company, job_title, report) > 0:
+                    same_step_repetition = 1
 
             # If we clicked Save & Continue and remained on the same step, inspect the errors immediately!
             # Never mindlessly click Save & Continue in a loop if no field was healed.
@@ -451,7 +462,7 @@ class WorkdayFiller:
                     diagnose_blocking_error_with_vision(page, company, job_title, "workday", report)
                 except Exception:
                     pass
-                if self._wait_for_human_or_step_advance(page, step_text, report, max_wait_sec=120):
+                if self._wait_for_human_or_step_advance(page, step_text, report, max_wait_sec=600):
                     if self._is_workday_submitted(page) or report.get("status") == "submitted":
                         report["status"] = "submitted"
                         self._record_workday_application_success(url, company=company)
@@ -498,6 +509,7 @@ class WorkdayFiller:
             # targeted Workday error healing + Layer 3 Vision Self-Healer before clicking Save and Continue!
             if same_step_repetition >= 1:
                 healed_total = self._heal_workday_step_errors(page, company, job_title, report)
+                healed_total += self._answer_workday_field_errors(page, company, job_title, report)
                 try:
                     from ollama_helper import heal_unfilled_or_error_fields_with_vision
                     healed_total += heal_unfilled_or_error_fields_with_vision(
@@ -520,7 +532,7 @@ class WorkdayFiller:
                         diagnose_blocking_error_with_vision(page, company, job_title, "workday", report)
                     except Exception:
                         pass
-                    if self._wait_for_human_or_step_advance(page, step_text, report, max_wait_sec=240):
+                    if self._wait_for_human_or_step_advance(page, step_text, report, max_wait_sec=600):
                         if self._is_workday_submitted(page) or report.get("status") == "submitted":
                             report["status"] = "submitted"
                             self._record_workday_application_success(url, company=company)
@@ -667,6 +679,24 @@ class WorkdayFiller:
         except Exception:
             base_hdr = ""
 
+        # One shared human-wait budget per application, so a stuck job can't wait 10 minutes over and over.
+        budget = getattr(self, "_human_wait_budget", max_wait_sec)
+        max_wait_sec = int(max(0, min(max_wait_sec, budget)))
+        wait_started = time.time()
+        # Condition D: the blocking fields at the start of the wait. If the human fills them in place,
+        # click Save and Continue for them instead of waiting for them to do it.
+        blocked_labels = self._workday_error_field_labels(page)
+        try:
+            return self._poll_for_human_fix(page, report, current_step_text, max_wait_sec, abort_sig_file,
+                                            base_step, base_url, base_hdr, blocked_labels)
+        finally:
+            self._human_wait_budget = max(0.0, budget - (time.time() - wait_started))
+            report["_human_wait_left"] = self._human_wait_budget  # the final wait after the filler gets only what's left
+
+    def _poll_for_human_fix(self, page: Page, report: Dict[str, Any], current_step_text: str, max_wait_sec: int,
+                            abort_sig_file: str, base_step: str, base_url: str, base_hdr: str,
+                            blocked_labels: List[str]) -> bool:
+        filled_polls = 0
         for _ in range(max_wait_sec):
             try:
                 if page.is_closed():
@@ -710,11 +740,231 @@ class WorkdayFiller:
                     )
                     return True
 
+                # Condition D: the human filled every blocking field but hasn't clicked Save and Continue yet
+                if blocked_labels and self._workday_fields_filled(page, blocked_labels):
+                    filled_polls += 1
+                    if filled_polls >= 2:  # filled on two polls in a row, so they've finished picking
+                        report.setdefault("warnings", []).append(
+                            f"You filled {', '.join(blocked_labels)[:160]}; clicked Save and Continue and resumed auto-fill."
+                        )
+                        report["errors"] = [
+                            e for e in report.get("errors", [])
+                            if not e.startswith("Step validation blocked:") and not e.startswith("[LLM Diagnosis]")
+                        ]
+                        next_btn = page.locator("button[data-automation-id='pageFooterNextButton'], button[data-automation-id='bottom-navigation-next-button']").first
+                        if next_btn.count() > 0 and next_btn.is_visible():
+                            try:
+                                page.keyboard.press("Escape")
+                            except Exception:
+                                pass
+                            self._human_click(page, next_btn)
+                            page.wait_for_timeout(3000)
+                        return True
+                else:
+                    filled_polls = 0
+
                 page.wait_for_timeout(1000)
             except Exception:
                 return False
 
         return False
+
+    # --- Answering the fields Workday flags as blocking --------------------------------------------
+
+    _WD_FIELD_JS = r"""
+        const PLACEHOLDERS = ['select one', 'select an option', 'choose one', '--', ''];
+        const labelOf = (wrap) => {
+            const l = wrap.querySelector('[data-automation-id="formLabel"], label, legend');
+            return ((l && l.innerText) || '').replace(/\*/g, '').replace(/\s+/g, ' ').trim();
+        };
+        const fieldFilled = (wrap) => {
+            if (wrap.querySelector('[data-automation-id="selectedItem"]')) return true;
+            const btn = wrap.querySelector('button[aria-haspopup="listbox"]');
+            if (btn) return !PLACEHOLDERS.includes((btn.innerText || '').trim().toLowerCase());
+            const radios = wrap.querySelectorAll('input[type="radio"]');
+            if (radios.length) return Array.from(radios).some(r => r.checked);
+            const boxes = wrap.querySelectorAll('input[type="checkbox"]');
+            if (boxes.length) return Array.from(boxes).some(b => b.checked);
+            const inp = wrap.querySelector('textarea, input:not([type="hidden"]):not([type="file"])');
+            if (inp) return (inp.value || '').trim().length > 0;
+            return false;
+        };
+        const errorWraps = () => {
+            const out = [];
+            document.querySelectorAll('[data-automation-id="errorMessage"]').forEach(e => {
+                if (e.offsetParent === null) return;
+                const wrap = e.closest('[data-automation-id^="formField"]');
+                if (wrap && !out.includes(wrap)) out.push(wrap);
+            });
+            return out;
+        };
+        const wrapsByLabel = (lbl) => Array.from(document.querySelectorAll('[data-automation-id^="formField"]'))
+            .filter(w => w.offsetParent !== null && !w.querySelector('[data-automation-id^="formField"]') && labelOf(w) === lbl);
+    """
+
+    def _workday_error_field_labels(self, page: Page) -> List[str]:
+        """Labels of the still-empty fields that show a Workday validation error (bad-format fields already have a value)."""
+        try:
+            return page.evaluate("() => {" + self._WD_FIELD_JS + "return errorWraps().filter(w => !fieldFilled(w)).map(labelOf).filter(Boolean); }") or []
+        except Exception:
+            return []
+
+    def _workday_fields_filled(self, page: Page, labels: List[str]) -> bool:
+        """True when every field with one of these labels now has a value (chosen option, text, checked box)."""
+        try:
+            return bool(page.evaluate(
+                "(labels) => {" + self._WD_FIELD_JS +
+                "return labels.every(l => { const ws = wrapsByLabel(l); return ws.length > 0 && ws.every(fieldFilled); }); }",
+                labels,
+            ))
+        except Exception:
+            return False
+
+    def _choose_answer(self, label: str, ftype: str, options: List[str], company: str, job_title: str) -> Optional[str]:
+        """Question engine first (profile rules, saved answers); local model only when it has no answer."""
+        ans = None
+        try:
+            ans = self.qe.answer_question(label, ftype, options or None, company, job_title, required=True)
+        except Exception:
+            ans = None
+        if options and ans and self.healer._pick_best_option_index(options, ans) is None:
+            ans = None  # the rule's answer isn't one of the choices on this page
+        if not ans or ans == "Not applicable":
+            try:
+                from ollama_helper import ask_ollama_question_fallback
+                ans = ask_ollama_question_fallback(label=label, field_type=ftype, options=options or None,
+                                                   company=company, job_title=job_title)
+            except Exception:
+                ans = None
+        return ans or None
+
+    def _visible_option_texts(self, page: Page) -> List[str]:
+        try:
+            return page.evaluate("""() => Array.from(document.querySelectorAll(
+                'li[role="option"], div[role="option"], [data-automation-id="promptOption"]'))
+                .filter(o => o.offsetParent !== null && o.getAttribute('aria-disabled') !== 'true')
+                .map(o => (o.innerText || '').trim())""") or []
+        except Exception:
+            return []
+
+    def _click_option(self, page: Page, text: str) -> None:
+        opts = page.locator("li[role='option'], div[role='option'], [data-automation-id='promptOption']")
+        for i in range(min(opts.count(), 300)):
+            o = opts.nth(i)
+            try:
+                if o.is_visible() and (o.inner_text() or "").strip() == text:
+                    o.scroll_into_view_if_needed(timeout=1500)
+                    o.click(timeout=3000)
+                    return
+            except Exception:
+                continue
+
+    def _answer_workday_field_errors(self, page: Page, company: str, job_title: str, report: Dict[str, Any]) -> int:
+        """
+        Reads every field Workday flags with an error, works out an answer from the real choices on the page
+        (question engine, then the local model), fills it, and counts it only if the field now has a value.
+        Fields it can't answer confidently are left for a human.
+        """
+        try:
+            from ollama_helper import OPT_IN_RE
+        except Exception:
+            OPT_IN_RE = re.compile(r"text message|\bsms\b|whatsapp|newsletter|marketing|talent community|job alerts?\b", re.I)
+        try:
+            fields = page.evaluate("() => {" + self._WD_FIELD_JS + """
+                document.querySelectorAll('[data-cr-fix]').forEach(w => w.removeAttribute('data-cr-fix'));
+                return errorWraps().filter(w => !fieldFilled(w)).map((w, i) => {
+                    w.setAttribute('data-cr-fix', String(i));
+                    let kind = 'text';
+                    if (w.querySelector('button[aria-haspopup="listbox"]')) kind = 'listbox';
+                    else if (w.querySelector('[data-automation-id="multiSelectContainer"], [data-automation-id="promptIcon"], [data-automation-id="promptSearchButton"]')) kind = 'prompt';
+                    else if (w.querySelector('input[type="radio"]')) kind = 'radio';
+                    else if (w.querySelector('input[type="checkbox"]')) kind = 'checkbox';
+                    else if (w.querySelector('[data-automation-id*="dateSection"], input[data-automation-id*="date" i]')) kind = 'date';
+                    const radios = Array.from(w.querySelectorAll('input[type="radio"]')).map(r => {
+                        const l = (r.id && document.querySelector(`label[for="${CSS.escape(r.id)}"]`)) || r.closest('label');
+                        return ((l && l.innerText) || r.value || '').trim();
+                    });
+                    return {key: String(i), label: labelOf(w), kind, radios};
+                }).filter(f => f.label);
+            }""") or []
+        except Exception:
+            return 0
+
+        fixed = 0
+        for f in fields[:8]:
+            label, kind = f["label"], f["kind"]
+            if kind in ("date", "checkbox") or OPT_IN_RE.search(label):
+                continue  # dates and tick-boxes (consents, opt-ins) are left for a human
+            wrap = page.locator(f"[data-cr-fix='{f['key']}']").first
+            chosen = None
+            try:
+                if wrap.count() == 0:
+                    continue
+                if kind == "listbox":
+                    btn = wrap.locator("button[aria-haspopup='listbox']").first
+                    self._human_click(page, btn)
+                    opts: List[str] = []
+                    for _ in range(10):
+                        page.wait_for_timeout(250)
+                        opts = [o for o in self._visible_option_texts(page)
+                                if o and o.strip().lower() not in ("select one", "select an option", "choose one", "--")]
+                        if opts:
+                            break
+                    ans = self._choose_answer(label, "select", opts, company, job_title) if opts else None
+                    idx = self.healer._pick_best_option_index(opts, ans) if ans else None
+                    if idx is None:
+                        page.keyboard.press("Escape")
+                        continue
+                    chosen = opts[idx]
+                    self._click_option(page, chosen)
+                elif kind == "prompt":
+                    inp = wrap.locator("input").first
+                    ans = self._choose_answer(label, "select", [], company, job_title)
+                    self._human_click(page, inp)
+                    if ans:
+                        inp.fill(ans[:40])
+                        inp.press("Enter")
+                    for _level in range(2):  # Workday prompts can nest: category, then the item
+                        page.wait_for_timeout(900)
+                        opts = self._visible_option_texts(page)
+                        idx = self.healer._pick_best_option_index(opts, ans or "") if opts else None
+                        if idx is None and opts:
+                            pick = self._choose_answer(label, "select", opts, company, job_title)
+                            idx = self.healer._pick_best_option_index(opts, pick) if pick else None
+                        if idx is None:
+                            break
+                        chosen = opts[idx]
+                        self._click_option(page, chosen)
+                        if wrap.locator("[data-automation-id='selectedItem']").count() > 0:
+                            break
+                    page.keyboard.press("Escape")
+                elif kind == "radio":
+                    opts = [r for r in f.get("radios") or [] if r]
+                    ans = self._choose_answer(label, "radio", opts, company, job_title) if opts else None
+                    idx = self.healer._pick_best_option_index(opts, ans) if ans else None
+                    if idx is None:
+                        continue
+                    chosen = opts[idx]
+                    wrap.locator("label").filter(has_text=chosen).first.click(timeout=3000)
+                else:
+                    ans = self._choose_answer(label, "text", [], company, job_title)
+                    if not ans:
+                        continue
+                    chosen = ans
+                    self._human_type(page, wrap.locator("textarea, input:not([type='hidden']):not([type='file'])").first, ans)
+                page.wait_for_timeout(400)
+            except Exception:
+                try:
+                    page.keyboard.press("Escape")
+                except Exception:
+                    pass
+                continue
+            if chosen and self._workday_fields_filled(page, [label]):
+                fixed += 1
+                report["fields_filled"].append({"field": "error_answer", "label": f"[Answered error] {label}",
+                                                "value": str(chosen)[:120], "type": "error_answer"})
+                report.setdefault("warnings", []).append(f"Answered blocking question '{label[:80]}' with '{str(chosen)[:60]}'.")
+        return fixed
 
     def _is_url_already_applied(self, url: str) -> bool:
         """Checks if this specific job URL has already been recorded as submitted in workday_accounts.json."""

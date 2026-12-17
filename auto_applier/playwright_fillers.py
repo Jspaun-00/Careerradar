@@ -25,7 +25,7 @@ from email_code_fetcher import (
 from question_engine import GUESS_SOURCES, QuestionEngine
 from resume_bridge import resolve_resume_pdf
 from self_healer import SelfHealer
-from form_recovery import SUBMIT_BUTTON_SELECTOR, blocked_field_keys, blocked_fields_filled
+from form_recovery import SUBMIT_BUTTON_SELECTOR, blocked_field_keys, blocked_fields_filled, clear_tags
 from universal_filler import UniversalGuestFiller
 from workday_filler import WorkdayFiller
 
@@ -2796,8 +2796,7 @@ class AutoApplierEngine:
                         self._flush_human_edits(page, report)
                         sub_btn = page.locator(SUBMIT_BUTTON_SELECTOR).first
                         if sub_btn.count() > 0 and sub_btn.is_visible() and sub_btn.is_enabled():
-                            sub_btn.scroll_into_view_if_needed(timeout=2000)
-                            sub_btn.click(timeout=5000)
+                            WorkdayFiller._human_click(page, sub_btn)
                             report.setdefault("warnings", []).append("You fixed the flagged fields; pressed Submit for you.")
                             page.wait_for_timeout(3500)
                             if self._check_is_submitted(page):
@@ -2908,6 +2907,8 @@ class AutoApplierEngine:
                 page.wait_for_timeout(1000)
             except Exception:
                 break
+        if blocked:
+            clear_tags(page)
 
     @staticmethod
     def _inject_security_code_and_submit(page: Page, code_val: str) -> None:

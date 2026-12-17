@@ -19,6 +19,7 @@ from email_code_fetcher import _load_env_vars
 from question_engine import QuestionEngine, company_matches
 import persona
 from self_healer import SelfHealer
+from form_recovery import clear_tags
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 WORKDAY_VAULT_PATH = os.path.join(BASE_DIR, "workday_accounts.json")
@@ -690,6 +691,7 @@ class WorkdayFiller:
             return self._poll_for_human_fix(page, report, current_step_text, max_wait_sec, abort_sig_file,
                                             base_step, base_url, base_hdr, blocked_labels)
         finally:
+            clear_tags(page)
             self._human_wait_budget = max(0.0, budget - (time.time() - wait_started))
             report["_human_wait_left"] = self._human_wait_budget  # the final wait after the filler gets only what's left
 
@@ -853,8 +855,7 @@ class WorkdayFiller:
             o = opts.nth(i)
             try:
                 if o.is_visible() and (o.inner_text() or "").strip() == text:
-                    o.scroll_into_view_if_needed(timeout=1500)
-                    o.click(timeout=3000)
+                    self._human_click(page, o)
                     return
             except Exception:
                 continue
@@ -922,7 +923,7 @@ class WorkdayFiller:
                     ans = self._choose_answer(label, "select", [], company, job_title)
                     self._human_click(page, inp)
                     if ans:
-                        inp.fill(ans[:40])
+                        self._human_type(page, inp, ans[:40])
                         inp.press("Enter")
                     for _level in range(2):  # Workday prompts can nest: category, then the item
                         page.wait_for_timeout(900)
@@ -945,7 +946,7 @@ class WorkdayFiller:
                     if idx is None:
                         continue
                     chosen = opts[idx]
-                    wrap.locator("label").filter(has_text=chosen).first.click(timeout=3000)
+                    self._human_click(page, wrap.locator("label").filter(has_text=chosen).first)
                 else:
                     ans = self._choose_answer(label, "text", [], company, job_title)
                     if not ans:
@@ -964,6 +965,7 @@ class WorkdayFiller:
                 report["fields_filled"].append({"field": "error_answer", "label": f"[Answered error] {label}",
                                                 "value": str(chosen)[:120], "type": "error_answer"})
                 report.setdefault("warnings", []).append(f"Answered blocking question '{label[:80]}' with '{str(chosen)[:60]}'.")
+        clear_tags(page)
         return fixed
 
     def _is_url_already_applied(self, url: str) -> bool:

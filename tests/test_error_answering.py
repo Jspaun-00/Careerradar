@@ -102,6 +102,7 @@ class WorkdayErrorAnswering(_Base):
         self.assertEqual(self.page.inner_text("#colbtn"), "Select One")
         self.assertFalse(self.page.is_checked("#smsbox"))
         self.assertTrue(any("How Did You Hear" in w for w in self.report["warnings"]))
+        self.assertEqual(self.page.locator("[data-cr-fix], [data-cr-blocked]").count(), 0)  # no tracking tags left behind
 
     def test_unanswerable_question_is_left_for_human_and_menu_closed(self):
         self.page.set_content(WD_PAGE)

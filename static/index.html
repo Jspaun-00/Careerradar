@@ -754,8 +754,7 @@
                 <div class="filter-group">
                   <label for="queueSpacingModeSelect">Spacing between applications</label>
                   <select id="queueSpacingModeSelect">
-                    <option value="fast">5 seconds</option>
-                    <option value="natural">3 to 8 minutes, randomized</option>
+                    <option value="fast">5 seconds (each application finishes before the next starts)</option>
                   </select>
                 </div>
               </div>
@@ -2356,11 +2355,8 @@
 
         // Apply inter-application pacing jitter before next item in queue
         if (i < candidates.length - 1) {
-          const spEl = document.getElementById("queueSpacingModeSelect");
-          const spMode = spEl ? spEl.value : "fast";
-          const waitSec = spMode === "natural"
-            ? Math.floor(180 + Math.random() * 300) // 3 to 8 minutes randomized jitter
-            : Math.floor(4 + Math.random() * 3);    // 4 to 7 seconds interactive spacing
+          // Each job (Gemini resume, PDF, application) is awaited above, so nothing stacks; this is just a short breather.
+          const waitSec = Math.floor(4 + Math.random() * 3);    // 4 to 7 seconds
           console.log(`[BatchQueue] Pacing cooldown (${waitSec}s) before next role...`);
           for (let rem = waitSec; rem > 0; rem--) {
             if (btn) btn.textContent = `⏱️ PacingCooldown (${rem}s) -> Next [${i + 2}/${candidates.length}]`;

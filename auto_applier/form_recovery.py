@@ -84,3 +84,13 @@ def blocked_fields_filled(page: Any, keys: List[str]) -> bool:
         }""", keys))
     except Exception:
         return False
+
+
+def clear_tags(page: Any) -> None:
+    """Removes the tracking attributes this module and the Workday answerer put on the page."""
+    try:
+        page.evaluate("""() => document.querySelectorAll('[data-cr-blocked], [data-cr-blocked-label], [data-cr-fix]').forEach(w => {
+            w.removeAttribute('data-cr-blocked'); w.removeAttribute('data-cr-blocked-label'); w.removeAttribute('data-cr-fix');
+        })""")
+    except Exception:
+        pass

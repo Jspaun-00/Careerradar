@@ -29,6 +29,9 @@ _FIELD_JS = r"""
     const filled = (wrap) => {
         if (wrap.querySelector('[data-automation-id="selectedItem"], [class*="singleValue"], [class*="multiValue"], '
             + '[class*="single-value"], [class*="multi-value"]')) return true;
+        // search-and-pick boxes: typed search text alone is not an answer
+        if (wrap.querySelector('[data-automation-id="multiSelectContainer"], [data-automation-id="promptIcon"], '
+            + '[data-automation-id="promptSearchButton"], [role="combobox"]')) return false;
         const btn = wrap.querySelector('button[aria-haspopup="listbox"]');
         if (btn) return !PLACEHOLDERS.includes((btn.innerText || '').trim().toLowerCase());
         const choices = wrap.querySelectorAll('input[type="radio"], input[type="checkbox"]');
@@ -69,6 +72,27 @@ def blocked_field_keys(page: Any) -> List[str]:
         }""") or []
     except Exception:
         return []
+
+
+def blocked_fields_state(page: Any, keys: List[str]) -> dict:
+    """filled: every tagged field has a value; editing: the cursor is still in a text box among them;
+    sig: the current values, so the caller can wait until they stop changing (no half-typed submits)."""
+    if not keys:
+        return {}
+    try:
+        return page.evaluate("(keys) => {" + _FIELD_JS + r"""
+            const wraps = keys.map(k => document.querySelector(`[data-cr-blocked="${k}"]`));
+            const a = document.activeElement;
+            const editing = Boolean(a && (a.tagName === 'TEXTAREA' || (a.tagName === 'INPUT'
+                && !['radio', 'checkbox', 'button', 'submit', 'file'].includes(a.type)))
+                && wraps.some(w => w && w.contains(a)));
+            const sig = wraps.map(w => !w ? '' : Array.from(w.querySelectorAll('input, textarea, select'))
+                .map(e => (e.type === 'radio' || e.type === 'checkbox') ? String(e.checked) : (e.value || '')).join('|')
+                + '#' + (w.innerText || '').length).join('||');
+            return {filled: wraps.every(w => Boolean(w) && filled(w)), editing, sig};
+        }""", keys) or {}
+    except Exception:
+        return {}
 
 
 def blocked_fields_filled(page: Any, keys: List[str]) -> bool:

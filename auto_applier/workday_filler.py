@@ -328,6 +328,7 @@ class WorkdayFiller:
         last_step_text = ""
         same_step_repetition = 0
         error_answer_rounds = 0
+        just_answered = 0  # fields the error pass below filled this round; they count as healed
         self._human_wait_budget = 600  # total seconds this application may wait on a human, across all steps
 
         for step_iter in range(16):
@@ -450,7 +451,8 @@ class WorkdayFiller:
             # choices on the page before asking for a human (at most 2 rounds per step).
             if same_step_repetition >= 2 and error_answer_rounds < 2:
                 error_answer_rounds += 1
-                if self._answer_workday_field_errors(page, company, job_title, report) > 0:
+                just_answered = self._answer_workday_field_errors(page, company, job_title, report)
+                if just_answered > 0:
                     same_step_repetition = 1
 
             # If we clicked Save & Continue and remained on the same step, inspect the errors immediately!
@@ -513,7 +515,8 @@ class WorkdayFiller:
             # targeted Workday error healing + Layer 3 Vision Self-Healer before clicking Save and Continue!
             if same_step_repetition >= 1:
                 healed_total = self._heal_workday_step_errors(page, company, job_title, report)
-                healed_total += self._answer_workday_field_errors(page, company, job_title, report)
+                healed_total += self._answer_workday_field_errors(page, company, job_title, report) + just_answered
+                just_answered = 0
                 try:
                     from ollama_helper import heal_unfilled_or_error_fields_with_vision
                     healed_total += heal_unfilled_or_error_fields_with_vision(
@@ -701,7 +704,7 @@ class WorkdayFiller:
     def _poll_for_human_fix(self, page: Page, report: Dict[str, Any], current_step_text: str, max_wait_sec: int,
                             abort_sig_file: str, base_step: str, base_url: str, base_hdr: str,
                             blocked_labels: List[str]) -> bool:
-        filled_polls = 0
+        filled_polls, last_sig = 0, None
         for _ in range(max_wait_sec):
             try:
                 if page.is_closed():
@@ -746,9 +749,11 @@ class WorkdayFiller:
                     return True
 
                 # Condition D: the human filled every blocking field but hasn't clicked Save and Continue yet
-                if blocked_labels and self._workday_fields_filled(page, blocked_labels):
+                st = self._workday_fields_state(page, blocked_labels) if blocked_labels else {}
+                if st.get("filled") and not st.get("editing") and st.get("sig") == last_sig:
                     filled_polls += 1
-                    if filled_polls >= 2:  # filled on two polls in a row, so they've finished picking
+                    # unchanged for 3 polls in a row and the cursor is out of the box: they've finished
+                    if filled_polls >= 3:
                         report.setdefault("warnings", []).append(
                             f"You filled {', '.join(blocked_labels)[:160]}; clicked Save and Continue and resumed auto-fill."
                         )
@@ -767,6 +772,7 @@ class WorkdayFiller:
                         return True
                 else:
                     filled_polls = 0
+                last_sig = st.get("sig")
 
                 page.wait_for_timeout(1000)
             except Exception:
@@ -784,6 +790,8 @@ class WorkdayFiller:
         };
         const fieldFilled = (wrap) => {
             if (wrap.querySelector('[data-automation-id="selectedItem"]')) return true;
+            if (wrap.querySelector('[data-automation-id="multiSelectContainer"], [data-automation-id="promptIcon"], '
+                + '[data-automation-id="promptSearchButton"]')) return false;  // search text alone is not an answer
             const btn = wrap.querySelector('button[aria-haspopup="listbox"]');
             if (btn) return !PLACEHOLDERS.includes((btn.innerText || '').trim().toLowerCase());
             const radios = wrap.querySelectorAll('input[type="radio"]');
@@ -814,6 +822,23 @@ class WorkdayFiller:
         except Exception:
             return []
 
+    def _workday_fields_state(self, page: Page, labels: List[str]) -> Dict[str, Any]:
+        """filled: every field has a value; editing: the person's cursor is still in a text box among them;
+        sig: the current values, so the caller can wait until they stop changing."""
+        try:
+            return page.evaluate(
+                "(labels) => {" + self._WD_FIELD_JS + """
+                const wraps = labels.flatMap(l => wrapsByLabel(l));
+                const a = document.activeElement;
+                const editing = Boolean(a && (a.tagName === 'TEXTAREA' || (a.tagName === 'INPUT' && !['radio','checkbox','button','submit'].includes(a.type)))
+                    && wraps.some(w => w.contains(a)));
+                const sig = wraps.map(w => Array.from(w.querySelectorAll('input, textarea, button[aria-haspopup="listbox"], [data-automation-id="selectedItem"]'))
+                    .map(e => (e.type === 'radio' || e.type === 'checkbox') ? String(e.checked) : (e.value !== undefined && e.tagName !== 'BUTTON' ? e.value : e.innerText)).join('|')).join('||');
+                return {filled: labels.every(l => { const ws = wrapsByLabel(l); return ws.length > 0 && ws.every(fieldFilled); }), editing, sig};
+            }""", labels) or {}
+        except Exception:
+            return {}
+
     def _workday_fields_filled(self, page: Page, labels: List[str]) -> bool:
         """True when every field with one of these labels now has a value (chosen option, text, checked box)."""
         try:
@@ -826,22 +851,34 @@ class WorkdayFiller:
             return False
 
     def _choose_answer(self, label: str, ftype: str, options: List[str], company: str, job_title: str) -> Optional[str]:
-        """Question engine first (profile rules, saved answers); local model only when it has no answer."""
-        ans = None
+        """
+        Question engine first (profile rules, saved answers, compliance rules). If it answers, use that answer
+        only when it matches a real choice; if it deliberately declines ("", "Not applicable", a placeholder),
+        or its answer isn't on the page, leave the field for a human. The local model is asked only when the
+        engine has no rule at all (None), and only to pick among the page's real choices, never free text.
+        """
         try:
             ans = self.qe.answer_question(label, ftype, options or None, company, job_title, required=True)
         except Exception:
-            ans = None
-        if options and ans and self.healer._pick_best_option_index(options, ans) is None:
-            ans = None  # the rule's answer isn't one of the choices on this page
-        if not ans or ans == "Not applicable":
-            try:
-                from ollama_helper import ask_ollama_question_fallback
-                ans = ask_ollama_question_fallback(label=label, field_type=ftype, options=options or None,
-                                                   company=company, job_title=job_title)
-            except Exception:
-                ans = None
-        return ans or None
+            return None
+        if ans is not None:
+            ans = str(ans).strip()
+            if not ans or ans == "Not applicable" or ans.startswith("__"):
+                return None
+            if options and self.healer._pick_best_option_index(options, ans) is None:
+                return None
+            return ans
+        if not options:
+            return None
+        try:
+            from ollama_helper import ask_ollama_question_fallback
+            ans = ask_ollama_question_fallback(label=label, field_type=ftype, options=options,
+                                               company=company, job_title=job_title)
+        except Exception:
+            return None
+        if ans and self.healer._pick_best_option_index(options, ans) is not None:
+            return ans
+        return None
 
     def _visible_option_texts(self, page: Page) -> List[str]:
         try:
@@ -886,7 +923,7 @@ class WorkdayFiller:
                     else if (w.querySelector('[data-automation-id*="dateSection"], input[data-automation-id*="date" i]')) kind = 'date';
                     const radios = Array.from(w.querySelectorAll('input[type="radio"]')).map(r => {
                         const l = (r.id && document.querySelector(`label[for="${CSS.escape(r.id)}"]`)) || r.closest('label');
-                        return ((l && l.innerText) || r.value || '').trim();
+                        return {text: ((l && l.innerText) || r.value || '').trim(), id: r.id || ''};
                     });
                     return {key: String(i), label: labelOf(w), kind, radios};
                 }).filter(f => f.label);
@@ -943,13 +980,20 @@ class WorkdayFiller:
                             break
                     page.keyboard.press("Escape")
                 elif kind == "radio":
-                    opts = [r for r in f.get("radios") or [] if r]
+                    radios = [r for r in f.get("radios") or [] if r.get("text")]
+                    opts = [r["text"] for r in radios]
                     ans = self._choose_answer(label, "radio", opts, company, job_title) if opts else None
                     idx = self.healer._pick_best_option_index(opts, ans) if ans else None
                     if idx is None:
                         continue
                     chosen = opts[idx]
-                    self._human_click(page, wrap.locator("label").filter(has_text=chosen).first)
+                    rid = radios[idx]["id"]
+                    target = page.locator(f"label[for={json.dumps(rid)}]").first if rid else None
+                    if target is None or target.count() == 0:
+                        target = page.locator(f"[id={json.dumps(rid)}]").first if rid else None
+                    if target is None or target.count() == 0:
+                        continue
+                    self._human_click(page, target)
                 else:
                     ans = self._choose_answer(label, "text", [], company, job_title)
                     if not ans:
@@ -963,6 +1007,13 @@ class WorkdayFiller:
                 except Exception:
                     pass
                 continue
+            if kind == "radio" and chosen:
+                try:
+                    rid = f["radios"][[r["text"] for r in f["radios"] if r.get("text")].index(chosen)]["id"]
+                    if not page.locator(f"[id={json.dumps(rid)}]").first.is_checked():
+                        chosen = None
+                except Exception:
+                    chosen = None
             if chosen and self._workday_fields_filled(page, [label]):
                 fixed += 1
                 report["fields_filled"].append({"field": "error_answer", "label": f"[Answered error] {label}",

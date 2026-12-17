@@ -28,7 +28,7 @@ from self_healer import SelfHealer
 import importlib as _importlib
 import form_recovery as _form_recovery
 _importlib.reload(_form_recovery)  # app.py reloads the fillers per job but not this module
-from form_recovery import SUBMIT_BUTTON_SELECTOR, blocked_field_keys, blocked_fields_filled, clear_tags
+from form_recovery import SUBMIT_BUTTON_SELECTOR, blocked_field_keys, blocked_fields_state, clear_tags
 from universal_filler import UniversalGuestFiller
 from workday_filler import WorkdayFiller
 
@@ -548,7 +548,9 @@ class AutoApplierEngine:
                     # Safety guarantee: if running in a visible Chrome window in live submit mode and not yet confirmed submitted,
                     # NEVER close the window automatically—keep it open so the user can see/complete it! (Except when skipping a required cover letter, closed/404 job, already_applied, rate_limited, lost_link_redirect, or custom_auth_wall)
                     if not self.headless and not self.dry_run and report.get("status") not in ("submitted", "already_applied", "rate_limited", "skipped_cover_letter_required", "closed_or_expired", "lost_link_redirect", "custom_auth_wall") and not page.is_closed():
-                        self._wait_for_human_or_confirmation(page, report, max_wait_sec=int(report.pop("_human_wait_left", 600)))
+                        _wait_left = int(report.pop("_human_wait_left", 600))
+                        if _wait_left > 0:
+                            self._wait_for_human_or_confirmation(page, report, max_wait_sec=_wait_left)
 
             except Exception as e:
                 report["status"] = "error"
@@ -2782,17 +2784,20 @@ class AutoApplierEngine:
             pass
 
         blocked = blocked_field_keys(page) if report.get("status") == "validation_blocked" else []
-        filled_polls, auto_resubmits = 0, 0
+        filled_polls, auto_resubmits, last_sig = 0, 0, None
         for elapsed in range(max_wait_sec):
             if page.is_closed():
                 break
             # You filled the fields the form flagged but didn't press Submit: press it for you (max 3 times).
             if blocked and auto_resubmits < 3:
-                if blocked_fields_filled(page, blocked):
+                st = blocked_fields_state(page, blocked)
+                # filled, cursor out of the box, and unchanged for 3 polls in a row: they've finished
+                if st.get("filled") and not st.get("editing") and st.get("sig") == last_sig:
                     filled_polls += 1
                 else:
                     filled_polls = 0
-                if filled_polls >= 2:
+                last_sig = st.get("sig")
+                if filled_polls >= 3:
                     filled_polls = 0
                     auto_resubmits += 1
                     try:

@@ -320,26 +320,35 @@ class ReviewFindings(_Base):
         self.assertEqual(len(keys), 1)
         self.assertFalse(form_recovery.blocked_fields_state(self.page, keys).get("filled"))
 
-    def test_engine_decline_is_never_sent_to_local_model(self):
+    def test_rules_first_then_local_model(self):
         f = self.filler
-        with patch.object(ollama_helper, "ask_ollama_question_fallback", return_value="Yes") as ol:
-            for declined in ("", "Not applicable", "__NEEDS_LIVE_OPTIONS__"):
-                with patch.object(f.qe, "answer_question", return_value=declined):
-                    self.assertIsNone(f._choose_answer("Q?", "select", ["Yes", "No"], "C", "T"))
-            # a compliance "No" that isn't among this page's wording goes to a human, not the model
-            with patch.object(f.qe, "answer_question", return_value="No"):
-                self.assertIsNone(f._choose_answer("Will you require sponsorship?", "select",
-                                                   ["I will require sponsorship now or later", "I will not need it"], "C", "T"))
-            # no options (free text): the model is never asked
-            with patch.object(f.qe, "answer_question", return_value=None):
-                self.assertIsNone(f._choose_answer("Describe a project", "text", [], "C", "T"))
+        opts = ["I will require sponsorship now or later", "I will not need sponsorship"]
+        # 1. Rule answer matches a choice: used as is, model never asked
+        with patch.object(ollama_helper, "ask_ollama_question_fallback") as ol, \
+             patch.object(f.qe, "answer_question", return_value="Yes"):
+            self.assertEqual(f._choose_answer("Q?", "select", ["Yes", "No"], "C", "T"), "Yes")
             self.assertEqual(ol.call_count, 0)
-            # no rule at all + real choices: the model may pick one of them
-            with patch.object(f.qe, "answer_question", return_value=None):
-                self.assertEqual(f._choose_answer("Preferred shift?", "select", ["Yes", "No"], "C", "T"), "Yes")
+        # 2. Rule says "No" but the page words it differently: the model maps the rule's answer, told what it is
+        with patch.object(ollama_helper, "ask_ollama_question_fallback", return_value="I will not need sponsorship") as ol, \
+             patch.object(f.qe, "answer_question", return_value="No"):
+            self.assertEqual(f._choose_answer("Will you require sponsorship?", "select", opts, "C", "T"), "I will not need sponsorship")
+            self.assertIn("The candidate's answer is: No", ol.call_args.kwargs["label"])
+        # 3. Rules have nothing / declined: the model answers from the page's choices
+        for declined in (None, "", "__NEEDS_LIVE_OPTIONS__", "Not applicable"):
+            with patch.object(ollama_helper, "ask_ollama_question_fallback", return_value="No"), \
+                 patch.object(f.qe, "answer_question", return_value=declined):
+                self.assertEqual(f._choose_answer("Preferred shift?", "select", ["Yes", "No"], "C", "T"), "No", declined)
+        # the model's pick must be a real choice
         with patch.object(ollama_helper, "ask_ollama_question_fallback", return_value="Maybe"), \
              patch.object(f.qe, "answer_question", return_value=None):
-            self.assertIsNone(f._choose_answer("Preferred shift?", "select", ["Yes", "No"], "C", "T"))  # off-list pick refused
+            self.assertIsNone(f._choose_answer("Preferred shift?", "select", ["Yes", "No"], "C", "T"))
+        # text: rule answer used; nothing from rules -> model's short answer; rule's "Not applicable" kept if model has none
+        with patch.object(ollama_helper, "ask_ollama_question_fallback", return_value="Austin, TX"), \
+             patch.object(f.qe, "answer_question", return_value=None):
+            self.assertEqual(f._choose_answer("Current city", "text", [], "C", "T"), "Austin, TX")
+        with patch.object(ollama_helper, "ask_ollama_question_fallback", return_value=None), \
+             patch.object(f.qe, "answer_question", return_value="Not applicable"):
+            self.assertEqual(f._choose_answer("If yes, please specify", "text", [], "C", "T"), "Not applicable")
 
     def test_radio_clicks_exact_option_not_a_lookalike_label(self):
         self.page.set_content("""<div data-automation-id="formField-q">

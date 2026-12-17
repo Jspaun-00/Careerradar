@@ -852,33 +852,42 @@ class WorkdayFiller:
 
     def _choose_answer(self, label: str, ftype: str, options: List[str], company: str, job_title: str) -> Optional[str]:
         """
-        Question engine first (profile rules, saved answers, compliance rules). If it answers, use that answer
-        only when it matches a real choice; if it deliberately declines ("", "Not applicable", a placeholder),
-        or its answer isn't on the page, leave the field for a human. The local model is asked only when the
-        engine has no rule at all (None), and only to pick among the page's real choices, never free text.
+        1. Your rules (question engine) answer and it's one of the page's choices (or a text field): use it.
+        2. Your rules answer but the page words it differently ("No" vs "I will not require sponsorship"):
+           the local model maps YOUR answer onto the matching choice; it does not decide the answer itself.
+        3. Your rules have nothing usable: the local model reads the question and picks from the page's choices
+           (or writes a short text answer; essays stay with the story bank, the model refuses those).
+        Any pick must be one of the page's real choices.
         """
         try:
             ans = self.qe.answer_question(label, ftype, options or None, company, job_title, required=True)
         except Exception:
-            return None
-        if ans is not None:
-            ans = str(ans).strip()
-            if not ans or ans == "Not applicable" or ans.startswith("__"):
-                return None
-            if options and self.healer._pick_best_option_index(options, ans) is None:
-                return None
+            ans = None
+        ans = str(ans).strip() if ans is not None else ""
+        usable = bool(ans) and not ans.startswith("__")
+        if usable and options and self.healer._pick_best_option_index(options, ans) is not None:
             return ans
-        if not options:
-            return None
+        if usable and not options and ans != "Not applicable":
+            return ans
+
         try:
             from ollama_helper import ask_ollama_question_fallback
-            ans = ask_ollama_question_fallback(label=label, field_type=ftype, options=options,
-                                               company=company, job_title=job_title)
         except Exception:
             return None
-        if ans and self.healer._pick_best_option_index(options, ans) is not None:
-            return ans
-        return None
+        if usable and options and ans != "Not applicable":
+            ask_label = f"{label}\nThe candidate's answer is: {ans}. Choose the option that means exactly that."
+        else:
+            ask_label = label
+        try:
+            pick = ask_ollama_question_fallback(label=ask_label, field_type=ftype, options=options or None,
+                                                company=company, job_title=job_title)
+        except Exception:
+            pick = None
+        if not pick:
+            return ans if (usable and not options) else None
+        if options and self.healer._pick_best_option_index(options, pick) is None:
+            return None
+        return pick
 
     def _visible_option_texts(self, page: Page) -> List[str]:
         try:
@@ -995,11 +1004,13 @@ class WorkdayFiller:
                         continue
                     self._human_click(page, target)
                 else:
-                    ans = self._choose_answer(label, "text", [], company, job_title)
+                    box = wrap.locator("textarea, input:not([type='hidden']):not([type='file'])").first
+                    is_essay = box.evaluate("e => e.tagName === 'TEXTAREA'")
+                    ans = self._choose_answer(label, "textarea" if is_essay else "text", [], company, job_title)
                     if not ans:
                         continue
                     chosen = ans
-                    self._human_type(page, wrap.locator("textarea, input:not([type='hidden']):not([type='file'])").first, ans)
+                    self._human_type(page, box, ans)
                 page.wait_for_timeout(400)
             except Exception:
                 try:

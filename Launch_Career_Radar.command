@@ -17,7 +17,7 @@ import subprocess, os, sys
 venv_python = os.path.abspath('.venv/bin/python3')
 py = venv_python if os.path.exists(venv_python) else sys.executable
 with open('server.log', 'a') as f:
-    subprocess.Popen([py, 'app.py'], stdout=f, stderr=f, stdin=subprocess.DEVNULL, start_new_session=True)
+    subprocess.Popen([py, '-u', 'app.py'], stdout=f, stderr=f, stdin=subprocess.DEVNULL, start_new_session=True)
 "
     sleep 2
 fi

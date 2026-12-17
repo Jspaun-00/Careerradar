@@ -2291,6 +2291,35 @@
       await triggerCaterResume(dedupKey, true, submitMode);
     }
 
+    // BEGIN batch-queue
+    // Writes one tailored resume through the Gemini extension and builds its PDF, without applying.
+    // Resolves true once the PDF is ready; false on an extension error or after 5 minutes.
+    function writeResumeOnly(j, submitMode) {
+      return new Promise((resolve) => {
+        let done = false;
+        window._batchQueueTimeouts = window._batchQueueTimeouts || {};
+        window._batchQueueResolvers = window._batchQueueResolvers || {};
+        const finish = () => {
+          if (done) return;
+          done = true;
+          clearTimeout(window._batchQueueTimeouts[j.dedup_key]);
+          delete window._batchQueueTimeouts[j.dedup_key];
+          delete window._batchQueueResolvers[j.dedup_key];
+          const fresh = state.jobs.find(x => x.dedup_key === j.dedup_key) || j;
+          resolve(Boolean(fresh.resume_catered));
+        };
+        window._batchQueueTimeouts[j.dedup_key] = setTimeout(() => {
+          console.warn(`[BatchQueue] Gemini took over 5 minutes for ${j.company}; will retry it at the end.`);
+          finish();
+        }, 300000);
+        window._batchQueueResolvers[j.dedup_key] = finish;
+        triggerCaterResume(j.dedup_key, false, submitMode);
+      });
+    }
+
+    // The queue overlaps the two slow parts: while job N is being applied to, Gemini writes job N+1's resume.
+    // Only one resume is ever being written at a time (the next one starts only after the previous finished),
+    // and only one application runs at a time.
     async function runBatchAutoApplyQueue() {
       if (window._batchQueueRunning) return;
       const candidates = getBatchQueueCandidateJobs();
@@ -2303,75 +2332,90 @@
       const submitMode = modeSelect ? modeSelect.value : "submit";
       const btn = document.getElementById("runBatchQueueBtn");
       window._batchQueueRunning = true;
-      console.log(`[BatchQueue] Starting automatic application queue with ${candidates.length} candidate jobs.`);
+      if (btn) btn.disabled = true;
 
-      for (let i = 0; i < candidates.length; i++) {
-        const j = candidates[i];
-        console.log(`[BatchQueue] (${i + 1}/${candidates.length}) Processing: ${j.company} - ${j.title} (dedup: ${j.dedup_key})`);
+      const total = candidates.length;
+      const tally = { submitted: 0, needsYou: 0, resumeFailed: 0 };
+      const ui = { stage: "", job: null, pos: 0, since: Date.now(), next: null };
+      const mmss = (ms) => { const t = Math.max(0, Math.floor(ms / 1000)); return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`; };
+      const paint = () => {
+        if (!btn) return;
+        const who = ui.job ? `${ui.job.company.slice(0, 18)}` : "";
+        let nextTxt = "";
+        if (ui.next) nextTxt = ui.next.done ? " · next resume ✓" : ` · next resume ✍️ ${mmss(Date.now() - ui.next.since)}`;
+        const icon = { resume: "✍️", apply: "🤖", gap: "⏱️" }[ui.stage] || "⏳";
+        const verb = { resume: "Writing resume", apply: "Applying", gap: "Next in" }[ui.stage] || "";
+        btn.textContent = ui.stage === "gap"
+          ? `${icon} [${ui.pos}/${total}] Next in ${Math.max(0, Math.ceil((ui.until - Date.now()) / 1000))}s${nextTxt}`
+          : `${icon} [${ui.pos}/${total}] ${verb}: ${who} (${mmss(Date.now() - ui.since)})${nextTxt}`;
+      };
+      const ticker = setInterval(paint, 1000);
+      const setStage = (stage, job, pos) => { Object.assign(ui, { stage, job, pos, since: Date.now() }); paint(); };
+
+      const startResume = (j) => {
+        const info = { since: Date.now(), done: false };
+        info.promise = (j.resume_catered ? Promise.resolve(true) : writeResumeOnly(j, submitMode))
+          .catch(() => false)
+          .then(ok => { info.done = true; return ok; });
+        return info;
+      };
+
+      const runPass = async (list, isRetry) => {
+        const retry = [];
+        let pending = list.length ? startResume(list[0]) : null;
+        for (let i = 0; i < list.length; i++) {
+          const j = list[i];
+          const pos = candidates.indexOf(j) + 1;
+          ui.next = null;
+          if (!pending.done) setStage("resume", j, pos);
+          const ok = await pending.promise;
+          // This resume is finished, so the next one can start now: still only one Gemini at a time.
+          pending = i + 1 < list.length ? startResume(list[i + 1]) : null;
+          ui.next = pending;
+          if (!ok) {
+            if (isRetry) tally.resumeFailed++; else retry.push(j);
+            console.warn(`[BatchQueue] No resume for ${j.company}${isRetry ? " (second try); skipped" : "; retrying at the end"}.`);
+            continue;
+          }
+          setStage("apply", j, pos);
+          let data = null;
+          try {
+            data = await executePlaywrightAutoApply(j.dedup_key, submitMode);
+          } catch (applyErr) {
+            console.error(`[BatchQueue] Apply error for ${j.company}:`, applyErr);
+          }
+          const st = data && data.report ? data.report.status : "error";
+          if (st === "submitted" || st === "already_applied" || (data && data.job_status === "APPLIED")) tally.submitted++;
+          else tally.needsYou++;
+          console.log(`[BatchQueue] (${pos}/${total}) ${j.company}: ${st}`);
+          if (i < list.length - 1) {
+            ui.until = Date.now() + (4 + Math.random() * 3) * 1000;  // 4 to 7 seconds
+            setStage("gap", j, pos);
+            while (Date.now() < ui.until) await new Promise(r => setTimeout(r, 250));
+          }
+        }
+        return retry;
+      };
+
+      try {
+        const retry = await runPass(candidates, false);
+        if (retry.length) {
+          console.log(`[BatchQueue] Retrying ${retry.length} job(s) whose resume timed out or failed.`);
+          await runPass(retry, true);
+        }
+      } finally {
+        clearInterval(ticker);
+        window._batchQueueRunning = false;
+        const summary = `✅ Done: ${tally.submitted} submitted · ${tally.needsYou} need you · ${tally.resumeFailed} resume failed`;
+        console.log(`[BatchQueue] ${summary}`);
         if (btn) {
-          btn.disabled = true;
-          btn.textContent = `⏳ Queue [${i + 1}/${candidates.length}]: ${j.company.slice(0, 14)}...`;
-        }
-
-        try {
-          if (j.resume_catered) {
-            console.log(`[BatchQueue] (${i + 1}/${candidates.length}) Resume already catered for ${j.company}. Launching auto-applier directly...`);
-            await executePlaywrightAutoApply(j.dedup_key, submitMode);
-          } else {
-            console.log(`[BatchQueue] (${i + 1}/${candidates.length}) Triggering resume tailor & PDF compilation for ${j.company}...`);
-            await new Promise((resolve) => {
-              let resolved = false;
-              const finish = () => {
-                if (!resolved) {
-                  resolved = true;
-                  if (window._batchQueueTimeouts && window._batchQueueTimeouts[j.dedup_key]) {
-                    clearTimeout(window._batchQueueTimeouts[j.dedup_key]);
-                    delete window._batchQueueTimeouts[j.dedup_key];
-                  }
-                  if (window._batchQueueResolvers && window._batchQueueResolvers[j.dedup_key]) {
-                    delete window._batchQueueResolvers[j.dedup_key];
-                  }
-                  resolve();
-                }
-              };
-              // 300-second safety timeout strictly for the Gemini resume generation phase;
-              // cleared immediately once CAREER_RADAR_MARKDOWN_READY arrives so it NEVER fires while Playwright is filling Workday!
-              window._batchQueueTimeouts = window._batchQueueTimeouts || {};
-              window._batchQueueTimeouts[j.dedup_key] = setTimeout(() => {
-                console.warn(`[BatchQueue] Gemini generation timeout (300s) elapsed for ${j.company} (${j.dedup_key}). Advancing queue...`);
-                finish();
-              }, 300000);
-
-              window._batchQueueResolvers = window._batchQueueResolvers || {};
-              window._batchQueueResolvers[j.dedup_key] = finish;
-              triggerCaterResume(j.dedup_key, true, submitMode);
-            });
-          }
-        } catch (queueErr) {
-          console.error(`[BatchQueue] Error processing ${j.company}:`, queueErr);
-        }
-
-        console.log(`[BatchQueue] (${i + 1}/${candidates.length}) Finished processing ${j.company}.`);
-
-        // Apply inter-application pacing jitter before next item in queue
-        if (i < candidates.length - 1) {
-          // Each job (Gemini resume, PDF, application) is awaited above, so nothing stacks; this is just a short breather.
-          const waitSec = Math.floor(4 + Math.random() * 3);    // 4 to 7 seconds
-          console.log(`[BatchQueue] Pacing cooldown (${waitSec}s) before next role...`);
-          for (let rem = waitSec; rem > 0; rem--) {
-            if (btn) btn.textContent = `⏱️ PacingCooldown (${rem}s) -> Next [${i + 2}/${candidates.length}]`;
-            await new Promise(r => setTimeout(r, 1000));
-          }
+          btn.disabled = false;
+          btn.textContent = summary;
+          setTimeout(updateBatchQueueCounter, 20000);
         }
       }
-
-      console.log(`[BatchQueue] Batch auto-apply queue completed all ${candidates.length} items!`);
-      window._batchQueueRunning = false;
-      if (btn) {
-        btn.disabled = false;
-      }
-      updateBatchQueueCounter();
     }
+    // END batch-queue
 
     function advanceCaterFifoQueue() {
       // Used only by the Favorites Batch Queue

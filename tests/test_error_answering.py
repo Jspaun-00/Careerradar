@@ -3,6 +3,7 @@ Browser tests for answering blocking form errors and noticing a human's fix.
 Uses a local mock page in a headless Chrome with no network access, so it never touches a real site.
 Run: .venv/bin/python -m unittest tests/test_error_answering.py -v
 """
+import json
 import os
 import sys
 import unittest
@@ -361,6 +362,86 @@ class ReviewFindings(_Base):
         self.assertEqual(fixed, 1)
         self.assertTrue(self.page.is_checked("#r1"))
         self.assertFalse(self.page.is_checked("#r0"))
+
+
+
+def _queue_block():
+    with open(os.path.join(REPO_ROOT, "static", "index.html"), encoding="utf-8") as fh:
+        html = fh.read()
+    a = html.index("    // BEGIN batch-queue")
+    b = html.index("    // END batch-queue")
+    block = html[a:b]
+    # time-scale for the test: 5-minute resume timeout -> 1.5 s, 4-7 s gap -> 50 ms
+    assert "300000" in block and "(4 + Math.random() * 3) * 1000" in block
+    return block.replace("300000", "1500").replace("(4 + Math.random() * 3) * 1000", "50")
+
+
+QUEUE_HARNESS = """<!doctype html><html><body><button id="runBatchQueueBtn">Run queue</button><div id="out"></div>
+<script>
+// Fake jobs: resume time (ms) per job; null = Gemini never answers (timeout); 'fail' = extension error.
+const PLAN = __PLAN__;
+const state = { jobs: PLAN.map((p, i) => ({ dedup_key: 'k' + i, company: 'Co' + i, title: 'T' + i, resume_catered: p.catered ? 1 : 0 })) };
+const log = []; let gem = 0, maxGem = 0, app = 0, maxApp = 0, overlap = 0; const geminiCalls = {};
+function getBatchQueueCandidateJobs() { return state.jobs.slice(); }
+function updateBatchQueueCounter() {}
+function triggerCaterResume(key, autoApplyAfter) {
+  if (autoApplyAfter) log.push('BAD autoApplyAfter for ' + key);
+  const i = Number(key.slice(1)); geminiCalls[key] = (geminiCalls[key] || 0) + 1;
+  const p = PLAN[i]; const ms = geminiCalls[key] > 1 && p.second !== undefined ? p.second : p.resume;
+  gem++; maxGem = Math.max(maxGem, gem); if (app > 0) overlap++;
+  log.push('gem-start ' + key);
+  if (ms === null) { setTimeout(() => { gem--; }, 1500); return; }   // never answers; gemini tab gives up
+  setTimeout(() => {
+    gem--;
+    if (ms !== 'fail') { state.jobs[i].resume_catered = 1; log.push('gem-done ' + key); }
+    const r = window._batchQueueResolvers && window._batchQueueResolvers[key]; if (r) r();
+  }, ms === 'fail' ? 50 : ms);
+}
+async function executePlaywrightAutoApply(key) {
+  app++; maxApp = Math.max(maxApp, app); log.push('apply-start ' + key);
+  await new Promise(r => setTimeout(r, PLAN[Number(key.slice(1))].apply));
+  app--; log.push('apply-done ' + key);
+  return { report: { status: PLAN[Number(key.slice(1))].status || 'submitted' } };
+}
+__BLOCK__
+runBatchAutoApplyQueue().then(() => {
+  document.getElementById('out').setAttribute('data-result', JSON.stringify({ log, maxGem, maxApp, overlap, geminiCalls,
+    btn: document.getElementById('runBatchQueueBtn').textContent, running: window._batchQueueRunning }));
+});
+</script></body></html>"""
+
+
+class BatchQueuePipeline(_Base):
+    def _run(self, plan, timeout_s=30):
+        html = QUEUE_HARNESS.replace("__PLAN__", json.dumps(plan)).replace("__BLOCK__", _queue_block())
+        self.page.set_content(html)
+        self.page.wait_for_selector("#out[data-result]", state="attached", timeout=timeout_s * 1000)
+        return json.loads(self.page.get_attribute("#out", "data-result"))
+
+    def test_overlaps_resume_with_apply_one_at_a_time(self):
+        plan = [{"resume": 300, "apply": 600}, {"resume": 300, "apply": 600}, {"resume": 300, "apply": 600}, {"catered": True, "apply": 200}]
+        r = self._run(plan)
+        self.assertEqual(r["maxGem"], 1, r["log"])      # never two resumes being written
+        self.assertEqual(r["maxApp"], 1, r["log"])      # never two applications
+        L = r["log"]
+        for k, nxt in (("k0", "k1"), ("k1", "k2")):  # the next resume is written during this application
+            self.assertLess(L.index("apply-start " + k), L.index("gem-done " + nxt), L)
+            self.assertLess(L.index("gem-done " + nxt), L.index("apply-done " + k), L)
+        self.assertNotIn("BAD", " ".join(r["log"]))
+        self.assertEqual([x for x in r["log"] if x.startswith("apply-start")], ["apply-start k0", "apply-start k1", "apply-start k2", "apply-start k3"])
+        for k in ("k0", "k1", "k2"):  # each job applies only after its own resume is done
+            self.assertLess(r["log"].index("gem-done " + k), r["log"].index("apply-start " + k))
+        self.assertIn("4 submitted", r["btn"]); self.assertFalse(r["running"])
+
+    def test_timeout_and_error_retry_at_end_then_counted(self):
+        plan = [{"resume": None, "second": 200, "apply": 100},       # Gemini hangs first time, works on retry
+                {"resume": "fail", "second": "fail", "apply": 100},   # extension error twice -> counted as failed
+                {"resume": 100, "apply": 100, "status": "validation_blocked"}]
+        r = self._run(plan)
+        self.assertEqual(r["geminiCalls"], {"k0": 2, "k1": 2, "k2": 1})
+        self.assertIn("apply-start k0", r["log"]); self.assertNotIn("apply-start k1", r["log"])
+        self.assertIn("1 submitted", r["btn"]); self.assertIn("1 need you", r["btn"]); self.assertIn("1 resume failed", r["btn"])
+        self.assertEqual(r["maxApp"], 1)
 
 
 if __name__ == "__main__":

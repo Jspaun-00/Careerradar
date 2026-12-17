@@ -19,6 +19,9 @@ from email_code_fetcher import _load_env_vars
 from question_engine import QuestionEngine, company_matches
 import persona
 from self_healer import SelfHealer
+import importlib as _importlib
+import form_recovery as _form_recovery
+_importlib.reload(_form_recovery)  # app.py reloads the fillers per job but not this module
 from form_recovery import clear_tags
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))

@@ -25,6 +25,9 @@ from email_code_fetcher import (
 from question_engine import GUESS_SOURCES, QuestionEngine
 from resume_bridge import resolve_resume_pdf
 from self_healer import SelfHealer
+import importlib as _importlib
+import form_recovery as _form_recovery
+_importlib.reload(_form_recovery)  # app.py reloads the fillers per job but not this module
 from form_recovery import SUBMIT_BUTTON_SELECTOR, blocked_field_keys, blocked_fields_filled, clear_tags
 from universal_filler import UniversalGuestFiller
 from workday_filler import WorkdayFiller

@@ -18,6 +18,7 @@ SITES = [
 MAX_PAGES_PER_QUERY = 4      # 10 roles a page, newest first
 MAX_JOB_PAGES = 25           # job pages opened per site per scan
 PAUSE_S = 1.2
+SITE_BUDGET_S = 120          # one slow site (Starbucks took 377 s of a 454 s scan, Dec 2026) must not hold up the scan
 
 
 def _queries(config: Dict) -> List[str]:
@@ -35,6 +36,8 @@ def scan_site(site: Dict, profiles: List[Dict], config: Dict):
     from evaluator import strict_location_match
 
     result = scrapers.ScanResult()
+    site_deadline = time.time() + SITE_BUDGET_S
+    detail_timeouts = 0
     cutoff = time.time() - int(config.get("lookback_hours", 24)) * 3600
     include_remote = config.get("include_remote_us", False)
     seen, wanted = set(), []
@@ -68,6 +71,9 @@ def scan_site(site: Dict, profiles: List[Dict], config: Dict):
             page = browser.new_page(viewport={"width": 1400, "height": 900})
             page.on("response", on_resp)
             for q in _queries(config):
+                if time.time() > site_deadline:
+                    result.errors.append(f"search stopped at the {SITE_BUDGET_S}s time budget")
+                    break
                 for n in range(MAX_PAGES_PER_QUERY):
                     url = (f"https://{site['host']}/careers?query={quote(q)}&location={quote('United States')}"
                            f"&sort_by=timestamp&start={n * 10}")
@@ -112,14 +118,22 @@ def scan_site(site: Dict, profiles: List[Dict], config: Dict):
             for pos, hits in wanted[:MAX_JOB_PAGES]:
                 job_url = f"https://{site['host']}{pos.get('positionUrl') or '/careers/job/' + str(pos.get('id'))}"
                 desc, pay = "", ""
+                # Out of time, or the details page keeps timing out: keep the role with what the search gave
+                skip_details = time.time() > site_deadline or detail_timeouts >= 2
                 try:
+                    if skip_details:
+                        raise StopIteration
                     load(page, job_url, "/api/pcsx/position_details")
                     det = next((j for u, s, j in captured if "/api/pcsx/position_details" in u and s == 200), None)
                     if det:
                         det = det.get("data") or det
                         desc = det.get("jobDescription") or ""
                         pay = det.get("efcustomTextPayRange") or det.get("efcustomTextPayRateRangeUs") or ""
+                except StopIteration:
+                    pass
                 except Exception as e:
+                    if isinstance(e, TimeoutError) or "Timeout" in type(e).__name__:
+                        detail_timeouts += 1
                     result.fail(e)
                 raw = f"{desc}\n\n{pay}".strip()
                 s_min, s_max = scrapers.extract_raw_salary_bounds(raw)
@@ -139,7 +153,10 @@ def scan_site(site: Dict, profiles: List[Dict], config: Dict):
                         "description": scrapers.clean_and_prune_description(raw, pre_min=s_min, pre_max=s_max),
                         "salary_min": s_min, "salary_max": s_max, "posted_raw": posted,
                     })
-                time.sleep(PAUSE_S)
+                if not skip_details:
+                    time.sleep(PAUSE_S)
+            if time.time() > site_deadline or detail_timeouts >= 2:
+                result.errors.append("job details skipped after timeouts / time budget (roles kept from search results)")
             if len(wanted) > MAX_JOB_PAGES:
                 print(f"[Eightfold] {site['name']}: {len(wanted) - MAX_JOB_PAGES} more matching roles left for the next scan")
         finally:

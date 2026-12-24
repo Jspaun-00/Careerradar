@@ -15,6 +15,7 @@ except ImportError:
 import os
 import random
 import re
+import html as html_mod
 import time
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
@@ -185,6 +186,176 @@ def _certification_corpus(profile: Dict[str, Any]) -> str:
     return " ".join(parts).lower()
 
 
+_FIRST_PERSON_NEG_RE = re.compile(
+    r"^(?:i\s+(?:have|had|am|was|do|did)\s+(?:not|never)\b|i\s+(?:haven't|haven’t|hav\s*not|am\s+not|'m\s+not|’m\s+not|don't|don’t|didn't|didn’t|never)\b|"
+    r"i've\s+never\b|i’ve\s+never\b|i'm\s+not\b|i’m\s+not\b|never\b|not\s+(?:a\s+)?(?:current|former|previous|an?\s+)?\s*(?:employee|contractor|worked|employed)\b)")
+
+
+_TOPIC_STOP = set("""a an the and or of in on with for to from as at by your you do have has had any such similar including include like using use used experience
+experiences hands hands-on handson working worked work directly direct personally been responsible responsibility responsibilities supporting support managing manage
+building build role roles years year level levels relevant related least strong deep solid proven professional practical prior previous current currently other others
+etc these those this that which who whom what where when how into within across both either via e.g eg i.e ie environment environments setting settings space industry
+industries company companies organization organizations team teams products product tools tool systems system platforms platform workflows workflow process processes
+data operations operational management program programs project projects day daily over beyond than more most well good able also manager managers director lead
+specialist analyst owner needs need research creation cases case analysis full-time time full fast-paced
+leading leadership led leads high-performing high-performance performing cross-functional large small complex multiple various
+diverse global senior junior effective successful successfully key significant""".split())
+
+
+_ENV_WORDS = set("""matrixed matrix fortune regulated highly startup start-up startups environment environments organization organizations
+industry industries company companies fast-paced high-growth growth large small global enterprise scale scaling dynamic complex setting
+settings corporate public private sector agency agencies firm firms""".split())
+_GENERIC_AREA = set("""control controls strategy strategies planning analysis execution delivery services solutions function functions
+initiatives initiative field fields area areas role roles position positions similar comparable equivalent minimum maximum least
+administration implementation implementations compliance management operations platform platforms systems system support""".split())
+_TOPIC_SYNONYMS = {
+    "go-to-market": ("gtm", "go-to-market", "launch"), "gtm": ("gtm", "go-to-market"),
+    "e-commerce": ("amazon", "fulfillment", "ecommerce", "e-commerce"), "ecommerce": ("amazon", "fulfillment", "e-commerce"),
+    "transportation": ("middle mile", "logistics", "transport"), "logistics": ("middle mile", "fulfillment", "logistic"),
+    "supply": ("fulfillment", "logistic", "middle mile", "supply"),
+}
+
+
+_OWNER_SKILL_FAMILY = (
+    r"transformation|automat\w*|\bai\b|artificial intelligence|analytics|continuous improvement|process improvement|"
+    r"lean\b|six sigma|change management|vendor management|supplier management|stakeholder management|stakeholder engagement|"
+    r"risk management|budget management|program governance|governance|cross[- ]functional|\bkpis?\b|\bokrs?\b|"
+    r"agile|scrum|operational excellence|strategic planning|business operations")
+_QUAL_GENERIC = set("digital technology tech software online modern consumer".split())
+# Owner rulings 2026-12-23 (option B): agentic AI 3 years; financial/budget skills 6 years; never worked in the
+# financial-services industry (a function such as budgeting is not the industry)
+_AGENTIC_RE = re.compile(r"agentic|\bai agents?\b|autonomous agents?|multi[- ]agent")
+_FIN_INDUSTRY_RE = re.compile(r"financial[- ]services|financial (?:services )?(?:industry|sector)|financial institutions?|fintech|"
+                              r"\bbanking\b|\bbanks?\b|capital markets|asset management|wealth management|investment management|"
+                              r"insurance (?:industry|company|companies|carrier|sector)")
+_FIN_SKILL_RE = re.compile(r"budget\w*|financial (?:management|planning|analysis|reporting|operations|acumen|modell?ing|forecast\w*|oversight|controls?)|"
+                           r"\bfinance\b|p&l|profit (?:and|&) loss|forecasting|fp&a|cost management|cost control|quote[- ]to[- ]cash")
+
+
+def _topic_absent(short_low: str, corpus: str, qualifier_only: bool = False) -> bool:
+    """True only when NONE of the distinctive words of "experience in <topic>" (word stems, a few synonyms) appear in
+    the candidate's record. Setting words ("matrixed organization", "startup environment") are no topic at all."""
+    m = re.search(r"\b(?:experience|worked|working)\b(.*)", short_low)
+    topic = m.group(1) if m else short_low
+    if m and not re.search(r"[a-z]{3,}", re.sub(r"\b(?:in|with|as|a|an|the|do|you|have)\b", " ", topic)):
+        topic = short_low[:m.start()]
+        y = re.search(r"\byears?\b(?: of)?(.*)", topic)
+        topic = y.group(1) if y else topic
+    topic = re.split(r"\binvolving\b|\bsuch as\b|\bincluding\b|\be\.g\b|\(|\?", topic)[0]
+    toks = [w for w in re.findall(r"[a-z][a-z0-9+#-]{2,}", topic) if w not in _TOPIC_STOP and not w.isdigit()]
+    def stem(w: str) -> str:
+        for suf in ("ations", "ation", "ings", "ing", "ions", "ion", "ers", "ors", "er", "or", "ed", "es", "s"):
+            if w.endswith(suf) and len(w) - len(suf) >= 5:
+                return w[:-len(suf)]
+        return w
+    found_any = False
+    for i, w in enumerate(toks):
+        if w in _ENV_WORDS or w in _GENERIC_AREA or (qualifier_only and w in _QUAL_GENERIC):
+            continue
+        found_any = True
+        nxt = toks[i + 1] if i + 1 < len(toks) else ""
+        # "export control": a word tied to a generic noun must appear as that phrase ("raw exports" is not export control)
+        pat = r"\b" + re.escape(stem(w)) + (r"\w*\s+" + re.escape(stem(nxt)) if nxt in _GENERIC_AREA else "")
+        if re.search(pat, corpus) or any(syn in corpus for syn in _TOPIC_SYNONYMS.get(w, ())):
+            return False
+    return found_any
+
+
+def _EXP_NOT_STATUS(short_low: str) -> bool:
+    """An experience question ("8-10+ years of experience in export control"), not a U.S.-person / citizenship status
+    question that happens to mention ITAR or export control."""
+    if re.search(r"u\.?s\.? person|protected individual|citizen|permanent resident|green card|1324b|asylee|refugee|national\b", short_low):
+        return False
+    return bool(re.search(r"\d+\+?\s*(?:-|to)?\s*\d*\+?\s*years?|years? of|experience (?:in|with|working)|familiar(?:ity)? with|knowledge of|background in", short_low))
+
+
+def _is_experience_claim(short_low: str) -> bool:
+    return bool(re.match(r"(?:do you have|have you|are you familiar|do you possess)\b", short_low)) and bool(
+        re.search(r"\b(?:experience|worked as|worked on|worked in|worked with|familiar|used)\b", short_low))
+
+
+def _topic_in_record(short_low: str, corpus: str) -> bool:
+    """Is the subject of "Do you have experience with <topic>?" documented anywhere in the candidate's record?
+    True when at least half of the topic's distinctive words appear (so adjacent areas still count)."""
+    m = re.search(r"\b(?:experience|worked|familiar|background|exposure|knowledge|used|using)\b(.*)", short_low)
+    topic = m.group(1) if m else short_low
+    if not re.search(r"[a-z]{3,}", topic) and m:  # "Do you have Telehealth experience?": the topic comes first
+        topic = short_low[:m.start()]
+    words = [w for w in re.findall(r"[a-z][a-z0-9+#/-]{2,}", topic) if w not in _TOPIC_STOP]
+    if not words:
+        return True
+    words = [w for w in words if not _SOFT_SKILL_RE.fullmatch(w)]  # soft skills every PM has (Humana "communicating ...")
+    if not words:
+        return True
+    def known(w: str) -> bool:
+        stem = w[:-1] if w.endswith("s") and len(w) > 4 else w
+        if re.search(r"\b" + re.escape(stem), corpus) is not None:
+            return True
+        # "product-adjacent", "AI-driven": the hyphenated word counts when its head word is documented
+        head, _, tail = w.partition("-")
+        if tail not in ("adjacent", "driven", "based", "related", "focused", "oriented", "facing", "led", "centric", "enabled", "powered", "first"):
+            return False
+        return len(head) >= 2 and re.search(r"\b" + re.escape(head), corpus) is not None
+    return sum(1 for w in words if known(w)) * 2 >= len(words)
+
+
+_SOFT_SKILL_RE = re.compile(
+    r"communicat\w*|prioriti\w*|competing|cross-functional(?:ly)?|crossfunctional|stakeholders?|collaborat\w*|leading|"
+    r"influenc\w*|deadlines?|multitask\w*|multi-task\w*|interpersonal|verbal(?:ly)?|written|effectively|ambiguity|"
+    r"organizational|presenting|alignment|driving|results|teams?|building|information|complex|competing|priorities|both|writing")
+_SOFT_SKILL_STEMS = ("communicat", "priorit", "competing", "cross-functional", "crossfunctional", "stakeholder", "collaborat",
+                     "leading", "influenc", "present", "complex", "multiple", "deadline", "problem", "solving", "ambigu",
+                     "organiz", "multitask", "multi-task", "interpersonal", "written", "writing", "verbal", "oral", "detail", "change",
+                     "effective", "inform")
+
+US_STATES = ("alabama", "alaska", "arizona", "arkansas", "california", "colorado", "connecticut", "delaware", "florida",
+             "georgia", "hawaii", "idaho", "illinois", "indiana", "iowa", "kansas", "kentucky", "louisiana", "maine",
+             "maryland", "massachusetts", "michigan", "minnesota", "mississippi", "missouri", "montana", "nebraska",
+             "nevada", "new hampshire", "new jersey", "new mexico", "new york", "north carolina", "north dakota", "ohio",
+             "oklahoma", "oregon", "pennsylvania", "rhode island", "south carolina", "south dakota", "tennessee", "texas",
+             "utah", "vermont", "virginia", "washington", "west virginia", "wisconsin", "wyoming", "district of columbia")
+
+
+def _option_range(o: str, unit: int = 1):
+    """(low, high) of a numeric option like "$150,000 - $175,000", "150k+", "Under $100K", "5-7 years",
+    "10+ years"; None when the option has no number."""
+    ol = html_mod.unescape(o).lower().replace(",", "")
+    if unit >= 1 and re.search(r"\b(?:pln|eur|gbp|inr|chf|cad|aud|zł)\b|€|£|₹", ol):
+        return None  # another currency: the USD target doesn't compare
+    nums = []
+    for m in re.finditer(r"\$?\s*(\d+(?:\.\d+)?)\s*(k|m)?\b", ol):
+        v = float(m.group(1)) * (1000 if m.group(2) == "k" else 1000000 if m.group(2) == "m" else 1)
+        nums.append(v)
+    if not nums:
+        return None
+    if unit >= 1000:  # salary buckets: "150" next to a "$150,000" means thousands
+        nums = [n * 1000 if n < 1000 else n for n in nums]
+    if len(nums) >= 2:
+        return (min(nums), max(nums))
+    n = nums[0]
+    if re.search(r"more than|greater than|\bover\b|\babove\b|>(?!=)", ol) and not re.search(r"or (?:more|above|greater|higher)|and (?:above|over|up)|\+|at least", ol):
+        return (n + 1e-9, float("inf"))  # "More than 10 years" excludes 10
+    if re.search(r"\+|>|and (?:above|over|up)|or (?:more|above|greater|higher)|at least", ol):
+        return (n, float("inf"))
+    if re.search(r"less than|under|below|up to|fewer|<|max", ol):
+        return (0.0, n)
+    return (n, n)
+
+
+def pick_numeric_bucket(value: float, options: List[str], unit: int = 1) -> Optional[str]:
+    """The option whose range holds `value`, else the nearest one. None when no option has a number."""
+    best, best_d = None, None
+    for o in options or []:
+        r = _option_range(o, unit)
+        if r is None:
+            continue
+        lo, hi = r
+        d = 0.0 if lo <= value <= hi else min(abs(lo - value), abs(hi - value))
+        if best_d is None or d < best_d or (d == 0 and best_d == 0 and lo == value):
+            best, best_d = o, d  # on a boundary (10 in "5-10" and "10-15") the bracket that starts there wins
+    return best
+
+
 _EXP_GENERIC = {"technology", "technologies", "operations", "management", "development", "engineering", "systems", "tools", "and", "the", "of"}
 
 
@@ -248,6 +419,17 @@ def _applied_elsewhere_at(company: str, job_title: str) -> bool:
                 re.sub(r"[^a-z0-9]", "", str(e.get("title") or "").lower()) != title:
             return True
     return False
+
+
+
+def _strip_links(text: str) -> str:
+    """Drop link targets from a question label: '[(definitions)](https://...eeo-definitions)' became
+    'race/ethnicity ... resources ...' and the URL's words ('resources' ~ 'source') steered the rules
+    (AbbVie race answered 'Native Hawaiian', 'LinkedIn' with no options). Keeps the link's visible text."""
+    t = re.sub(r"\[([^\]]*)\]\([^)]*\)?", r"\1", text or "")   # markdown links, also cut-off ones
+    t = re.sub(r"\(?\s*https?://\S*\s*\)?", " ", t)                 # bare URLs
+    t = re.sub(r"\(\s*\(?definitions?\)?\s*\)|\(\s*definitions?\s*\)", " ", t, flags=re.I)
+    return re.sub(r"\s{2,}", " ", t).strip()
 
 
 class QuestionEngine:
@@ -491,6 +673,12 @@ class QuestionEngine:
             for raw, low in clean_opts:
                 if low.startswith("yes") or "i agree" in low or "i acknowledge" in low or "i confirm" in low or "i certify" in low:
                     return raw
+            # Statement options ("I have read the above" / "I have not read the above"): Yes is the one option
+            # that is not written as a first-person negation. Only when exactly one option reads that way.
+            _neg_y = [raw for raw, low in clean_opts if _FIRST_PERSON_NEG_RE.match(low)]
+            _pos_y = [raw for raw, low in clean_opts if raw not in _neg_y and not _is_decline_option(low)]
+            if _neg_y and len(_pos_y) == 1:
+                return _pos_y[0]
             # If single-option agreement dropdown (like Anthropic arbitration agreement)
             if len(clean_opts) == 1:
                 return clean_opts[0][0]
@@ -516,9 +704,7 @@ class QuestionEngine:
                     return raw
             # Statement options ("I am a current employee" / ... / "I have not worked at DoorDash"): a "No" is the one
             # option written as a first-person negation. Only when exactly one option reads that way.
-            _neg = [raw for raw, low in clean_opts if re.match(
-                r"^(?:i\s+(?:have|had|am|was|do|did)\s+(?:not|never)\b|i\s+(?:haven't|haven’t|hav\s*not|am\s+not|'m\s+not|’m\s+not|don't|don’t|didn't|didn’t|never)\b|"
-                r"i've\s+never\b|i’ve\s+never\b|i'm\s+not\b|i’m\s+not\b|never\b|not\s+(?:a\s+)?(?:current|former|previous|an?\s+)?\s*(?:employee|contractor|worked|employed)\b)", low)]
+            _neg = [raw for raw, low in clean_opts if _FIRST_PERSON_NEG_RE.match(low)]
             if len(_neg) == 1:
                 return _neg[0]
 
@@ -590,10 +776,46 @@ class QuestionEngine:
     ) -> Optional[str]:
         """Answers one form question and logs (full label, answer, source) for the run's audit trail."""
         ans = self._answer_question_impl(label, field_type, options, company, job_title, required, field_name, description)
+        ans = self._screen_gate(ans, label, field_type, options, company)
         log = self.__dict__.setdefault("answer_log", [])
         log.append({"label": label or "", "answer": ans, "source": getattr(self, "_last_answer_source", "")})
         del log[:-400]
         return ans
+
+    # Screening questions (Yes/No, selects, "how many years") are also read by a local reasoning model against the
+    # owner-approved fact sheet (screen_llm.py, 2026-12-23). The engine's answer stands when the two agree; on a
+    # disagreement a reasoning pass breaks the tie; with no agreement the field is left for the owner (Staged).
+    _GATE_SKIP_SOURCES = {"essay", "needs_human"}
+
+    def _screen_gate(self, ans, label, field_type, options, company):
+        if getattr(self, "screen_gate_off", False) or self._last_answer_source in self._GATE_SKIP_SOURCES:
+            return ans
+        opts = [o for o in (options or []) if str(o).strip()]
+        if len(opts) > 25 or (ans is not None and str(ans).startswith("__")):
+            return ans  # country / state / school pickers, and fields waiting for live options
+        try:
+            import screen_llm
+        except Exception:
+            try:
+                from auto_applier import screen_llm
+            except Exception:
+                return ans
+        ft = "number" if field_type == "number" else (field_type or "text")
+        if not screen_llm.is_screening(label or "", opts, ft):
+            return ans
+        guess = self._last_answer_source in ("ollama_fallback", "fallback_guess")
+        try:
+            final, verdict = screen_llm.gate(None if guess else ans, label or "", opts, ft, company or "")
+        except Exception:
+            return ans
+        self._last_screen_verdict = verdict
+        if verdict in ("agree", "rule-owned", "think=rule", "off"):
+            return ans
+        if verdict == "staged":
+            self._last_answer_source = "needs_human"
+            return ""
+        self._last_answer_source = "screen_model"
+        return final
 
     def _profile_alias_answer(self, short_low: str, low: str, options: List[str], field_type: str, company: str) -> Optional[str]:
         """Wordings of profile facts and formalities that the exact-label rules below miss (found by
@@ -628,6 +850,9 @@ class QuestionEngine:
                                          f"{contact.get('state', '')} {contact.get('postal_code', '')}".strip()) if x)
         if sl in ("province/state", "state/province", "state or province", "province / state", "state / province"):
             return self.match_option(contact["state_full"], options) or self.match_option(contact["state"], options) if options else contact["state_full"]
+        # "Which city are you primarily based in?" got "Not applicable" (12-23 dev set)
+        if is_text and re.match(r"^(?:which|what) (?:city|town)(?: and state)? (?:are|do) you (?:primarily |currently )?(?:based|live|reside|located)\b", sl):
+            return f"{contact['city']}, {contact['state']}"
         if is_text and ("city and state" in sl or "city, state" in sl) and any(w in sl for w in ("residence", "reside", "live", "based")):
             return f"{contact['city']}, {contact['state']}"
         if is_text and (sl in ("your location", "current location", "where are you located", "location (city, state)", "city of residence", "home location")
@@ -725,6 +950,381 @@ class QuestionEngine:
             return self.match_option("No", options)
         return None
 
+    _YN_WORDS = {"yes", "no", "y", "n", "true", "false"}
+
+    _PEOPLE_MGMT_RE = re.compile(r"direct reports?|people management|direct management|managing (?:people|a team|teams|staff)|"
+                                 r"manag(?:ed|ing) (?:a )?team|supervis|people leader")
+    _PEOPLE_MGMT_EVIDENCE = re.compile(r"direct reports?|team of \d+|(?:managed|led|built|hired|supervised) (?:a |an )?(?:\d+[- ]person )?team|"
+                                       r"supervis|hired and|people manage")
+
+    def _role_intervals(self):
+        """[(start, end, text)] per job in the history, in fractional years."""
+        import datetime as _dt
+        months = {m: i for i, m in enumerate(("january", "february", "march", "april", "may", "june", "july", "august",
+                                              "september", "october", "november", "december"), 1)}
+        def when(txt, default_now=False):
+            t = (txt or "").strip().lower()
+            if not t or t == "present":
+                n = _dt.date.today()
+                return n.year + (n.month - 1) / 12 if (default_now or t == "present") else None
+            m = re.match(r"([a-z]+)\s+(\d{4})", t)
+            if m and m.group(1) in months:
+                return int(m.group(2)) + (months[m.group(1)] - 1) / 12
+            m = re.search(r"(\d{4})", t)
+            return int(m.group(1)) if m else None
+        out = []
+        for j in (self.profile.get("chronological_history") or []):
+            a = when(j.get("start_date"))
+            b = when(j.get("end_date"), default_now=str(j.get("is_current")).lower() == "true")
+            if a is not None and b is not None and b >= a:
+                out.append((a, b, f"{j.get('title') or ''} {j.get('default_description') or ''}".lower()))
+        return out
+
+    def _years_for_topic(self, short_low: str) -> int:
+        """Years documented for the subject of "How many years of experience do you have with X?": the union of
+        the jobs whose title/description mention X (overlaps counted once). A general question gets total years;
+        a subject the record never mentions gets 0. Never a flat 10 for everything (audit 2026-12-22)."""
+        prefs = self.profile.get("work_preferences") or {}
+        total = int(prefs.get("years_of_experience_total") or 0)
+        self._years_qualifier_zero = False
+        roles = self._role_intervals()
+        def union_years(rs):
+            spans = sorted((a, b) for a, b, _ in rs)
+            yrs, cur = 0.0, None
+            for a, b in spans:
+                if cur is None or a > cur[1]:
+                    if cur:
+                        yrs += cur[1] - cur[0]
+                    cur = [a, b]
+                else:
+                    cur[1] = max(cur[1], b)
+            if cur:
+                yrs += cur[1] - cur[0]
+            return int(yrs)
+        if self._PEOPLE_MGMT_RE.search(short_low):
+            if str(prefs.get("years_of_experience_people_mgmt") or "").strip().isdigit():
+                return int(prefs["years_of_experience_people_mgmt"])  # owner-stated (2026-12-22: 8)
+            return union_years([r for r in roles if self._PEOPLE_MGMT_EVIDENCE.search(r[2])])
+        pm = int(prefs.get("years_of_experience_pm") or total)
+        ops = int(prefs.get("years_of_experience_ops") or total)
+        if re.search(r"\b(?:total|overall|in general)\b|professional (?:work )?experience|work exp\w*|full[- ]time (?:work )?experience", short_low) \
+                and not re.search(r"\b(?:in|with|as|using)\b(?! a comparable| this| similar)", short_low.split("experience")[-1] if "experience" in short_low else ""):
+            return total
+        if _FIN_INDUSTRY_RE.search(short_low):
+            # owner ruling 2026-12-23: financial-services experience = the budget/financial background (6 years)
+            if not prefs.get("worked_in_financial_services_industry"):
+                return 0
+            return int(prefs.get("years_of_experience_financial") or 0)
+        if _AGENTIC_RE.search(short_low) and str(prefs.get("years_of_experience_agentic_ai") or "").strip().isdigit():
+            return int(prefs["years_of_experience_agentic_ai"])
+        if _FIN_SKILL_RE.search(short_low) and str(prefs.get("years_of_experience_financial") or "").strip().isdigit():
+            return int(prefs["years_of_experience_financial"])
+        if re.search(r"relevant|related to (?:this|the) (?:position|role|job)|related (?:role|position|field|area|discipline)s?\b|comparable|similar (?:role|position)|this (?:position|role|job)|closely align", short_low):
+            return pm
+        family = 0
+        if re.search(r"program manag|project manag|product manag|product owner|product[- ]adjacent|product (?:ops|operations|lead|leadership|role)|"
+                     r"\bt?pm\b|technical program|delivery lead|program lead|project lead|"
+                     r"(?:deliver|manag|lead|run|direct|own)\w* (?:[\w-]+ ){0,2}(?:programs?|projects?)\b", short_low):
+            family = pm
+        if re.search(r"\boperations\b|\bops\b|process improvement|business operations", short_low) and not re.search(r"revenue|sales|marketing|security|devops|it ops", short_low):
+            family = max(family, ops)
+        # Owner ruling 2026-12-23: transformation, automation, AI/analytics and the core program skills are full
+        # program/operations years ("I have plenty of years of transformation and automation experience")
+        if re.search(_OWNER_SKILL_FAMILY, short_low) and not re.search(r"revenue|sales|marketing|devops|agentic", short_low):
+            family = max(family, ops, pm)
+        if family:
+            # "as a Product Manager in digital healthcare or healthtech": the industry must be in the record too
+            # the LAST "in / for / at / within <plain list>" ("at least 3 years ... for Enterprise Imaging, PACS, ...")
+            q_ind = None
+            for _m in reversed(list(re.finditer(r"\b(?:in|for|at|within)\s+(?:an?\s+|the\s+)?", short_low))):
+                q_ind = re.match(r"([a-z0-9+&/-][a-z0-9+&/,\s-]{0,160}?)\??$", short_low[_m.end():])
+                break
+            if q_ind and not re.search(r"manag|program|project|product|operation|role|position|capacity", q_ind.group(1)) \
+                    and not re.search(_OWNER_SKILL_FAMILY, q_ind.group(1)) \
+                    and _topic_absent("experience in " + q_ind.group(1), _candidate_corpus(self.profile), qualifier_only=True):
+                self._years_qualifier_zero = True  # the role family is held, the named industry/domain is not
+                return 0
+        m = re.search(r"\b(?:experience|worked|working)\b(.*)", short_low)
+        topic = m.group(1) if m else short_low
+        drop = r"\b(?:how many|years?|of|do you have|have you|you|in total|hands-on)\b"
+        topic = re.sub(drop, " ", topic)
+        words = [w for w in re.findall(r"[a-z][a-z0-9+#/-]{2,}", topic) if w not in _TOPIC_STOP]
+        if not words and m:  # "How many years of manned airborne ISR experience do you have": the topic comes first
+            words = [w for w in re.findall(r"[a-z][a-z0-9+#/-]{2,}", re.sub(drop, " ", short_low[:m.start()])) if w not in _TOPIC_STOP]
+        if not words:
+            return family or total
+        def mentions(text):
+            hits = 0
+            for w in words:
+                stem = w[:-1] if w.endswith("s") and len(w) > 4 else w
+                if re.search(r"\b" + re.escape(stem), text):
+                    hits += 1
+            return hits * 2 >= len(words)
+        # "AI, analytics, digital transformation, and/or automation": any one listed area counts (Boeing got
+        # "Less than 1 year" because half of all the words had to appear in one job, 2026-12-22)
+        parts = [p for p in re.split(r",|\band/or\b|\bor\b|/", re.sub(r"\([^)]*\)", " ", topic)) if p.strip()]
+        if len(parts) >= 2:
+            def mentions_any(text):
+                for p in parts:
+                    pw = re.findall(r"[a-z][a-z0-9+#-]{2,}", p)  # 3+ letters: a label cut off at "or ca" is not a topic
+                    while pw and pw[0] in _TOPIC_STOP:
+                        pw.pop(0)
+                    while pw and pw[-1] in ("initiatives", "initiative", "projects", "project", "work", "efforts", "programs", "services", "capabilities"):
+                        pw.pop()
+                    if not pw or (len(pw) == 1 and pw[0] in _TOPIC_STOP):
+                        continue
+                    phrase = r"\s+".join(re.escape(w[:-1] if w.endswith("s") and len(w) > 4 else w) for w in pw)
+                    if re.search(r"\b" + phrase, text):
+                        return True
+                return False
+            return max(family, min(total, union_years([r for r in roles if mentions_any(r[2])])))
+        return max(family, min(total, union_years([r for r in roles if mentions(r[2])])))
+
+    def _audit_rules_1222(self, short_low, low, field_type, options, contact, prefs, company=""):
+        """Rules for wrong answers found in the Dec 18-20 audit (Quest citizenship 'No', HP notice period
+        'Amazon', Genesys 'more than one country' Yes, U.S. Bank 'conditional offer from us' Yes, Quest 'live in
+        CA/NY/...' Yes, QVC 'confirm you have read the policy' No). None when the question isn't one of these."""
+        opts = [o for o in (options or []) if o and o.strip()]
+        yn = bool(opts) and all(o.strip().lower().rstrip(".") in self._YN_WORDS for o in opts)
+        def yes():
+            return self.match_option("Yes", opts) if opts else "Yes"
+        def no():
+            return self.match_option("No", opts) if opts else "No"
+        def lead(o):
+            return o.strip().lower()
+        if re.search(r"^(?:if|please explain|explain|describe|list any|provide)", short_low) and "countr" not in short_low:
+            return None
+
+        # Employer size: "How many employees does your current company have?" was answered "Amazon"
+        if re.search(r"how many (?:employees|people|staff)(?: does| are(?: there)? (?:at|in)| work (?:at|for))? (?:your )?(?:current |present )?(?:company|employer|organization)"
+                     r"|(?:size|headcount|number of employees)(?: of| at| in)? your (?:current |present )?(?:company|employer|organization)"
+                     r"|(?:your |current |present )+(?:company|employer|organization)(?:'s)? (?:size|headcount)", short_low) and not re.search(r"\byou(?: have| had)? (?:manag|led\b|lead|supervis|oversaw|oversee)|report(?:s|ed)? to you|\bteam\b|department|"
+                                       r"prefer|ideal|desired|looking for|target|\bwant", short_low):
+            n = (self.profile.get("current_employment") or {}).get("employee_count")
+            if n:
+                if not opts:
+                    return "1,000,000+" if int(n) >= 1000000 else f"{int(n):,}"
+                return pick_numeric_bucket(int(n), opts) or None
+
+        # Head count, not years: "How many direct reports have you managed?" (owner: 10, 2026-12-22). The manage / lead
+        # verb must sit in the head-count phrase itself (team or company size questions are not this).
+        _verb = r"(?:managed|manage|supervised|supervise|led|lead(?!ership)|oversaw|oversee)"
+        if not re.search(r"\byears?\b|your (?:current |previous )?(?:company|employer|organization)", short_low) and (
+                re.search(r"how many (?:direct reports|people|employees|team members|individuals|staff)(?: (?:have|did|do) you)?(?: (?:directly|currently|previously))? " + _verb + r"\b", short_low)
+                or re.search(r"how many (?:direct reports|people|employees|team members|individuals|staff)(?: (?:have|has))? report(?:ed|s)? (?:directly )?to you", short_low)
+                or re.search(r"number of (?:direct reports|people (?:you(?:'ve| have)? )?" + _verb + r"\b)", short_low)
+                or re.search(r"(?:largest |size of (?:the )?)(?:team|organization|org)s? (?:you(?:'ve| have)? )?(?:directly )?" + _verb + r"\b", short_low)
+                or re.search(r"(?:managed|supervised) (?:people|direct reports|a team)\b.{0,40}\bif (?:so|yes),? how many", short_low)):
+            raw = str(prefs.get("direct_reports_managed") or "").strip()
+            m_n = re.match(r"\d+", raw)
+            if m_n:
+                n = int(m_n.group(0))
+                if not opts:
+                    return str(n)
+                # bracket from each option's head count only ("100+ people, including 4+ people managers" is 100+)
+                heads = [re.split(r",|;|\(| including ", o)[0] for o in opts]
+                hit = pick_numeric_bucket(n, heads)
+                return opts[heads.index(hit)] if hit in heads else None
+
+        # Notice period: before the "current employer" rule, which answered HP's question with "Amazon"
+        if re.search(r"notice period|how much notice|notice (?:do|will) you|notice to (?:give )?your current|notice (?:you )?(?:need|require)", low):
+            want = prefs.get("notice_period") or "Two weeks"
+            if opts:
+                for o in opts:
+                    if re.search(r"\b(?:2|two)\s*weeks?\b", o.lower()) and not re.search(r"less|under|fewer|more|over|greater|within", o.lower()):
+                        return o
+                def days(o):
+                    ol = o.lower()
+                    if re.search(r"immediate|no notice", ol) and not re.search(r"\d", ol):
+                        return (0, 0)
+                    mult = 30 if "month" in ol else 7 if "week" in ol else 1
+                    nums = [int(n) * mult for n in re.findall(r"\d+", ol)]
+                    if not nums:
+                        return None
+                    if len(nums) == 1:
+                        if re.search(r"\+|above|more|over", ol):
+                            return (nums[0], 10 ** 4)
+                        if re.search(r"up to|less|under|within", ol):
+                            return (0, nums[0])
+                        return (nums[0], nums[0])
+                    return (min(nums), max(nums))
+                # The bracket holding 14 days, else the shortest one that is still at least two weeks (never
+                # promise a shorter notice than the real one), else the longest.
+                ranged = [(r, o) for o in opts for r in [days(o)] if r is not None]
+                for r, o in ranged:
+                    if r[0] <= 14 <= r[1]:
+                        return o
+                longer = sorted((r[0], o) for r, o in ranged if r[0] >= 14)
+                if longer:
+                    return longer[0][1]
+                return max(ranged, key=lambda x: x[0][1])[1] if ranged else None
+            return want
+
+        # U.S. citizenship / green card requirement ("This role requires US Citizenship or a Permanent Resident...")
+        if (prefs.get("is_us_citizen") and re.search(r"citizen", low)
+                and re.search(r"u\.?\s?s\.?a?\b|united states|american|permanent resident|green card", low)
+                and not re.search(r"sponsor|visa|dual|another country|other countr|country other|other than|besides|outside (?:of )?the|"
+                                  r"any (?:other )?country|non-u\.?s|additional|foreign|second|which country|"
+                                  r"what country|obtain|countries|cuba|iran|north korea|syria|country group|sanction|embargo|"
+                                  r"hispanic|latino|spouse|family|relative", low)):
+            if opts:
+                for o in opts:
+                    ol = lead(o)
+                    if re.search(r"\bcitizen\b", ol) and re.search(r"u\.?\s?s\b|united states|american", ol) and not re.search(r"\bnot?\b|non-|naturaliz", ol):
+                        return o
+                for o in opts:
+                    if lead(o).startswith("yes"):
+                        return o
+                return None
+            return "Yes" if re.match(r"(?:are|do|is|will|can) ", short_low) else None
+
+        # Work authorization in several countries: U.S. only
+        if re.search(r"(?:authori[sz]\w*|eligib\w*|permitted|right|permission) to work in (?:more than one|multiple|other|additional|several) countr", low):
+            return no()
+
+        # "Are you currently earning / enrolled in a Bachelor's degree?" (Amgen co-op): not a current student
+        if yn and re.search(r"(?:currently|presently|now) (?:enrolled|pursuing|earning|attending|working toward|in the process of (?:earning|completing|obtaining|pursuing))|"
+                            r"are you (?:a )?(?:current|full[- ]time|part[- ]time) (?:college |university )?student", short_low) \
+                and not re.search(r"completed|have you (?:earned|obtained|received)|or have|already", short_low):
+            return no()
+        if re.search(r"(?:list|which|what|name) (?:the |all )?countr", short_low) and re.search(r"authori[sz]|eligib|permitted|right to work", low):
+            if opts:
+                return self.match_option("United States", opts)
+            return "United States"
+
+        # "Do you currently live in California, Hawaii, New Jersey, New York, ...?" (a list of states)
+        if yn and re.search(r"(?:do|are) you (?:currently )?(?:live|living|reside|residing|located|based)\b", short_low) \
+                and not re.search(r"willing|relocat|commut|within|miles|near", short_low):
+            named = [st for st in US_STATES if re.search(r"\b" + st + r"\b", short_low)]
+            if named:
+                mine = (contact.get("state_full") or "Texas").lower()
+                return yes() if mine in named else no()
+
+        # Prior offers from this employer ("Have you ever received a conditional job offer from U.S. Bank?")
+        if yn and re.search(r"(?:received|accepted|been (?:extended|given|made)|had)\b.{0,30}\boffer\b.{0,40}\b(?:from|by|with|at)\b", short_low) \
+                and re.match(r"(?:have|were|did) you", short_low):
+            return no()
+
+        # Worked for a named employer before ("Have you ever worked for <Company>?")
+        m = re.match(r"(?:have|were) you (?:ever |previously |currently |formerly )*(?:worked|been employed|been an? (?:employee|contractor|intern))"
+                     r"\b.{0,20}?\b(?:for|by|at|with)\s+(.+)", short_low)
+        if yn and m and not re.match(r"(?:a|an|any|another|other|the following)\b", m.group(1).strip()):
+            target = re.sub(r"[^a-z0-9 ]", " ", m.group(1)).strip()
+            past = [re.sub(r"[^a-z0-9 ]", " ", str(j.get("company") or "").lower()).split() for j in (self.profile.get("chronological_history") or [])]
+            tw = target.split()
+            def _has(words, seq):  # whole-word sequence match ("extreme arts sciences" is not "extreme networks")
+                return bool(seq) and any(words[i:i + len(seq)] == seq for i in range(len(words) - len(seq) + 1))
+            if any(p and (_has(tw, p) or _has(p, tw[:len(p)])) for p in past):
+                return yes()
+            co = re.sub(r"[^a-z0-9 ]", " ", (company or "").lower()).split()
+            if co and len(co[0]) >= 2 and target.split()[:1] == co[:1]:
+                return no()  # asks about this employer, which isn't in the work history
+            # anything else ("worked with engineering teams", "worked for a startup"): not this rule
+
+        # "Please confirm you have read the <policy>" -> confirm
+        if opts and re.search(r"(?:confirm|acknowledge|certify|attest)\b.{0,40}\b(?:read|reviewed|understand|received)\b", low) \
+                and not re.search(r"\bif\b.{0,15}\b(?:not|cannot|unable)", low):
+            for o in opts:
+                ol = lead(o)
+                if (ol.startswith(("yes", "i confirm", "i acknowledge", "i have read", "i certify", "confirm", "acknowledge", "agree", "i agree"))
+                        and not re.search(r"\bnot\b|\bdo not\b|don't|\bno\b", ol)):
+                    return o
+        return None
+
+    def _queue_blocker_rules(self, short_low, low, field_type, options, contact, prefs):
+        """Rules for questions that left jobs stuck (CDK/PwC travel %, Unity export control, CDK preferred
+        relocation cities answered 'Yes', PwC closest office answered 'No', Handoff 'which metrics' checkboxes).
+        Returns None when the question isn't one of these."""
+        opts = [o for o in (options or []) if o and o.strip()]
+        yes_no = bool(opts) and all(o.strip().lower().rstrip(".") in self._YN_WORDS for o in opts)
+        home = f"{contact.get('city') or 'Austin'}, {contact.get('state') or 'TX'}"
+
+        # Travel: "What percentage (of time) are you willing to travel?" -> up to 50% (open to travel)
+        if "travel" in low and re.search(r"percent|%|how much|what portion|amount of", low) and not yes_no and not re.search(r"^(?:are|is|can|will|would|do) ", short_low):
+            if not prefs.get("open_to_travel", True):
+                want = 0
+            else:
+                want = 50
+            if opts:
+                best, best_d = None, None
+                for o in opts:
+                    nums = [int(n) for n in re.findall(r"(\d{1,3})\s*%?", o)]
+                    if not nums:
+                        if want == 0 and re.search(r"\bno(?:ne| travel)?\b", o.lower()):
+                            return o
+                        continue
+                    lo, hi = (min(nums), max(nums)) if len(nums) > 1 else ((0, nums[0]) if re.search(r"up to|less than|under|<|maximum|max", o.lower()) else (nums[0], nums[0]))
+                    d = 0 if lo <= want <= hi else min(abs(lo - want), abs(hi - want))
+                    if best_d is None or d < best_d or (d == best_d and hi < best_hi):
+                        best, best_d, best_hi = o, d, hi
+                return best
+            return "Up to 50%" if want else "0%"
+
+        # Export control / sanctioned-country citizenship lists -> "Not Applicable" (U.S. citizen); only when that choice exists
+        if (("export control" in low or "export license" in low)
+                or re.search(r"citizen (?:or|and) (?:a )?permanent resident of any of the following", low)) and prefs.get("is_us_citizen", True):
+            # a U.S.-person status list ("U.S. Citizen / Lawful Permanent Resident / ... / None of the above") is not this
+            if opts and not yes_no and not any(re.search(r"u\.?s\.? citizen|united states citizen|u\.?s\.? person|citizen or national", o.lower()) for o in opts):
+                for kw in ("not applicable", "none of the above", "none of these", "n/a"):
+                    for o in opts:
+                        if kw in o.lower():
+                            return o
+            # yes/no or free-text export questions ("Are you a U.S. person?", acknowledgements) stay with the later rules
+
+        # "Which office/location is closest to where you live?" -> Austin (or the nearest Texas office)
+        if re.search(r"(?:office|location|site|hub|city)\b.{0,50}\b(?:closest|nearest)|\b(?:closest|nearest)\b.{0,50}\b(?:office|location|site|hub)", low) and not yes_no:
+            if opts:
+                for kw in ((contact.get("city") or "Austin").lower(), "austin", "texas", ", tx", "san antonio", "dallas", "houston", "remote"):
+                    for o in opts:
+                        if kw in o.lower():
+                            return o
+                return None
+            return home
+
+        # "If you are willing to relocate, what location(s) would you prefer?" (a text box, not yes/no)
+        if (re.search(r"what (?:location|locations|location\(s\)|city|cities|area|areas|region|regions)\b.{0,40}\bprefer", low)
+                or re.search(r"\bpreferred (?:work )?(?:location|locations|city|cities)\b", short_low)
+                or re.search(r"which (?:location|locations|office|offices|city|cities)\b.{0,40}\b(?:prefer|interested)", low)) and not yes_no:
+            if opts:
+                for kw in ((contact.get("city") or "Austin").lower(), "austin", "texas", ", tx", "any", "open to all", "remote", "no preference"):
+                    for o in opts:
+                        if kw in o.lower():
+                            return o
+                return None
+            if field_type in ("text", "textarea", "input", "input_text"):
+                return f"{home}; open to relocating anywhere in the U.S." if prefs.get("open_to_relocation", True) else home
+
+        # Multi-checkbox "Which <things> have you (directly) influenced / owned / used?" -> the option best
+        # supported by the resume and knowledge bank text (never "Other"). One box is enough to proceed.
+        if field_type in ("checkbox", "checkbox_group") and len(opts) > 1 and not yes_no and re.search(
+                r"^(?:which|what)\b.{0,80}\b(?:have you|did you|do you)\b", short_low) and not re.search(
+                r"language|pronoun|gender|race|ethnic|veteran|disab|relocat|office|location|city|country|hear about|source", low):
+            corpus = self._experience_corpus()
+            best, best_sc = None, 0
+            for o in opts:
+                ol = o.lower().strip()
+                if ol in ("other", "none", "none of the above", "n/a") or ol.startswith("other"):
+                    continue
+                words = [w for w in re.findall(r"[a-z]{4,}", ol) if w not in ("with", "from", "rate", "time", "based")]
+                sc = sum(corpus.count(w[:6]) for w in words)
+                if sc > best_sc:
+                    best, best_sc = o, sc
+            if best:
+                return best
+        return None
+
+    def _experience_corpus(self) -> str:
+        if getattr(self, "_exp_corpus_cache", None) is None:
+            parts = []
+            for j in (self.profile.get("chronological_history") or []):
+                parts += [str(j.get("title") or ""), str(j.get("default_description") or "")]
+            try:
+                parts.append(str(persona.private("knowledge_bank_text") or ""))
+            except Exception:
+                pass
+            self._exp_corpus_cache = " ".join(parts).lower()
+        return self._exp_corpus_cache
+
     def _answer_question_impl(
         self,
         label: str,
@@ -740,9 +1340,10 @@ class QuestionEngine:
         Determines the appropriate value to fill for any form question.
         """
         self._last_answer_source = "deterministic"
+        self._last_answer_blanket = False  # set when a required "how many" gets the blanket "10"
         options = options or []
-        clean_label = scrub_prompt_injection(label or "")
-        raw_desc_no_html = re.sub(r"<[^>]+>", " ", description or "")
+        clean_label = scrub_prompt_injection(_strip_links(label or ""))
+        raw_desc_no_html = _strip_links(re.sub(r"<[^>]+>", " ", description or ""))
         clean_desc = scrub_prompt_injection(raw_desc_no_html)
         short_low = self._normalize_label(clean_label)
         desc_low = self._normalize_label(clean_desc)
@@ -764,6 +1365,13 @@ class QuestionEngine:
         }
         if len(low) < 3 and fname not in canonical_fnames:
             return ""
+
+        # --- 0a. Multiple-choice questions that kept jobs stuck in the queue (2026-12-18) ---
+        picked = self._queue_blocker_rules(short_low, low, field_type, options, contact, prefs)
+        if picked is None:
+            picked = self._audit_rules_1222(short_low, low, field_type, options, contact, prefs, company)
+        if picked is not None:
+            return picked
 
         # --- 0b. Early Conditional Follow-Up Guard ('If no... select N/A' & 'If you answered yes to the previous question...') ---
         # Must run BEFORE Section 1/2/3/4 so words like 'country', 'location', 'title', or 'website' inside conditional prompts never misfire!
@@ -825,6 +1433,47 @@ class QuestionEngine:
                         return opt
             return "Not applicable" if required else ""
 
+        # Follow-ups that only apply when the candidate's history says Yes ("If you have been employed previously by
+        # Roche ... please provide details", "If you have ever been discharged, suspended, terminated ... please explain",
+        # and a bare "Please provide details." under a sponsorship question) got essays on 2026-12-22. The record says No.
+        _bare_details = re.sub(r"[\s*:.]+$", "", short_low) in (
+            "please provide details", "provide details", "please explain", "please specify", "details")
+        _emp = r"(?:[^?.]{0,40}?\b(?:us|our|this company|any of (?:its|our)|subsidiar\w*|affiliates?|" + (re.escape(company.lower().strip()[:20]) if company and company.strip() else "@@") + r"))"
+        _hist_cond = re.match(r"if (?:you|there)\b[^?.]{0,140}?\b(?:(?:employed previously|previously employed|previously worked|worked (?:for|at)|been employed by|former employee)" + _emp + r"|"
+                              r"discharged|terminated|suspended|resigned without|fired|convicted|disciplin|"
+                              r"related to (?:an?y?one|an? (?:current )?(?:employee|director|officer|member))|relative|family member|"
+                              r"non-compete|restrictive covenant|conflict of interest|debarred|sanction|denied|revoked|enforcement action)", short_low)
+        if not options and (_bare_details or (_hist_cond and re.search(r"\b(?:please|provide|explain|list|describe|specify|include)\b", short_low))):
+            return "N/A"
+
+        # "Please confirm you have NO pending criminal charges" / "I certify that I have never been convicted" / "Can you
+        # confirm that you are not subject to a non-compete?": Yes asserts the clean record (grammar, not topic; the
+        # adverse-word rules below read these backwards; 2026-12-23 holdout + backtest)
+        if re.search(r"\b(?:confirm|certify|attest|verify|affirm|declare)\w*\b[^?.]{0,30}?\b(?:that )?(?:you|i)\b[^?.]{0,25}?"
+                     r"\b(?:have|has|are|am|were|was|had|do|did)\b(?:\s+\w+)?\s+(?:no|not|never)\b", short_low) \
+                and re.search(r"crimin|convict|felon|misdemeanor|charge|arrest|non-?compete|non-?solicit|restrictive covenant|"
+                              r"debar|sanction|exclud|terminat|discharg|disciplin|revoked|denied|lawsuit|litigation|bankrupt|"
+                              r"conflict of interest|enforcement|prohibit|violat", short_low):
+            yes_opt = next((o for o in options if re.match(r"\s*(?:yes|i confirm|i certify|i agree|true|correct)\b", o.lower())), None) if options else "Yes"
+            if yes_opt:
+                return yes_opt
+        # "Confirm that no employer has ever terminated you for cause" (fresh F002): the same, with "no" before the subject
+        if re.search(r"\b(?:confirm|certify|attest|verify|affirm|declare)\w*\b(?:\s+that)?\s+(?:no|none of|neither)\b", short_low) \
+                and not short_low.startswith(("if ", "please explain", "please describe")):
+            yes_opt = next((o for o in options if re.match(r"\s*(?:yes|i confirm|i certify|i agree|true|correct)\b", o.lower())), None) if options else "Yes"
+            if yes_opt:
+                return yes_opt
+        # "Are you aware of any reason why you could not pass a background screening?" (fresh F017; the rules said Yes)
+        if re.search(r"\b(?:aware of|know of)\s+(?:any|a)\s+(?:reason|circumstance|issue|fact)s?\b", short_low) and re.search(
+                r"\b(?:not|unable|prevent|disqualif|fail)\w*\b", short_low):
+            no_opt = next((o for o in options if re.match(r"\s*no\b", o.lower())), None) if options else "No"
+            if no_opt:
+                return no_opt
+        # "I understand that submitting false information may result in termination." (fresh F045): an acknowledgement
+        if re.match(r"(?:i|by \w+ing[^,]{0,60},? i)\s+(?:understand|acknowledge|agree|accept)\b", short_low) and "?" not in short_low \
+                and options and any(re.match(r"\s*yes\b", o.lower()) for o in options):
+            return next(o for o in options if re.match(r"\s*yes\b", o.lower()))
+
         # --- 1. Core Identity, Legal Signatures & Contact ---
         if not options and (
             "first and last name" in low
@@ -832,6 +1481,8 @@ class QuestionEngine:
             or "electronic signature" in low
             or "please sign by typing" in low
             or "type your full" in low
+            # "By typing my name below I verify the resume ... is truthful" got an essay (Guidehouse, 2026-12-22)
+            or bool(re.search(r"\b(?:by )?typing (?:my|your) (?:full |legal )?name\b|\btype (?:my|your) (?:full |legal )?name\b", low))
         ):
             return ident["full_name"]
         if fname == "first_name" or short_low in ("first name", "legal first name", "what is your legal first name?", "what is your first name?"):
@@ -1010,6 +1661,16 @@ class QuestionEngine:
             )
             ans_res = "Yes" if is_tx_or_us else "No"
             return self.match_option(ans_res, options) if options else ans_res
+        # "Do you plan to move out of the state/country in which you reside in the next 6-12 months?": a plan question,
+        # not "which state" (picking Texas would say "I plan to move to Texas"; backtest B110, 2026-12-23)
+        if re.search(r"\b(?:move|moving|relocat\w*) (?:out of|away from)\b|\bleav\w* (?:the|your) (?:state|country|area|city)\b", short_low) \
+                and not re.search(r"\bwilling\b|\bopen to\b|(?:move|relocate|relocating|moving) to\b|for (?:this|the) (?:role|position|job)", short_low):
+            if options:
+                hit = next((o for o in options if re.search(r"\bno\b.*\bplans?\b|\bnot (?:planning|moving)\b|^no\b", o.strip().lower())), None)
+                if hit:
+                    return hit
+            else:
+                return "No"
         if (
             "sponsorship" not in low
             and "visa" not in low
@@ -1029,7 +1690,7 @@ class QuestionEngine:
                     for opt in options:
                         if st_cand.lower() == opt.strip().lower() or st_cand.lower() in opt.strip().lower():
                             return opt
-                return options[0]
+                return None  # state not in the list: never guess the first option
             return contact["state_full"]
 
         # --- 2a-1. "Have you applied to <company> before?": from the applied ledger (other roles at this company only) ---
@@ -1038,6 +1699,19 @@ class QuestionEngine:
         ):
             ans_prev = "Yes" if _applied_elsewhere_at(company, job_title) else "No"
             return self.match_option(ans_prev, options) if options else ans_prev
+
+        # --- 2a0. SMS / text messages about the application or recruiting: opt in (owner ruling 2026-12-23).
+        # WhatsApp, newsletters, marketing, talent communities and job alerts stay opted out (below).
+        if re.search(r"text message|\bsms\b|\btexts?\b|via text|by text", low) and re.search(
+            r"\b(?:receive|opt|consent|agree|subscribe|sign up|send you|contact you|communicat\w*|updates?)\b", low
+        ) and not re.search(r"whatsapp|newsletter|marketing|promotion|talent community|job alerts?\b|similar (?:jobs|roles|opportunities)", low):
+            if options:
+                inn = next((o for o in options if re.search(r"opt[- ]?in|^yes\b|\bi agree\b|\bi consent\b|\bagree\b|\bconsent\b", o.lower())
+                            and not re.search(r"\bnot?\b|don't|do not|decline|opt[- ]?out", o.lower())), None)
+                if inn:
+                    return inn
+            else:
+                return "Yes"
 
         # --- 2a0. Marketing / SMS / WhatsApp opt-ins: opt out (application-status consents are not affected) ---
         if re.search(r"text message|\bsms\b|whatsapp|newsletter|marketing (?:email|communication|message)|talent community|job alerts?\b", low) and re.search(
@@ -1061,7 +1735,8 @@ class QuestionEngine:
                     hit = self.match_option(fam, options)
                     if hit:
                         return hit
-                no_opt = next((o for o in options if re.match(r"\s*no\b", o.strip().lower()) or "not a military" in o.lower() or "not the spouse" in o.lower()), None)
+                no_opt = next((o for o in options if re.match(r"\s*no\b", o.strip().lower()) or "not a military" in o.lower() or "not the spouse" in o.lower()
+                               or re.match(r"\s*i am not (?:a |an )?(?:protected )?(?:veteran|military|spouse)", o.strip().lower())), None)
                 return no_opt or next((o for o in options if _is_decline_option(o.strip().lower())), None) or ""
             return "Yes" if fam_yes else "No"
 
@@ -1176,6 +1851,7 @@ class QuestionEngine:
             or "most recent company" in low
             or "most recent employer" in low
             or "current or previous employer" in low
+            or re.search(r"\bname of (?:your )?current\b[^?]{0,25}\b(?:company|employer)\b", low)
         ):
             self._last_repeater_context = ("employment", role_idx if rep_idx is not None else 0)
             if rep_idx is not None and 0 <= rep_idx < len(work_history):
@@ -1262,7 +1938,9 @@ class QuestionEngine:
         if options:
             opts_lower_joined = " | ".join(o.strip().lower() for o in options if o)
             # Ontology A: Export Controls / Protected Individual (8 U.S.C. 1324b / ITAR / EAR) option sets
-            if (
+            # status questions only: "Do you have 8-10+ years of experience in export control?" is an experience claim
+            # (TerraPower got "Yes", 2026-12-22)
+            if not _EXP_NOT_STATUS(short_low) and (
                 "export control" in low
                 or "arms export" in low
                 or bool(re.search(r"\b(?:itar|ear)\b", low))
@@ -1304,7 +1982,8 @@ class QuestionEngine:
                         return opt
 
         # Step 5.1: Export Control / ITAR / EAR / U.S. Person (strictly word-bounded \bitar\b so 'military' never false-matches!)
-        if (
+        # status questions only, never "years of experience in export control" (TerraPower 2026-12-22)
+        if not _EXP_NOT_STATUS(short_low) and (
             "export control" in low
             or "export laws" in low
             or "arms export" in low
@@ -1433,8 +2112,18 @@ class QuestionEngine:
             )
         )
         if is_sponsorship_or_support_q:
+            # "If you're not authorized ..., what sponsorship would you require?" is a text box, not Yes/No (Brex got "No")
+            if not options and not prefs["requires_sponsorship_future"] and re.search(r"\b(?:what|which) (?:type|kind) of (?:sponsorship|visa)\b|\b(?:what|which) (?:sponsorship|visa)\b", short_low):
+                return "Not applicable, U.S. Citizen"
             ans = "No" if not prefs["requires_sponsorship_future"] else "Yes"
             return self.match_option(ans, options) if options else ans
+
+        # Authorization to work in a named country other than the U.S. ("Are you legally entitled to work in Canada?"
+        # was answered Yes for Instacart, 2026-12-22): the profile holds U.S. authorization only.
+        m_ctry = re.search(r"\b(?:authori[sz]ed|entitled|eligible|permitted|right|allowed|legally able)\b[^?.]{0,25}\bwork\b[^?.]{0,20}\bin\s+(?:the\s+)?"
+                           r"(canada|mexico|united kingdom|uk|ireland|germany|france|spain|india|australia|singapore|israel|netherlands|poland|japan|brazil|european union|eu|the eu)\b", short_low)
+        if m_ctry and not re.search(r"\b(?:united states|u\.s\.|usa|america)\b|(?<!let )(?<!tell )(?<!give )(?<!inform )(?<!contact )\bus\b", short_low):
+            return self.match_option("No", options) if options else "No"
 
         if not is_restrictive_agreement_q and (
             is_auth_without_sponsorship
@@ -1507,7 +2196,7 @@ class QuestionEngine:
             if not options and any(w in low for w in ("if yes", "please describe", "please specify", "describe the", "specify the", "what accommodation", "details")):
                 return ""
             if options:
-                return self.match_option("No", options) or options[0]
+                return self.match_option("No", options)  # never guess the first option
             if short_low.startswith(("do you ", "will you ", "would you ", "are you requesting")):
                 return "No"
             return ""
@@ -1591,7 +2280,8 @@ class QuestionEngine:
         ):
             return self.match_option("No", options) if options else "No"
 
-        if "relocat" in low or "current or future situation" in low or "physically based in the office" in low:
+        if ("relocat" in low or "current or future situation" in low or "physically based in the office" in low) and not short_low.startswith(
+                ("describe ", "tell us ", "tell me ", "explain ", "walk us through ", "share an example ", "share ")):
             ans = "Yes" if prefs["open_to_relocation"] else "No"
             if options:
                 if prefs["open_to_relocation"]:
@@ -1751,11 +2441,23 @@ class QuestionEngine:
             or "preferred start date" in low
             or "start date" in short_low
             or "date available" in low
+            or re.search(r"\b(?:available|able|ready) to (?:start|begin|commence|join)\b|\bwhen (?:could|would|can|will) you (?:start|begin|join)\b", low)
         ):
             return earliest_start_date("%Y-%m-%d" if field_type == "date" else "%m/%d/%Y")
 
         if "deadline" in low or "timeline consideration" in low:
             return "No deadlines, available two weeks after offer."
+
+        # --- 7a. Nationality / citizenship asked on its own: a U.S. citizen ---
+        if re.fullmatch(r"(?:your |what is your )?(?:nationality|citizenship|country of citizenship|citizenship country)(?: \(.*\))?", short_low.strip(" *?:✱")):
+            if options:
+                for want in ("united states of america", "united states", "american", "u.s.", "usa", "us"):
+                    for o in options:
+                        ol = o.strip().lower()
+                        if ol == want or ol.startswith(want + " ") or ol.startswith(want + ",") or ol.startswith(want + "("):
+                            return o
+                return None
+            return "American" if "nationality" in short_low else "United States"
 
         # --- 7b. Conditional Visa Type / Accommodations / Referral Name Fields ---
         if "what type of visa" in low or "what sponsorship would you require" in low:
@@ -1767,9 +2469,10 @@ class QuestionEngine:
             or "additional accommodations" in low
             or "adjustments to the recruitment" in low
             or "adjustments we can make" in low
+            or re.search(r"\b(?:adjustments?|accommodations?)\b[^?]{0,50}\b(?:recruitment|interview|hiring|application|assessment|selection)", low)
         ):
             if options:
-                return self.match_option("No", options) or options[0]
+                return self.match_option("No", options)  # never guess the first option
             return "No accommodations needed." if required else ""
         if not options and (
             ("referred" in low or "referral" in low or "know any current" in low)
@@ -1864,7 +2567,8 @@ class QuestionEngine:
                 return "United States"
             return self.match_option("No", options) if options else "No"
 
-        if "export control" in low or "arms export" in low or bool(re.search(r"\b(?:itar|ear)\b", low)) or "protected individual" in low or "u.s. person" in low:
+        if not _EXP_NOT_STATUS(short_low) and (
+                "export control" in low or "arms export" in low or bool(re.search(r"\b(?:itar|ear)\b", low)) or "protected individual" in low or "u.s. person" in low):
             if options:
                 for opt in options:
                     ol = opt.lower()
@@ -1998,7 +2702,8 @@ class QuestionEngine:
                         return opt
             return self.match_option("Yes", options) if options else "Yes"
 
-        if (
+        veteran_choice = bool(options) and any(re.search(r"\bnot an? (?:protected )?veteran\b|identify as one or more of the classifications", o.lower()) for o in options)
+        if not veteran_choice and (  # a veteran-status dropdown is answered by the EEO rules, not this "No" list
             "non-compete" in low
             or "noncompete" in low
             or "non-solicitation" in low
@@ -2116,7 +2821,7 @@ class QuestionEngine:
             )
             if is_policy_undertaking:
                 if options:
-                    return self.match_option("Yes", options) or options[0]
+                    return self.match_option("Yes", options)  # never guess the first option
                 return "Yes"
             if options or field_type in ("select", "combobox", "radio", "checkbox"):
                 return self.match_option("No", options) if options else "No"
@@ -2164,7 +2869,7 @@ class QuestionEngine:
                 matched = self.match_option("Yes", options)
                 if matched:
                     return matched
-                return options[0]
+                return None  # no consent-style option found: let the fallback read the options
             return "Yes"
 
         # --- 9b. Structural Option-Shape Consent Check (e.g., LivaNova Confidentiality Agreement: 'I AGREE' vs 'I DO NOT AGREE') ---
@@ -2201,10 +2906,12 @@ class QuestionEngine:
                 or is_binary_yn_opts
             ):
                 return self.match_option("Yes", options) if options else "Yes"
-            is_hourly = any(h in low for h in ("hourly", "per hour", "/hr", "hr rate", "hour rate"))
+            # "annual salary requirements (annual rate = hourly rate x 2080)" is an annual question (Guidehouse got $0-$40k, 2026-12-22)
+            is_hourly = any(h in low for h in ("hourly", "per hour", "/hr", "hr rate", "hour rate")) and not re.search(r"\bannual|\byearly|per year|\bx\s*2080|\*\s*2080", low)
             target_sal_str = "85" if is_hourly else str(self._resolve_target_salary_int(company, job_title))
             if options:
-                return self.match_option(target_sal_str, options) or self.match_option(str(prefs["desired_salary_target"]), options) or options[-1]
+                bucket = pick_numeric_bucket(float(target_sal_str), options, unit=1 if is_hourly else 1000)
+                return bucket or self.match_option(target_sal_str, options) or self.match_option(str(prefs["desired_salary_target"]), options) or options[-1]
             if field_type == "textarea":
                 return prefs["desired_salary_text"]
             return target_sal_str
@@ -2228,19 +2935,24 @@ class QuestionEngine:
                 single_m = re.search(r"\b(\d{1,2})\s*(?:\+|\s+or\s+more|\s+or\s+greater|\s+plus)?\s*years\b", low)
                 min_req_yrs = int(single_m.group(1)) if single_m else 0
             target_yn = "No" if min_req_yrs >= 13 else "Yes"
+            # a subject the record never mentions is No ("8-10+ years of experience in export control" was Yes, TerraPower 2026-12-22)
+            if target_yn == "Yes" and min_req_yrs >= 1 and self._years_for_topic(short_low) == 0 and (
+                    getattr(self, "_years_qualifier_zero", False) or _topic_absent(short_low, _candidate_corpus(self.profile))):
+                target_yn = "No"
+            # owner-stated exact years (agentic AI 3, financial/budget 6; ruling 2026-12-23): compare, never round up
+            if target_yn == "Yes" and min_req_yrs >= 1 and (_AGENTIC_RE.search(short_low) or _FIN_SKILL_RE.search(short_low) or _FIN_INDUSTRY_RE.search(short_low)) \
+                    and self._years_for_topic(short_low) < min_req_yrs:
+                target_yn = "No"
             return self.match_option(target_yn, options) if options else target_yn
 
         if "years of experience" in low or "how many years" in low or ("do you have" in low and "years of" in low and options):
+            yrs = self._years_for_topic(short_low)
             if options:
                 yn_match = self.match_option("Yes", options)
                 if yn_match and any(o.strip().lower().startswith("yes") for o in options):
                     return yn_match
-                for pref in ("10+", "9+", "8+", "7+", "5+", "6-10", "8-10", "5-7"):
-                    for opt in options:
-                        if pref in opt:
-                            return opt
-                return options[-1]
-            return prefs["years_of_experience_total"]
+                return pick_numeric_bucket(yrs, options) or options[-1]
+            return str(yrs)
 
         # Hands-on SQL / BI / Data Analytics Experience (e.g., Newsbreak, Equip)
         if bool(re.search(r"\bsql\b", low)) and not is_essay_prompt:
@@ -2295,7 +3007,9 @@ class QuestionEngine:
         # --- 12. EEO / Demographics ---
         if fname in ("gender", "eeo[gender]") or "gender" in fname or "gender" in short_low or re.sub(r"[*:]+$", "", short_low).strip() == "sex":
             return self.match_option(eeo["gender"], options) if options else eeo["gender"]
-        if fname == "hispanic_ethnicity" or "hispanic" in fname or "hispanic" in short_low or "latino" in short_low:
+        race_opts = bool(options) and any(re.search(r"\bwhite\b|\basian\b|\bblack\b|two or more", o.lower()) for o in options)
+        if (fname == "hispanic_ethnicity" or "hispanic" in fname or "hispanic" in short_low or "latino" in short_low) and not race_opts:
+            # (a dropdown listing races is the race question even when its label mentions Hispanic/Latino)
             return self.match_option(eeo["hispanic_ethnicity"], options) if options else eeo["hispanic_ethnicity"]
         if fname in ("race", "eeo[race]") or "ethnicity" in fname or "race" in short_low or "ethnic" in short_low:
             # Option-shape check: if dropdown contains race categories (e.g. Genworth's combined "ethnicity" dropdown),
@@ -2348,12 +3062,20 @@ class QuestionEngine:
         if any(
             dei_k in low
             for dei_k in (
-                "lgbtiq", "lgbtq", "sexual orientation", "transgender",
+                "lgbt", "2slgbt", "queer", "sexual orientation", "transgender",
                 "caregiving", "childcare", "eldercare",
                 "neurodiverse", "attention deficit", "dyslexia", "autism",
                 "mental or physical health condition", "under-represented group", "underrepresented group",
             )
         ):
+            lgbtq_val = str(eeo.get("lgbtq_identity") or "").strip()
+            if lgbtq_val and re.search(r"lgbt|queer", low) and not re.search(r"sexual orientation|transgender|under-?represented", low):
+                if options:
+                    hit = self.match_option(lgbtq_val, options)
+                    if hit:
+                        return hit
+                else:
+                    return lgbtq_val
             if options:
                 decline_opt = next((o for o in options if _is_decline_option(o.strip().lower())), None)
                 if "under-represented" in low or "underrepresented" in low or "sexual orientation" in low:
@@ -2437,10 +3159,17 @@ class QuestionEngine:
             if field_type in ("select", "combobox"):
                 return "__NEEDS_LIVE_OPTIONS__"
 
+        # --- 13a. "Please confirm you have read the above" style acknowledgements ---
+        if options and re.search(r"\b(?:confirm|acknowledge|certify|indicate)\b[^.?]{0,40}\b(?:you |that you )?(?:have )?(?:read|reviewed|understand|understood)\b", low):
+            affirm = [o for o in options if o and re.search(r"\b(?:have read|read and|i acknowledge|acknowledged?|i understand|understood|i agree|agree|yes|i confirm|confirmed?|i certify)\b", o.lower())
+                      and not re.search(r"\b(?:not|no|don't|do not|haven't|have not|decline|disagree)\b", o.lower())]
+            if affirm:
+                return affirm[0]
+
         # --- 13b. Polar Yes/No Question Guardrail (Never allow 'Do you...', 'Have you...', 'Are you...', 'Will you...' or comboboxes to become essays) ---
         is_discrete_field = bool(options) or field_type in ("select", "combobox", "radio", "checkbox")
         is_polar_yes_no = (
-            field_type != "textarea"
+            (field_type != "textarea" or (len(short_low) < 160 and not re.search(r"\b(?:if (?:so|yes)|please (?:list|describe|explain|provide|specify|share)|which|what|examples?)\b", short_low)))
             and short_low.startswith((
                 "do you ", "have you ", "are you ", "will you ", "would you ", "can you ", "did you ", "were you ", "has anyone ", "is there any "
             ))
@@ -2461,7 +3190,7 @@ class QuestionEngine:
                 "previously", "interviewed", "applied to", "applied for", "applied at", "applied with", "applied here", "accommodations", "adjustments",
                 "national guard", "reserves", "active duty", "ever held a security clearance",
                 "cuba", "iran", "syria", "north korea", "dprk", "pakistan", "crimea", "donetsk", "luhansk", "sudan", "belarus", "sanctioned", "embargoed",
-                "lgbtiq", "lgbtq", "caregiving", "neurodiverse", "health condition",
+                "lgbt", "2slgbt", "queer", "caregiving", "neurodiverse", "health condition",
                 "spouse", "domestic partner", "dependent of", "uniformed services",
                 # factual claims about the candidate's record and background: never default them to Yes
                 "criminal", "pending charge", "charges", "arrested", "guilty", "misdemeanor", "disciplin", "terminated",
@@ -2472,7 +3201,32 @@ class QuestionEngine:
                 "supplemental security", "unemployment", "vocational rehabilitation", "ticket to work",
                 "empowerment zone", "rural renewal", "targeted group"
             )
-            ans = "No" if any(nc in low for nc in neg_cues) else "Yes"
+            neg_cues = neg_cues + (
+                "familial", "romantic", "intimate", "extraprofessional", "extra-professional", "relationship with", "relationships with",
+                "personal relationship", "close connection", "connections you may have", "shared financial", "financial interest",
+                "partner, principal", "principal, ", "non-compet", "non-solicit",
+                "optional practical training", "(opt)", "opt extension", "stem opt", "curricular practical", "(cpt)", "f-1", "h-1b", "h1b", "j-1",
+                "finra", "exchange registration", "series 7", "series 63", "state issued", "state-issued", "professional license",
+                "subject of", "investigation", "recruitment process", "interview process with", "assigned to work",
+            )
+            # adverse-record and third-party-representation questions (TerraPower 2026-12-22: "denied access to a Nuclear
+            # Power Facility", "NRC enforcement action against you", "Right to Represent agreements with a Staffing Agency"
+            # were all answered Yes). Not for reverse wording ("not through a staffing agency") or acknowledgements
+            # ("offers may be revoked", "do you agree ...").
+            adverse_cues = ("denied", "enforcement action", "order of prohibition", "prohibition order", "administrative order", "consent order", "cease and desist", "against you", "revoked", "disqualified", "barred from", "excluded from",
+                            "lawsuit", "litigation", "bankrupt", "right to represent", "staffing agency", "staffing firm",
+                            "recruiting agency", "recruitment agency", "search agency", "search firm", "third-party recruiter",
+                            "third party recruiter", "represented by")
+            adverse_hit = any(c in low for c in adverse_cues) and not re.search(
+                r"\bnot (?:represented|through|via|by)\b|\bon your own behalf\b|\bdirectly\b|\b(?:may|might|could|will|can|would) (?:be|result)\b|"
+                r"\b(?:agree|accept|acknowledge|certify|understand|aware|consent|comfortable|willing|able to)\b", short_low)
+            low_nc = low.replace("unrestricted", "").replace("non-restricted", "")
+            # holding a license (medical, professional, state-issued): No, unless the profile lists one; driver's licenses are separate
+            holds_license_q = bool(re.search(r"\blicen[sc]", low)) and "driver" not in low and not re.search(r"\b(?:experience|familiar)\b", low)
+            if holds_license_q and re.search(r"\blicen[sc]", _certification_corpus(self.profile)):
+                holds_license_q = False
+            ans = "No" if (holds_license_q or adverse_hit or any(nc in low_nc for nc in neg_cues)) else "Yes"
+            acronyms_checked = False
             if ans == "Yes":
                 # "Are you currently working as a <role>?": compare with the current title
                 m_role = re.match(r"are you currently (?:working|employed|serving) as an? ([a-z][a-z /&-]{2,40}?)(?:\s+(?:for|at|in|on|with)\b|[?,(]|$)", short_low)
@@ -2486,6 +3240,7 @@ class QuestionEngine:
                 ):
                     acronyms = [a for a in re.findall(r"\b[A-Z][A-Z0-9&]{1,6}\b", clean_label) if a not in _COMMON_ACRONYMS]
                     if acronyms:
+                        acronyms_checked = True
                         is_cred_q = bool(re.search(r"\b(?:certifi\w*|certified|licen[sc]\w*|credential\w*)\b", short_low)) or (
                             any(a.upper() in _CREDENTIAL_ACRONYMS for a in acronyms)
                             and not re.search(r"\b(?:experience|familiar|knowledge|exposure|background|understanding)\b", short_low))
@@ -2497,6 +3252,14 @@ class QuestionEngine:
                             return bool(m_exp and m_exp.group(1).strip().lower() in corpus)
                         if not any(_known(a) for a in acronyms):
                             ans = "No"
+                # "Do you have EHR / telehealth / power-generation experience?": Yes only when the topic is in the record
+                if ans == "Yes" and not acronyms_checked and _is_experience_claim(short_low) and not _topic_in_record(short_low, _candidate_corpus(self.profile)):
+                    ans = "No"
+                # financial-services Yes only for experience claims (owner 2026-12-23); employment/offer/prohibition questions stay No
+                if ans == "Yes" and _FIN_INDUSTRY_RE.search(short_low) and not (
+                        (self.profile.get("work_preferences") or {}).get("worked_in_financial_services_industry")
+                        and _is_experience_claim(short_low) and not re.search(r"\b(?:employed by|offer|prohibit\w*|order|sanction\w*|barred)\b", short_low)):
+                    ans = "No"
             return self.match_option(ans, options) if options else ans
 
         # --- 14. Multi-Pass Semantic Question Understanding Engine (Strictly for open-ended text/textarea fields, NEVER combobox/select/radio) ---
@@ -2597,7 +3360,10 @@ class QuestionEngine:
             return ""
 
         if required and not is_discrete_field:
+            if "how many" in low and "year" in low:
+                return str(self._years_for_topic(short_low))
             if field_type == "number" or "how many" in low:
+                self._last_answer_blanket = True
                 return "10"
             if field_type != "textarea" and not any(w in low for w in ("explain", "describe", "elaborate")) and any(k in low for k in ("if yes", "if applicable", "please specify", "if other", "dates of employment", "dates of contract")):
                 return "Not applicable"

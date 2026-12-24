@@ -252,7 +252,10 @@
         <button data-g="ready" aria-pressed="true">Ready for review <span class="n" id="nReady">0</span></button>
         <button data-g="stuck" aria-pressed="false">Stopped early <span class="n" id="nStuck">0</span></button>
         <button data-g="all" aria-pressed="false">All</button>
+        <button data-g="google" aria-pressed="false">Google <span class="n" id="nGoogle">3</span></button>
+        <button data-g="amazon" aria-pressed="false">Amazon <span class="n" id="nAmazon">0</span></button>
       </div>
+      <button id="runStuckBtn" title="Reopens each stopped-early application one at a time, fills it, and waits up to 10 minutes for you to finish anything it could not">Run stopped-early with me watching</button>
       <button id="reloadBtn" class="primary">Refresh</button>
     </div>
   </header>
@@ -263,6 +266,8 @@
       <li><b>Ready for review</b>: the applier filled the form and stopped at the review page on purpose (Fill only / drafts). Nothing was submitted.</li>
       <li><b>Stopped early</b>: a live run that did not finish (a question it could not answer, a sign-in or rate limit, an error) in the last <span id="stuckDays">21</span> days.</li>
       <li>A job leaves this list once it is marked Applied or a later run submits it. Built from the applier&rsquo;s run history (last 200 runs).</li>
+      <li><b>Google</b>: Google accepts 3 applications per rolling 30 days, so its roles never go in the auto-apply queue. Pick from the ranked list, apply in your own Chrome, then press Mark applied so the slot count stays right (applications made outside Career Radar are not counted).</li>
+      <li><b>Amazon</b>: never auto-applied. Fill with me watching opens the role in the applier&rsquo;s Chrome; you sign in to your Amazon jobs account with its email in the main box, not the &ldquo;Amazon work account&rdquo; Log In (it stays signed in for later runs), Career Radar fills the steps, and you review and press Submit. It swaps in that role&rsquo;s tailored resume (build it on the Jobs page first) and keeps the answers your Amazon profile already has.</li>
     </ul>
   </div>
 </div>
@@ -289,7 +294,9 @@
   };
   const safeUrl = (u) => /^https?:\/\//i.test(u || "") ? u : "#";
   const STATUS = { staged_ready: "Ready for review", validation_blocked: "Form question blocked", submit_attempted: "Submit not confirmed",
-    skipped_cover_letter_required: "Needs cover letter", auth_failed: "Sign-in failed", error: "Error", rate_limited: "Rate limited" };
+    skipped_cover_letter_required: "Needs cover letter", auth_failed: "Sign-in failed", error: "Error", rate_limited: "Rate limited",
+    staged_captcha_gate: "Captcha", needs_email_code: "Email code", custom_auth_wall: "Sign-in wall", lost_link_redirect: "Lost the job page",
+    held_same_title: "Same title applied", needs_sign_in: "Needs sign-in", submitted: "Submitted", already_applied: "Already applied", closed_or_expired: "Job closed", busy: "Applier busy" };
   const ATS = { greenhouse: "Greenhouse", workday: "Workday", ashby: "Ashby", lever: "Lever", smartrecruiters: "SmartRecruiters" };
   let DATA = null, GROUP = sessionStorage.getItem("stagedGroup") || "ready";
 
@@ -312,6 +319,7 @@
     const f = el("span"); f.append(el("b", {}, String(it.fields.length)), document.createTextNode(" fields filled")); meta.append(f);
     if (it.resume) { const r = el("span", { title: it.resume_source }); r.append(document.createTextNode("Resume "), el("b", {}, it.resume)); meta.append(r); }
     left.append(t, meta);
+    if (it.why) left.append(el("div", { class: "app-meta", style: "color: var(--text); margin-top: 6px" }, it.why));
     const act = el("div", { class: "app-actions" });
     const open = el("a", { class: "btn", href: safeUrl(it.url), target: "_blank", rel: "noopener" }, "Open portal ↗");
     act.append(open);
@@ -321,6 +329,10 @@
       const go = el("button", { class: "primary", id: `approve_${idx}` }, "Approve & submit");
       go.addEventListener("click", () => approve(it, go));
       act.append(ext, go);
+    } else {
+      const retry = el("button", { class: "primary", id: `retry_${idx}`, title: "Reopens the form, fills it, and waits for you to finish what it could not" }, "Retry with me watching");
+      retry.addEventListener("click", () => { if (!RUNNING) runWatched([it]); });
+      act.append(retry);
     }
     head.append(left, act);
     c.append(head);
@@ -366,7 +378,7 @@
     btn.disabled = true; btn.textContent = "Submitting…";
     try {
       const res = await fetch("/api/auto-apply-by-url", { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ url: it.original_url || it.url, company: it.company, title: it.title, submit_mode: "submit" }) });
+        body: JSON.stringify({ url: it.original_url || it.url, company: it.company, title: it.title, submit_mode: "submit", supervised: true }) });
       const d = await res.json();
       const st = (d.report && d.report.status) || d.status || "done";
       btn.textContent = st === "submitted" ? "Submitted" : (STATUS[st] || st);
@@ -375,8 +387,119 @@
     finally { btn.disabled = false; }
   }
 
+  // Stopped-early applications, one at a time, in watch mode: the applier fills each form and waits
+  // (up to 10 minutes) for you to fix and submit what it could not. Auto-apply itself never waits.
+  let RUNNING = false, STOP = false;
+  function btnFor(it) {
+    const i = DATA.items.filter(x => GROUP === "all" || x.group === GROUP).indexOf(it);
+    return i >= 0 ? $(`retry_${i}`) : null;
+  }
+  async function runWatched(items) {
+    RUNNING = true; STOP = false;
+    const top = $("runStuckBtn");
+    top.textContent = "Stop after this one"; top.classList.add("primary");
+    let done = 0, ok = 0;
+    for (const it of items) {
+      if (STOP) break;
+      const b = btnFor(it);
+      if (b) { b.disabled = true; b.textContent = "Running…"; }
+      $("genText").textContent = `Watch mode: ${done + 1} of ${items.length} · ${it.company} · ${it.title}`;
+      let st = "error";
+      try {
+        const res = await fetch("/api/auto-apply-by-url", { method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ url: it.original_url || it.url, company: it.company, title: it.title, submit_mode: "submit", supervised: true }) });
+        const d = await res.json();
+        st = (d.report && d.report.status) || d.status || "done";
+      } catch (e) { st = "error"; }
+      done += 1; if (st === "submitted" || st === "already_applied") ok += 1;
+      if (b) { b.disabled = false; b.textContent = STATUS[st] || st; }
+    }
+    RUNNING = false;
+    top.textContent = "Run stopped-early with me watching"; top.classList.remove("primary");
+    $("genText").textContent = `Watch mode finished: ${ok} of ${done} submitted${STOP ? " (stopped)" : ""}.`;
+    setTimeout(load, 2500);
+  }
+  let GDATA = null, ADATA = null;
+  function pickCard(p, i) {
+    const c = el("article", { class: "card app" });
+    const head = el("div", { class: "app-head" });
+    const left = el("div");
+    const t = el("div", { class: "app-title" });
+    t.append(el("span", {}, `${i + 1}. ${p.title}`), el("span", { class: "co" }, ` · ${p.company}`));
+    const meta = el("div", { class: "app-meta" });
+    [p.location, p.salary, `fit ${p.fit}`, p.why.join(" · ")].filter(Boolean).forEach(x => meta.append(el("span", {}, x)));
+    left.append(t, meta);
+    const act = el("div", { class: "app-actions" });
+    act.append(el("a", { class: "btn", href: safeUrl(p.url), target: "_blank", rel: "noopener" }, "Open in my Chrome ↗"));
+    if (p.amazon) {
+      const go = el("button", { class: "primary", title: p.resume_ready ? "Opens in the applier's Chrome: you sign in, it fills, you submit"
+        : "Build this role's tailored resume on the Jobs page first" }, "Fill with me watching");
+      if (!p.resume_ready) go.disabled = true;
+      go.addEventListener("click", async () => {
+        if (RUNNING) return;
+        RUNNING = true; go.disabled = true; go.textContent = "Running… (applier window)";
+        let st = "error";
+        try {
+          const r = await fetch("/api/auto-apply-by-url", { method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ url: p.url, company: p.company, title: p.title, submit_mode: "submit", supervised: true }) });
+          const d = await r.json(); st = (d.report && d.report.status) || d.status || "done";
+        } catch (e) { st = "error"; }
+        RUNNING = false; go.disabled = false; go.textContent = STATUS[st] || st;
+        if (st === "submitted" || st === "already_applied") setTimeout(loadAmazon, 800);
+      });
+      act.append(go); head.append(left, act); c.append(head);
+      return c;
+    }
+    const mk = el("button", { class: "primary" }, "Mark applied");
+    if (!GDATA.left) { mk.disabled = true; mk.title = "No Google slots left in the last 30 days"; }
+    mk.addEventListener("click", async () => {
+      if (!confirm(`Mark as applied?\n\n${p.company} · ${p.title}\n\nThis uses one of your 3 Google slots for 30 days.`)) return;
+      mk.disabled = true;
+      try {
+        const r = await fetch("/api/job/status", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ dedup_key: p.dedup_key, status: "APPLIED" }) });
+        mk.textContent = r.ok ? "Applied" : "Failed";
+        if (r.ok) setTimeout(loadGoogle, 800);
+      } catch (e) { mk.textContent = "Failed"; mk.disabled = false; }
+    });
+    act.append(mk);
+    head.append(left, act); c.append(head);
+    return c;
+  }
+  async function loadGoogle() {
+    try {
+      const r = await fetch("/api/google-picks");
+      GDATA = await r.json();
+      $("nGoogle").textContent = GDATA.left;
+      if (GROUP === "google") render();
+    } catch (e) { GDATA = null; }
+  }
+  async function loadAmazon() {
+    try {
+      const r = await fetch("/api/amazon-picks");
+      ADATA = await r.json();
+      ADATA.picks.forEach(p => { p.amazon = true; p.why = p.why.concat([p.resume_ready ? "tailored resume ready" : "no tailored resume yet"]); });
+      $("nAmazon").textContent = ADATA.total;
+      if (GROUP === "amazon") render();
+    } catch (e) { ADATA = null; }
+  }
   function render() {
     const list = $("list"); list.replaceChildren();
+    if (GROUP === "amazon") {
+      document.querySelectorAll(".seg button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.g === GROUP)));
+      if (!ADATA) { list.append(el("div", { class: "card empty" }, "Loading Amazon roles…")); return; }
+      list.append(el("div", { class: "card empty" }, `${ADATA.total} Amazon roles, best first · you sign in and press Submit; Career Radar fills`));
+      ADATA.picks.forEach((p, i) => list.append(pickCard(p, i)));
+      return;
+    }
+    if (GROUP === "google") {
+      document.querySelectorAll(".seg button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.g === GROUP)));
+      if (!GDATA) { list.append(el("div", { class: "card empty" }, "Loading Google roles…")); return; }
+      const used = GDATA.used.map(u => `${u.title} (${u.date})`).join("; ");
+      list.append(el("div", { class: "card empty" }, `${GDATA.left} of ${GDATA.cap} Google applications left in the last 30 days` +
+        (used ? ` · used: ${used}` : "") + ` · ${GDATA.total} Google roles, best first`));
+      GDATA.picks.forEach((p, i) => list.append(pickCard(p, i)));
+      return;
+    }
     document.querySelectorAll(".seg button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.g === GROUP)));
     const items = DATA.items.filter(x => GROUP === "all" || x.group === GROUP);
     if (!items.length) {
@@ -394,6 +517,7 @@
       $("nReady").textContent = DATA.ready; $("nStuck").textContent = DATA.stuck; $("stuckDays").textContent = DATA.stuck_days;
       $("genText").textContent = `${DATA.ready} ready for review · ${DATA.stuck} stopped early · updated ${new Date().toLocaleTimeString()}`;
       render();
+      loadGoogle(); loadAmazon();
     } catch (e) {
       $("genText").replaceChildren(el("span", { class: "err" }, "Could not load: " + e.message));
     }
@@ -402,6 +526,14 @@
     GROUP = b.dataset.g; sessionStorage.setItem("stagedGroup", GROUP); if (DATA) render();
   }));
   $("reloadBtn").addEventListener("click", load);
+  $("runStuckBtn").addEventListener("click", () => {
+    if (RUNNING) { STOP = true; $("runStuckBtn").textContent = "Stopping after this one…"; return; }
+    const stuck = (DATA && DATA.items || []).filter(x => x.group === "stuck");
+    if (!stuck.length) { alert("Nothing stopped early."); return; }
+    if (!confirm(`Run ${stuck.length} stopped-early application${stuck.length === 1 ? "" : "s"} now, one at a time?\n\nEach one opens in Chrome, gets filled, and is submitted when it can be. If it gets stuck it waits up to 10 minutes for you to finish it in that window.`)) return;
+    GROUP = "stuck"; sessionStorage.setItem("stagedGroup", GROUP); render();
+    runWatched(stuck);
+  });
   load();
 </script>
 </body>

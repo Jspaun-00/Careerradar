@@ -5,6 +5,7 @@ Run: .venv/bin/python -m unittest tests/test_error_answering.py -v
 """
 import json
 import os
+os.environ["CR_SCREEN_GATE"] = "0"  # hermetic: never call the local screening model
 import sys
 import unittest
 from unittest.mock import patch
@@ -86,11 +87,21 @@ class _Base(unittest.TestCase):
         # No local model in tests: the engine must decide from rules + the page's own choices.
         self.p_ollama = patch.object(ollama_helper, "ask_ollama_question_fallback", return_value=None)
         self.p_ollama.start()
+        import answer_review
+        self.p_review_model = patch.object(answer_review, "model_review", return_value={})  # pre-submit reviewer: no live model
+        self.p_review_model.start()
+        import tempfile, apply_events
+        self._ev_tmp = tempfile.TemporaryDirectory()
+        self.p_events = patch.object(apply_events, "PATH", os.path.join(self._ev_tmp.name, "apply_events.jsonl"))  # never the live log
+        self.p_events.start()
         self.filler = WorkdayFiller(QuestionEngine(), SelfHealer())
         self.report = {"fields_filled": [], "warnings": [], "errors": []}
 
     def tearDown(self):
         self.p_ollama.stop()
+        self.p_review_model.stop()
+        self.p_events.stop()
+        self._ev_tmp.cleanup()
         self.ctx.close()
 
 
@@ -115,6 +126,7 @@ class WorkdayErrorAnswering(_Base):
         # The human picks an option 3 seconds into the wait and does NOT click Save and Continue.
         self.page.evaluate("setTimeout(() => { document.getElementById('srcbtn').click();"
                            " document.querySelectorAll('#srclist li')[1].click(); }, 3000)")
+        self.filler.supervised = True  # watch mode (Staged page); auto-apply never waits
         self.filler._human_wait_budget = 30
         ok = self.filler._wait_for_human_or_step_advance(self.page, "My Information", self.report, max_wait_sec=30)
         self.assertTrue(ok)
@@ -123,6 +135,7 @@ class WorkdayErrorAnswering(_Base):
 
     def test_wait_budget_is_shared_and_runs_out(self):
         self.page.set_content(WD_PAGE)
+        self.filler.supervised = True  # watch mode (Staged page); auto-apply never waits
         self.filler._human_wait_budget = 3
         self.assertFalse(self.filler._wait_for_human_or_step_advance(self.page, "My Information", self.report, max_wait_sec=600))
         self.assertLess(self.filler._human_wait_budget, 1)
@@ -276,6 +289,168 @@ class WorkdayWizardEndToEnd(_Base):
 
 
 
+LEVER_PAGE = """<!doctype html><html><body><form id="f" onsubmit="return false">
+<input name="name" value="A B">
+<button id="hcaptchaSubmitBtn" type="submit" class="hidden" style="display:none"></button>
+<button id="btn-submit" type="button" onclick="document.body.setAttribute('data-clicked','real');document.body.innerHTML='<h1>Your application has been submitted.</h1>'">Submit application</button>
+</form></body></html>"""
+
+
+class LeverHiddenSubmit(_Base):
+    """Lever puts a hidden hCaptcha submit button before the real one; the applier must click the visible one."""
+
+    def test_clicks_visible_submit_not_hidden_captcha_button(self):
+        self.page.set_content(LEVER_PAGE)
+        eng = playwright_fillers.AutoApplierEngine.__new__(playwright_fillers.AutoApplierEngine)
+        eng.headless, eng.dry_run = True, False
+        eng.qe, eng.healer = QuestionEngine(), SelfHealer()
+        report = {"status": "staged_ready", "fields_filled": [], "warnings": [], "errors": [], "company": "X", "job_title": "Y", "ats": "lever"}
+        with patch.object(playwright_fillers.AutoApplierEngine, "_simulate_human_reading"):
+            eng._attempt_live_submit(self.page, report)
+        self.assertEqual(self.page.evaluate("() => document.body.getAttribute('data-clicked')"), "real")
+        self.assertEqual(report["status"], "submitted")
+
+
+SR_EDU_PAGE = """<html><body>
+<sr-section id="edu"></sr-section>
+<sr-section id="exp"></sr-section>
+<div id="err">Please provide at least one education entry</div>
+<script>
+class SplInput extends HTMLElement {
+  connectedCallback() {
+    const r = this.attachShadow({mode: 'open'});
+    const t = this.getAttribute('kind') === 'textarea' ? 'textarea' : 'input';
+    r.innerHTML = `<div><span>${this.getAttribute('label')}</span><${t} placeholder="${this.getAttribute('ph') || ''}" ${this.hasAttribute('combo') ? 'role="combobox"' : ''}></${t}><ul></ul></div>`;
+    if (this.hasAttribute('combo')) {
+      const inp = r.querySelector('input'), ul = r.querySelector('ul');
+      inp.addEventListener('input', () => {
+        ul.innerHTML = inp.value.length > 3 ? '<li role="option">Louisiana State University</li><li role="option">Louisiana Tech University</li>' : '';
+        ul.querySelectorAll('li').forEach(li => li.addEventListener('click', () => { inp.value = li.textContent; this.setAttribute('picked', li.textContent); ul.innerHTML = ''; }));
+      });
+    }
+  }
+  get value() { return this.shadowRoot.querySelector('input,textarea').value; }
+}
+customElements.define('spl-input', SplInput);
+class SrSection extends HTMLElement {
+  connectedCallback() {
+    const r = this.attachShadow({mode: 'open'});
+    const name = this.id === 'edu' ? 'Education' : 'Experience';
+    r.innerHTML = `<h3>${name}${this.id === 'edu' ? ' <span>*</span>' : ''}</h3><div class="entries"></div><div class="form"></div><oc-button><button>+ Add</button></oc-button>`;
+    r.querySelector('button').addEventListener('click', () => {
+      const f = r.querySelector('.form');
+      f.innerHTML = this.id === 'edu'
+        ? `<spl-input label="Institution" combo></spl-input><spl-input label="Major"></spl-input><spl-input label="Degree"></spl-input>
+           <spl-input label="From" ph="MM/YYYY"></spl-input><spl-input label="To" ph="MM/YYYY"></spl-input><button class="save">Save</button><button>Cancel</button>`
+        : `<spl-input label="Title"></spl-input><button class="save">Save</button>`;
+      f.querySelector('.save').addEventListener('click', () => {
+        const v = Array.from(f.querySelectorAll('spl-input')).map(i => i.getAttribute('label') + '=' + i.value + (i.getAttribute('picked') ? '|picked' : ''));
+        document.body.setAttribute('data-saved-' + this.id, v.join(';'));
+        r.querySelector('.entries').innerHTML = `<div>${v[0]}</div><button>Edit</button>`;
+        f.innerHTML = '';
+      });
+    });
+  }
+}
+customElements.define('sr-section', SrSection);
+</script></body></html>"""
+
+
+class SmartRecruitersRequiredEducation(_Base):
+    """Turner & Townsend (SmartRecruiters) refused to continue: 'Please provide at least one education entry'.
+    The filler must open + Add under Education, fill it from the profile, and save it on its own."""
+
+    def _eng(self):
+        eng = playwright_fillers.AutoApplierEngine.__new__(playwright_fillers.AutoApplierEngine)
+        eng.headless, eng.dry_run = True, False
+        eng.qe, eng.healer = QuestionEngine(), SelfHealer()
+        return eng
+
+    def test_adds_and_saves_education_entry(self):
+        self.page.set_content(SR_EDU_PAGE)
+        report = {"fields_filled": [], "warnings": [], "errors": []}
+        added = self._eng()._sr_ensure_section_entries(self.page, report)
+        saved = self.page.evaluate("() => document.body.getAttribute('data-saved-edu')") or ""
+        self.assertEqual(added, 1, report["warnings"])
+        self.assertIn("Institution=Louisiana State University|picked", saved)
+        self.assertIn("Degree=Master of Business Administration", saved)
+        self.assertIn("From=08/2020", saved)
+        self.assertIn("To=05/2022", saved)
+        # Experience is optional on this form: left alone.
+        self.assertIsNone(self.page.evaluate("() => document.body.getAttribute('data-saved-exp')"))
+        # Running again sees the saved entry and does nothing.
+        self.assertEqual(self._eng()._sr_ensure_section_entries(self.page, report), 0)
+
+
+WD_CANDIDATE_HOME = """<html><body><h1>Welcome, Alex Candidate</h1><h2>My Tasks</h2><p>You have no tasks.</p>
+<h2>My Applications</h2><p>Active (0) Inactive (1)</p></body></html>"""
+WD_JOB_PAGE = ("data:text/html,<html><body><h1>Learning Operations Manager</h1>"
+               "<a data-automation-id='adventureButton' onclick=\"document.getElementById('m').style.display='block';return false;\">Apply</a>"
+               "<div id='m' style='display:none'><a data-automation-id='applyManually' "
+               "onclick=\"document.body.innerHTML='<div data-automation-id=progressBarActiveStep>My Information</div>';return false;\">Apply Manually</a></div>"
+               "</body></html>")
+
+
+class WorkdayCandidateHomeRecovery(_Base):
+    """Amgen: a good sign-in landed on Candidate Home, was read as a failed sign-in, and the run sat in the
+    10-minute human wait. It must go back to the job and open the application on its own."""
+
+    def test_goes_back_to_the_job_from_candidate_home(self):
+        self.page.set_content(WD_CANDIDATE_HOME)
+        self.assertTrue(self.filler._on_signed_in_home(self.page))
+        report = {"status": "auth_failed", "fields_filled": [], "warnings": [], "errors": ["Workday authentication could not be completed."]}
+        with patch.object(WorkdayFiller, "_human_click", lambda _s, _p, loc: loc.click()):
+            self.assertTrue(self.filler._wd_home_reentry(self.page, WD_JOB_PAGE, report))
+        self.assertEqual(self.page.locator("[data-automation-id='progressBarActiveStep']").count(), 1)
+        self.assertEqual(report["status"], "pending")
+        self.assertEqual(report["errors"], [])
+        self.assertFalse(self.filler._on_signed_in_home(self.page))
+
+    def test_gives_up_after_two_tries(self):
+        self.page.set_content(WD_CANDIDATE_HOME)
+        report = {"status": "pending", "fields_filled": [], "warnings": [], "errors": [], "_wd_home_reentries": 2}
+        self.assertFalse(self.filler._wd_home_reentry(self.page, WD_JOB_PAGE, report))
+
+    def test_sign_in_page_is_not_candidate_home(self):
+        self.page.set_content("<html><body><h2>My Applications</h2> Welcome, <input type='password'></body></html>")
+        self.assertFalse(self.filler._on_signed_in_home(self.page))
+
+
+class AutoApplyNeverWaits(_Base):
+    """Auto-apply must not sit in the 10-minute 'wait for a human' timer: a stuck job goes to Staged and the
+    run moves on. Watch mode (the Staged page) keeps the wait."""
+
+    def _eng(self, supervised):
+        eng = playwright_fillers.AutoApplierEngine.__new__(playwright_fillers.AutoApplierEngine)
+        eng.headless, eng.dry_run, eng.supervised = False, False, supervised
+        eng.qe, eng.healer = QuestionEngine(), SelfHealer()
+        return eng
+
+    def test_unsupervised_wait_ends_quickly(self):
+        import time
+        self.page.set_content("<html><body><form><input required><button type='submit'>Submit</button></form></body></html>")
+        report = {"status": "validation_blocked", "fields_filled": [], "warnings": [], "errors": [], "company": "X", "job_title": "Y", "ats": "lever"}
+        with patch.object(ollama_helper, "heal_unfilled_or_error_fields_with_vision", return_value=0), \
+             patch.object(playwright_fillers, "_notify_needs_human") as notify:
+            t0 = time.time()
+            self._eng(False)._wait_for_human_or_confirmation(self.page, report, max_wait_sec=600)
+            took = time.time() - t0
+        self.assertLess(took, 45)
+        self.assertIn("Stuck: left in Staged for you (auto-apply does not wait).", report["warnings"])
+        notify.assert_not_called()
+
+    def test_workday_step_wait_is_skipped_unless_supervised(self):
+        self.filler.supervised = False
+        report = {"status": "pending", "fields_filled": [], "warnings": [], "errors": []}
+        self.page.set_content("<html><body>step</body></html>")
+        self.assertFalse(self.filler._wait_for_human_or_step_advance(self.page, "Application Questions", report, max_wait_sec=600))
+        self.assertTrue(any("does not wait" in w for w in report["warnings"]))
+
+    def test_engine_defaults_to_no_wait(self):
+        import inspect
+        self.assertIs(inspect.signature(playwright_fillers.AutoApplierEngine.__init__).parameters["supervised"].default, False)
+
+
 class ReviewFindings(_Base):
     """Regression tests for the issues the independent review found."""
 
@@ -380,9 +555,14 @@ QUEUE_HARNESS = """<!doctype html><html><body><button id="runBatchQueueBtn">Run 
 <script>
 // Fake jobs: resume time (ms) per job; null = Gemini never answers (timeout); 'fail' = extension error.
 const PLAN = __PLAN__;
-const state = { jobs: PLAN.map((p, i) => ({ dedup_key: 'k' + i, company: 'Co' + i, title: 'T' + i, resume_catered: p.catered ? 1 : 0 })) };
+const state = { jobs: PLAN.map((p, i) => ({ dedup_key: 'k' + i, company: p.company || ('Co' + i), title: 'T' + i, resume_catered: p.catered ? 1 : 0 })) };
+// already-applied roles (for the per-company limit) sit after the plan's jobs
+(window.APPLIED_EXTRA || []).forEach((c, n) => state.jobs.push({ dedup_key: 'a' + n, company: c, title: 'old', status: 'APPLIED' }));
+const MUTED = new Set(window.MUTED_EXTRA || []);
+function isCompanyMutedNow(c) { return MUTED.has(c); }
 const log = []; let gem = 0, maxGem = 0, app = 0, maxApp = 0, overlap = 0; const geminiCalls = {};
-function getBatchQueueCandidateJobs() { return state.jobs.slice(); }
+function getBatchQueueCandidateJobs() { return state.jobs.filter(j => j.status !== 'APPLIED'); }
+function getRunnableQueueJobs() { return getBatchQueueCandidateJobs(); }  // run-time skips are what these tests check
 function updateBatchQueueCounter() {}
 function triggerCaterResume(key, autoApplyAfter) {
   if (autoApplyAfter) log.push('BAD autoApplyAfter for ' + key);
@@ -412,8 +592,9 @@ runBatchAutoApplyQueue().then(() => {
 
 
 class BatchQueuePipeline(_Base):
-    def _run(self, plan, timeout_s=30):
+    def _run(self, plan, timeout_s=30, applied=(), muted=()):
         html = QUEUE_HARNESS.replace("__PLAN__", json.dumps(plan)).replace("__BLOCK__", _queue_block())
+        html = html.replace("<script>", "<script>window.APPLIED_EXTRA = %s; window.MUTED_EXTRA = %s;" % (json.dumps(list(applied)), json.dumps(list(muted))), 1)
         self.page.set_content(html)
         self.page.wait_for_selector("#out[data-result]", state="attached", timeout=timeout_s * 1000)
         return json.loads(self.page.get_attribute("#out", "data-result"))
@@ -440,9 +621,142 @@ class BatchQueuePipeline(_Base):
         r = self._run(plan)
         self.assertEqual(r["geminiCalls"], {"k0": 2, "k1": 2, "k2": 1})
         self.assertIn("apply-start k0", r["log"]); self.assertNotIn("apply-start k1", r["log"])
-        self.assertIn("1 submitted", r["btn"]); self.assertIn("1 need you", r["btn"]); self.assertIn("1 resume failed", r["btn"])
+        self.assertIn("1 submitted", r["btn"]); self.assertIn("1 staged", r["btn"]); self.assertIn("1 resume failed", r["btn"])
         self.assertEqual(r["maxApp"], 1)
 
+    def test_company_limit_and_muted_skip_without_resume_or_browser(self):
+        plan = [{"company": "Anduril", "resume": 100, "apply": 100},
+                {"company": "Jobgether", "resume": 100, "apply": 100},
+                {"company": "Lyft", "resume": 100, "apply": 100}]
+        r = self._run(plan, applied=["Anduril"] * 4, muted=["Jobgether"])
+        self.assertEqual(r["geminiCalls"], {"k2": 1}, r["log"])       # no resume written for held / muted jobs
+        self.assertEqual([x for x in r["log"] if x.startswith("apply-start")], ["apply-start k2"])
+        self.assertIn("1 submitted", r["btn"]); self.assertIn("1 skipped (company limit)", r["btn"])
+
+
+
+REVIEW_WD_PAGE = """<!doctype html><html><body>
+<div data-automation-id="progressBarActiveStep">Application Questions</div>
+<div data-automation-id="formField-rel" id="rel">
+  <label data-automation-id="formLabel">Do you have a familial, romantic, or extraprofessional relationship with a current Acme associate?*</label>
+  <input type="radio" name="rel" id="relY" checked><label for="relY">Yes</label>
+  <input type="radio" name="rel" id="relN"><label for="relN">No</label>
+</div>
+<div data-automation-id="formField-lic" id="lic">
+  <label data-automation-id="formLabel">Do you currently hold or have you ever held a professional state issued license or registration?*</label>
+  <button aria-haspopup="listbox" id="licbtn">Yes</button>
+  <ul id="liclist" style="display:none"><li role="option">Yes</li><li role="option">No</li></ul>
+</div>
+<div data-automation-id="formField-ack" id="ack">
+  <label data-automation-id="formLabel">Any offer is contingent upon a background check. Please confirm you have read the above information.*</label>
+  <button aria-haspopup="listbox" id="ackbtn">I have not read the above information</button>
+  <ul id="acklist" style="display:none"><li role="option">I have not read the above information</li><li role="option">I have read the above information</li></ul>
+</div>
+<div data-automation-id="formField-src" id="src">
+  <label data-automation-id="formLabel">How Did You Hear About Us?*</label>
+  <button aria-haspopup="listbox" id="srcbtn">LinkedIn/Job Board</button>
+  <ul id="srclist" style="display:none"><li role="option">LinkedIn/Job Board</li><li role="option">Other</li></ul>
+</div>
+<script>
+  for (const [b, l] of [['licbtn','liclist'], ['ackbtn','acklist'], ['srcbtn','srclist']]) {
+    const btn = document.getElementById(b), list = document.getElementById(l);
+    btn.onclick = () => { list.style.display = 'block'; };
+    list.querySelectorAll('li').forEach(li => li.onclick = () => { btn.innerText = li.innerText; list.style.display = 'none'; });
+  }
+</script></body></html>"""
+
+REVIEW_ASHBY_LEVER_PAGE = """<!doctype html><html><body>
+<div data-agy-entry-idx="3"><label>Are you currently in a period of Optional Practical Training (OPT)?</label>
+  <button onclick="this.parentElement.dataset.ans='Yes'">Yes</button><button onclick="this.parentElement.dataset.ans='No'">No</button></div>
+<div class="application-question"><div>Do you have the unrestricted legal authorization to work in the United States?</div>
+  <label><input type="radio" name="cards[abc][field0]" value="Yes">Yes</label>
+  <label><input type="radio" name="cards[abc][field0]" value="No" checked>No</label></div>
+</body></html>"""
+
+
+class PreSubmitAnswerReview(_Base):
+    """The last check before Submit corrects disqualifying answers in the real form, and never waits for a person."""
+
+    def setUp(self):
+        super().setUp()
+        import answer_review
+        self.p_model = patch.object(answer_review, "model_review", return_value={})  # keyword checks only: deterministic
+        self.p_model.start()
+
+    def tearDown(self):
+        self.p_model.stop()
+        super().tearDown()
+
+    def test_workday_step_answers_are_corrected_in_place(self):
+        self.page.set_content(REVIEW_WD_PAGE)
+        self.report["fields_filled"] = [
+            {"field": "rel", "label": "Do you have a familial, romantic, or extraprofessional relationship with a current Acme associate?*", "value": "Yes", "type": "radio"},
+            {"field": "lic", "label": "Do you currently hold or have you ever held a professional state issued license or registration?*", "value": "Yes", "type": "workday_select"},
+            {"field": "ack", "label": "Any offer is contingent upon a background check. Please confirm you have read the above information.*", "value": "I have not read the above information", "type": "workday_select"},
+            {"field": "src", "label": "How Did You Hear About Us?*", "value": "LinkedIn/Job Board", "type": "workday_select"},
+        ]
+        with patch.object(playwright_fillers, "_notify_needs_human") as notify:
+            self.filler._review_workday_step(self.page, "Acme", "Program Manager", self.report, 0)
+        self.assertTrue(self.page.locator("#relN").is_checked())
+        self.assertEqual(self.page.inner_text("#licbtn"), "No")
+        self.assertEqual(self.page.inner_text("#ackbtn"), "I have read the above information")
+        self.assertEqual(self.page.inner_text("#srcbtn"), "LinkedIn/Job Board")   # a fine answer is left alone
+        changed = self.report["answer_review"][0]["changed"]
+        self.assertEqual(len(changed), 3, changed)
+        notify.assert_not_called()
+
+    def test_ashby_and_lever_answers_are_corrected_before_submit(self):
+        self.page.set_content(REVIEW_ASHBY_LEVER_PAGE)
+        eng = playwright_fillers.AutoApplierEngine.__new__(playwright_fillers.AutoApplierEngine)
+        eng.headless, eng.dry_run = True, False
+        eng.qe, eng.healer = QuestionEngine(), SelfHealer()
+        for ats, fields in (
+            ("ashby", [{"field": "ashby_yesno_3", "label": "Are you currently in a period of Optional Practical Training (OPT)?", "value": "Yes", "type": "button_pair"}]),
+            ("lever", [{"field": "cards[abc][field0]", "label": "Do you have the unrestricted legal authorization to work in the United States?", "value": "No", "type": "radio"}]),
+        ):
+            report = {"fields_filled": fields, "warnings": [], "errors": [], "status": "staged_ready"}
+            eng._review_answers_before_submit(self.page, ats, "Acme", "Program Manager", report)
+            self.assertEqual(len(report["answer_review"][0]["changed"]), 1, (ats, report["answer_review"]))
+        self.assertEqual(self.page.get_attribute("[data-agy-entry-idx='3']", "data-ans"), "No")
+        self.assertTrue(self.page.locator("input[value='Yes']").is_checked())
+
+    def test_look_alike_workday_label_is_never_edited(self):
+        page_html = """<!doctype html><html><body>
+        <div data-automation-id="formField-a"><label data-automation-id="formLabel">Have you previously worked for Acme as a contractor?*</label>
+          <input type="radio" name="a" id="aY" checked><label for="aY">Yes</label><input type="radio" name="a" id="aN"><label for="aN">No</label></div>
+        <div data-automation-id="formField-b"><label data-automation-id="formLabel">Have you previously worked for Acme?*</label>
+          <input type="radio" name="b" id="bY" checked><label for="bY">Yes</label><input type="radio" name="b" id="bN"><label for="bN">No</label></div>
+        </body></html>"""
+        self.page.set_content(page_html)
+        self.report["fields_filled"] = [{"field": "b", "label": "Have you previously worked for Acme?*", "value": "Yes", "type": "radio"}]
+        self.filler._review_workday_step(self.page, "Acme", "Program Manager", self.report, 0)
+        self.assertTrue(self.page.locator("#aY").is_checked())   # the contractor question is untouched
+        self.assertTrue(self.page.locator("#bN").is_checked())   # the reviewed question is corrected
+
+    def test_greenhouse_dropdown_gets_the_exact_option_or_nothing(self):
+        html = """<!doctype html><html><body>
+        <div class="select__control"><div class="select__single-value">Yes</div><input id="question_9" role="combobox"></div>
+        <div class="select__menu" style="display:none"><div class="select__option">Yes, I do</div><div class="select__option">No</div></div>
+        <script>
+          const inp = document.getElementById('question_9'), menu = document.querySelector('.select__menu');
+          inp.onclick = () => { menu.style.display = 'block'; };
+          menu.querySelectorAll('.select__option').forEach(o => o.onclick = () => {
+            document.querySelector('.select__single-value').innerText = o.innerText; menu.style.display = 'none'; });
+        </script></body></html>"""
+        self.page.set_content(html)
+        self.assertTrue(playwright_fillers.AutoApplierEngine._pick_react_select_exact(self.page, '[id="question_9"]', "No"))
+        self.assertEqual(self.page.inner_text(".select__single-value"), "No")
+        self.assertFalse(playwright_fillers.AutoApplierEngine._pick_react_select_exact(self.page, '[id="question_9"]', "Maybe"))
+        self.assertEqual(self.page.inner_text(".select__single-value"), "No")
+
+    def test_model_alone_cannot_change_a_rule_answer(self):
+        import answer_review
+        self.page.set_content(REVIEW_WD_PAGE)
+        self.report["fields_filled"] = [{"field": "src", "label": "How Did You Hear About Us?*", "value": "LinkedIn/Job Board", "type": "workday_select"}]
+        with patch.object(answer_review, "model_review", return_value={0: {"why": "should be LinkedIn", "correct": "Other"}}):
+            self.filler._review_workday_step(self.page, "Acme", "Program Manager", self.report, 0)
+        self.assertEqual(self.page.inner_text("#srcbtn"), "LinkedIn/Job Board")
+        self.assertEqual(self.report["answer_review"][0]["changed"], [])
 
 if __name__ == "__main__":
     unittest.main()

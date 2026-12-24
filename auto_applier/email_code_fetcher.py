@@ -292,13 +292,124 @@ def poll_for_security_code(max_wait_seconds: int = 35) -> Optional[str]:
     return None
 
 
-def organize_ats_inbox(label_name: str = "Careers/ATS Automated") -> dict:
+_JOB_SENDER_RE = re.compile(
+    r"workday\.com|myworkday|greenhouse|lever\.co|ashbyhq|smartrecruiters|icims|taleo|phenom|eightfold|jobvite|"
+    r"successfactors|oraclecloud|avature|workable|bamboohr|jazzhr|recruitee|rippling|paylocity|ultipro|ukg\.|"
+    r"hirevue|brassring|applytojob|breezy|jobalerts|jobgether|dayforce|ceridian|teamtailor|pinpointhq|gem\.com|modernloop|"
+    r"goodtime\.io|calendly|paradox\.ai|hireright|sterlingcheck|checkr")
+_RECEIPT_RE = re.compile(
+    r"thank(?:s| you) for (?:applying|your application|your interest|submitting)|application (?:received|submitted|confirmation|acknowledg)|"
+    r"received your application|we(?:'ve| have) received|verify your (?:candidate )?(?:account|email)|security code|verification code|"
+    r"one[- ]time (?:pass)?code|account (?:created|activation|confirmation)|feedback on your (?:recent )?application|"
+    r"unfortunately|not (?:be )?moving forward|other candidates|position has been filled|no longer under consideration|"
+    r"update (?:on|regarding) your application|regarding your application|application status|job alert|jobs? (?:you may|for you)|recommended jobs")
+_ACTION_RE = re.compile(
+    r"interview|schedul|availability|phone screen|screening|assessment|take[- ]home|next steps|invit|secure your spot|"
+    r"\boffer\b|speak with|chat with|meet with|calendly|goodtime|questionnaire|action required|complete (?:your|an|the)|follow[- ]?up|"
+    r"\bscreen\b|\bcall\b|\bnda\b|please review|please sign|background check|reference check|portal access")
+_JOB_CONTEXT_RE = re.compile(
+    r"application|applying|applied|candidate|interview|position|\brole\b|career|recruit|\bjob\b|hiring|opportunit|assessment|"
+    r"screening|questionnaire|offer|manager|director|program|operations|product|analyst|engineer")
+_JOB_LOCAL_RE = re.compile(r"careers?|jobs?|recruit|talent|^hr|hr$|hiring|candidate|applicant|workday|staffing|people")
+_AUTOMATED_LOCAL_RE = re.compile(
+    r"no-?reply|do-?not-?reply|donotreply|careers?|jobs?|talent|recruit|^hr|hr$|notif|team|hello|info|scheduling|shortlist|otp|"
+    r"workday|applicant|candidate|hiring|staffing|people|alerts?|mailer|news|support|feedback|system|admin|bounce|marketing")
+
+
+def _organizer_known_companies() -> tuple:
+    """(muted company names, applied company names), normalized; both best-effort."""
+    import json as _json
+    def norm(x):
+        return re.sub(r"[^a-z0-9]", "", (x or "").lower())
+    muted, applied = set(), set()
+    root = os.path.dirname(BASE_DIR)
+    try:
+        with open(os.path.join(root, "company_mutes.json"), "r", encoding="utf-8") as f:
+            for k, v in (_json.load(f) or {}).items():
+                muted.add(norm((v or {}).get("name") or k))
+    except Exception:
+        pass
+    try:
+        with open(os.path.join(BASE_DIR, "applied_jobs_ledger.json"), "r", encoding="utf-8") as f:
+            for v in ((_json.load(f) or {}).get("by_norm_key") or {}).values():
+                if v.get("company"):
+                    applied.add(norm(v["company"]))
+    except Exception:
+        pass
+    return {m for m in muted if len(m) >= 3}, {a for a in applied if len(a) >= 3}
+
+
+_ASSESSMENT_RE = re.compile(
+    r"assessment|predictive index|personality|aptitude|skills? test|coding (?:test|challenge)|hirevue|codesignal|"
+    r"hackerrank|codility|take[- ]home|\btest\b")
+_INVITE_RE = re.compile(
+    r"invit|secure your spot|schedule (?:your|an|a|time)|would like to (?:chat|speak|meet|talk|schedule|connect)|"
+    r"book (?:a|your)|select (?:a |your )?time|(?:share|provide|send) your availability|new interview times|\boffer\b")
+_INVITE_DONE_RE = re.compile(
+    r"confirm|reminder|countdown|get ready|was submitted|cancel|rescheduled|recap|thank you for (?:interview|meeting|your time)")
+_APPLICATION_WORDS_RE = re.compile(
+    r"application|applying|applied|candidate|your interest in|position|\brole\b|requisition|\bjob\b|hiring|recruit|career")
+
+
+def classify_job_email(from_hdr: str, subject: str, muted=frozenset(), applied=frozenset()) -> Optional[str]:
+    """Where a job email goes (user rule, Dec 19: the inbox holds only what a person must answer):
+    'keep' = stays in the inbox, starred (+ Careers/Action Needed label): a real person writing about a job,
+             an assessment, or an invitation to interview / schedule / an offer.
+    'task' = moves to Careers/Action Needed: other job mail that asks for something or is about an interview
+             already set (action required, questionnaires, NDAs, confirmations, reminders, "next steps").
+    'file' = moves to Careers/ATS Automated: receipts, verify-account, codes, surveys, status updates,
+             rejections, muted companies.
+    None   = not job mail: left alone."""
+    from email.utils import parseaddr
+    name, addr = parseaddr(from_hdr or "")
+    addr = (addr or "").lower()
+    local, _, domain = addr.partition("@")
+    subj = (subject or "").lower()
+    name_low = (name or "").lower()
+    flat = re.sub(r"[^a-z0-9]", "", f"{name_low} {domain}")
+    job_sender = bool(_JOB_SENDER_RE.search(domain))
+    is_receipt = bool(_RECEIPT_RE.search(subj))
+    is_action = bool(_ACTION_RE.search(subj)) or "meeting" in subj
+    # Job mail: job wording, a hiring system, or a careers/recruiting mailbox. (Not "a company you applied to"
+    # alone: Google's payment receipts must stay put.)
+    job_ctx = bool(_JOB_CONTEXT_RE.search(subj)) or job_sender or bool(_JOB_LOCAL_RE.search(local))
+    words = {w for w in re.findall(r"[a-z0-9]{4,}", f"{name_low} {subj} {domain.replace('.', ' ')}")}
+    applied_hit = any(w == a or (len(w) >= 6 and a.startswith(w)) or (len(a) >= 5 and w.startswith(a)) for a in applied for w in words)
+    if muted and any(m in flat for m in muted) and (job_ctx or is_action):
+        return "file"
+    automated = bool(_AUTOMATED_LOCAL_RE.search(local)) or job_sender or any(
+        w in name_low for w in ("team", "careers", "recruiting", "talent", "notification", "hr ", " hr", "jobs", "workday",
+                                "interviews", "do not reply", "assessment"))
+    person_like = bool(name) and len(re.findall(r"[a-z]{2,}", name_low)) >= 2
+    if not automated and person_like:
+        # A real person: never filed away. Kept and starred when it's about a job.
+        if job_ctx or (is_action and applied_hit):
+            return "keep"
+        return None
+    is_job = job_ctx or (is_action and applied_hit)
+    if not is_job:
+        return None
+    if _ASSESSMENT_RE.search(subj) or ("assessment" in name_low):
+        return "keep"
+    if _INVITE_RE.search(subj) and not _INVITE_DONE_RE.search(subj) and not is_receipt:
+        return "keep"
+    if is_action and not is_receipt:
+        return "task"
+    if is_receipt or job_sender or _JOB_LOCAL_RE.search(local):
+        return "file"
+    if automated and _APPLICATION_WORDS_RE.search(subj):
+        return "file"  # "Your application for … at Palo Alto" from Workday@company.com, "Your Okta Application"
+    return None
+
+
+def organize_ats_inbox(label_name: str = "Careers/ATS Automated", days: int = 120, dry_run: bool = False) -> dict:
     """
-    Moves all ATS domain emails out of primary INBOX into 'Careers/ATS Automated' so
-    the main (GMAIL_USER) inbox stays 100% clean.
-    Any ATS message that is NOT a pure application receipt/OTP/rejection (or contains
-    interview/scheduling/human signals) is ALSO starred (\\Flagged), kept Unread (\\Unseen),
-    and tagged 'Careers/Action Needed' so interview invites inside the folder pop out immediately.
+    Keeps the inbox clean of application mail (see classify_job_email):
+    - 'keep' (a person about a job, assessments, interview invitations) stays in the inbox, starred, and gets
+      the 'Careers/Action Needed' label.
+    - 'task' moves out of the inbox into 'Careers/Action Needed'.
+    - 'file' moves out of the inbox into 'Careers/ATS Automated'.
+    - Everything else is left alone. Looks at the last `days` days of the inbox.
     """
     env = _load_env_vars()
     imap_host = env.get("IMAP_HOST", "imap.gmail.com").strip()
@@ -306,94 +417,76 @@ def organize_ats_inbox(label_name: str = "Careers/ATS Automated") -> dict:
     app_pw = env.get("GMAIL_APP_PASSWORD", "").strip().replace(" ", "")
     if not user or not app_pw:
         return {"ok": False, "moved": 0, "starred": 0, "error": "Missing GMAIL_USER or GMAIL_APP_PASSWORD in .env"}
+    muted, applied = _organizer_known_companies()
 
-    ats_senders = [
-        "greenhouse-mail.io",
-        "greenhouse.io",
-        "ashbyhq.com",
-        "hire.lever.co",
-        "myworkday.com",
-        "myworkdayjobs.com",
-        "smartrecruiters.com",
-        "icims.com",
-        "taleo.net",
-    ]
-    receipt_cues = (
-        "thank you for applying",
-        "thanks for applying",
-        "application received",
-        "we received your application",
-        "received your application",
-        "security code",
-        "verification code",
-        "verify your email",
-        "account created",
-        "unfortunately",
-        "not moving forward",
-        "other candidates",
-    )
-    interview_cues = (
-        "interview",
-        "schedule",
-        "calendly",
-        "goodtime",
-        "availability",
-        "phone screen",
-        "next steps",
-        "chat with",
-        "connect with",
-        "speaking with",
-        "assessment",
-        "take-home",
-        "invitation to",
-    )
+    def _dec(raw):
+        try:
+            return "".join((p.decode(enc or "utf-8", errors="ignore") if isinstance(p, bytes) else str(p))
+                           for p, enc in decode_header(raw or ""))
+        except Exception:
+            return str(raw or "")
 
     moved_count = 0
     starred_count = 0
+    plan = []
     try:
         with _imap_session(imap_host, user, app_pw) as conn:
-            for lbl in (label_name, "Careers/Action Needed"):
+            if not dry_run:
+                for lbl in (label_name, "Careers/Action Needed"):
+                    try:
+                        conn.create(f'"{lbl}"')
+                    except Exception:
+                        pass
+            conn.select("INBOX", readonly=dry_run) if dry_run else conn.select("INBOX")
+            since = time.strftime("%d-%b-%Y", time.localtime(time.time() - days * 86400))
+            typ, data = conn.uid("SEARCH", None, f"(SINCE {since})")
+            uids = data[0].split() if typ == "OK" and data and data[0] else []
+            for uid in uids:
                 try:
-                    conn.create(f'"{lbl}"')
+                    htyp, hdata = conn.uid("FETCH", uid, "(FLAGS BODY.PEEK[HEADER.FIELDS (SUBJECT FROM)])")
+                    if htyp != "OK" or not hdata or not isinstance(hdata[0], tuple):
+                        continue
+                    flags = (hdata[0][0] or b"").decode(errors="ignore")
+                    msg = email.message_from_bytes(hdata[0][1])
+                    frm, subj = _dec(msg.get("From", "")), _dec(msg.get("Subject", ""))
                 except Exception:
-                    pass
-            conn.select("INBOX")
-            for sender in ats_senders:
-                typ, data = conn.uid("SEARCH", None, f'(FROM "{sender}")')
-                if typ == "OK" and data and data[0]:
-                    for uid in data[0].split():
-                        is_actionable = False
-                        try:
-                            htyp, hdata = conn.uid("FETCH", uid, "(BODY.PEEK[HEADER.FIELDS (SUBJECT FROM REPLY-TO)])")
-                            if htyp == "OK" and hdata and isinstance(hdata[0], tuple):
-                                hdr_msg = email.message_from_bytes(hdata[0][1])
-                                raw_s = hdr_msg.get("Subject", "")
-                                sparts = decode_header(raw_s)
-                                subj = "".join(
-                                    (p.decode(enc or "utf-8", errors="ignore") if isinstance(p, bytes) else str(p))
-                                    for p, enc in sparts
-                                ).lower()
-                                reply_to = (hdr_msg.get("Reply-To") or "").lower()
-                                has_human_reply = bool(reply_to) and not any(nr in reply_to for nr in ("no-reply", "noreply", "donotreply"))
-                                if any(ic in subj for ic in interview_cues) or has_human_reply or not any(rc in subj for rc in receipt_cues):
-                                    is_actionable = True
-                        except Exception:
-                            pass
-
-                        if is_actionable:
-                            conn.uid("STORE", uid, "+FLAGS", "(\\Flagged)")
-                            conn.uid("STORE", uid, "-FLAGS", "(\\Seen)")
-                            conn.uid("COPY", uid, '"Careers/Action Needed"')
-                            starred_count += 1
-
-                        cp_res = conn.uid("COPY", uid, f'"{label_name}"')
-                        if cp_res[0] == "OK":
-                            conn.uid("STORE", uid, "+FLAGS", "(\\Deleted)")
-                            moved_count += 1
-            conn.expunge()
-        return {"ok": True, "moved": moved_count, "starred": starred_count, "label": label_name, "account": user}
+                    continue
+                kind = classify_job_email(frm, subj, muted, applied)
+                if not kind:
+                    continue
+                plan.append({"kind": kind, "from": frm[:80], "subject": subj[:100]})
+                if dry_run:
+                    continue
+                if kind == "keep":
+                    if "\\Flagged" not in flags:
+                        conn.uid("STORE", uid, "+FLAGS", "(\\Flagged)")
+                        conn.uid("COPY", uid, '"Careers/Action Needed"')
+                        starred_count += 1
+                else:
+                    dest = "Careers/Action Needed" if kind == "task" else label_name
+                    cp_res = conn.uid("COPY", uid, f'"{dest}"')
+                    if cp_res and cp_res[0] == "OK":
+                        conn.uid("STORE", uid, "+FLAGS", "(\\Deleted)")
+                        moved_count += 1
+            if not dry_run:
+                conn.expunge()
+        return {"ok": True, "moved": moved_count, "starred": starred_count, "label": label_name, "account": user,
+                **({"plan": plan} if dry_run else {})}
     except Exception as e:
         return {"ok": False, "moved": moved_count, "starred": starred_count, "error": str(e)}
+
+
+def organize_ats_inbox_soon(delays=(0, 180, 600)) -> None:
+    """Run the organizer now and again a few minutes later, so the receipt for the application that was just
+    submitted (which arrives after the fact) is filed too. Call it from a background thread."""
+    last = 0
+    for d in delays:
+        time.sleep(max(0, d - last))
+        last = d
+        try:
+            organize_ats_inbox()
+        except Exception:
+            pass
 
 
 def fetch_workday_verification_link_or_code(max_wait_seconds: int = 55, tenant_host: str = "") -> Optional[dict]:

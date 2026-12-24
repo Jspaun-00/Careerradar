@@ -314,6 +314,16 @@
     .src-legend { margin: 8px 0 0 18px; padding: 0; font-size: 12.5px; line-height: 1.55; color: var(--muted); }
     .src-legend b { color: var(--text); }
     #sourceHealthText.link { cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; }
+    .mute-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; }
+    .mute-bar input[type=search] { flex: 1 1 220px; min-width: 180px; }
+    .mute-list { max-height: 340px; overflow-y: auto; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+    .mute-row { display: grid; grid-template-columns: 1fr auto auto auto; gap: 10px; align-items: center; padding: 6px 10px; font-size: 12.5px; border-bottom: 1px solid var(--border); }
+    .mute-row:last-child { border-bottom: none; }
+    .mute-row.muted .mute-co { opacity: 0.55; text-decoration: line-through; }
+    .mute-row .mute-ats, .mute-row .mute-until { color: var(--muted); font-size: 11.5px; white-space: nowrap; }
+    .mute-row input[type=checkbox] { width: 16px; height: 16px; cursor: pointer; }
+    .mute-chip { display: inline-flex; gap: 6px; align-items: center; padding: 3px 8px; border: 1px solid var(--border); border-radius: var(--radius-sm); font-size: 12px; }
+    .mute-chip button { border: none; background: none; cursor: pointer; padding: 0 2px; color: var(--muted); }
     .drawer-section { padding-top: 16px; margin-top: 16px; border-top: 1px solid var(--border); }
     .chip-box { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; padding: 8px; background: var(--input-bg); border-radius: var(--radius-sm); border: 1px solid var(--border); min-height: 44px; }
     .chip { background: var(--badge-bg); color: var(--text); padding: 3px 4px 3px 9px; border-radius: var(--radius-sm); font-size: 12.5px; display: inline-flex; align-items: center; gap: 4px; }
@@ -531,6 +541,23 @@
             <li><b>Board not found (404) or blocked (403)</b>: lasting. After <span id="srcPauseAfter">3</span> failed scans in a row the source is paused and retried every <span id="srcRetryDays">7</span> days, so a dead board stops cluttering the report but comes back by itself if it recovers.</li>
             <li>A single successful scan clears a source's record. You don't need to do anything unless a row below says so.</li>
           </ul>
+        </div>
+        <div class="drawer-section" id="muteSection">
+          <span class="field-label">Companies &amp; boards scanned (<span id="muteBoardCount">…</span>)</span>
+          <p class="subtext">Untick a company to mute it: its board is skipped on scans and its jobs leave the feed and the auto-apply queue. Saved and applied jobs stay. The ✕ on a muted company below turns it back on. You can also mute straight from a job with the 🔇 button.</p>
+          <div id="muteActive" class="chip-box" style="min-height: 0;"></div>
+          <div class="mute-bar">
+            <input type="search" id="muteSearch" placeholder="Search companies or boards…" oninput="renderMuteBoards()">
+            <select id="muteAts" onchange="renderMuteBoards()"><option value="ALL">All boards</option></select>
+            <label class="subtext" for="muteDays">Mute for</label>
+            <select id="muteDays" onchange="localStorage.setItem('crMuteDays', this.value)">
+              <option value="7">1 week</option>
+              <option value="30" selected>1 month</option>
+              <option value="90">3 months</option>
+              <option value="0">Until I turn it back on</option>
+            </select>
+          </div>
+          <div id="muteList" class="mute-list"></div>
         </div>
       </section>
 
@@ -1213,6 +1240,98 @@
       const open = el.classList.toggle("hidden") === false;
       document.querySelectorAll(`[data-panel="${id}"]`).forEach(b => b.setAttribute("aria-pressed", String(open)));
       if (open) el.scrollIntoView({ behavior: "smooth", block: "start" });
+      if (open && id === "sourcesDrawer") loadMuteBoards();
+    }
+
+    // ---- Muted companies (Sources drawer + 🔇 on job cards). Built with textContent: names come from the web.
+    let muteBoards = [], muteActive = [];
+    // same idea as company_mutes.norm on the server: 'Jobgether, Inc.' -> 'jobgether'
+    const muteNorm = n => String(n || "").toLowerCase().replace(/&/g, " and ")
+      .replace(/\b(inc|llc|ltd|corp|corporation|co|company|plc|gmbh|group|holdings|careers|jobs)\b/g, " ").replace(/[^a-z0-9]+/g, "");
+    function isCompanyMutedNow(company) {
+      const k = muteNorm(company), now = Date.now();
+      return !!k && muteActive.some(m => m.key === k && (!m.until || new Date(m.until).getTime() > now));
+    }
+    function muteDaysChoice() {
+      const sel = document.getElementById("muteDays");
+      const saved = localStorage.getItem("crMuteDays");
+      if (sel && saved !== null && sel.value !== saved && [...sel.options].some(o => o.value === saved)) sel.value = saved;
+      return sel ? Number(sel.value) : 30;
+    }
+    function muteDaysLabel(days) {
+      return days ? ({ 7: "1 week", 30: "1 month", 90: "3 months" }[days] || `${days} days`) : "until you turn it back on";
+    }
+    async function loadMuteBoards() {
+      try {
+        const r = await fetch("/api/scan-boards");
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        const d = await r.json();
+        muteBoards = d.boards || []; muteActive = d.mutes || [];
+      } catch (e) {
+        document.getElementById("muteBoardCount").textContent = "?";
+        const box = document.getElementById("muteList"); box.replaceChildren();
+        const p = document.createElement("p"); p.className = "subtext"; p.style.padding = "8px 10px";
+        p.textContent = "Couldn't load the board list (" + e.message + "). If you just updated Career Radar, restart the server once.";
+        box.append(p); return;
+      }
+      const sel = document.getElementById("muteAts"), keep = sel.value;
+      const kinds = [...new Set(muteBoards.map(b => b.ats))].sort();
+      sel.replaceChildren(new Option("All boards", "ALL"), ...kinds.map(k => new Option(`${k} (${muteBoards.filter(b => b.ats === k).length})`, k)));
+      sel.value = kinds.includes(keep) ? keep : "ALL";
+      muteDaysChoice();
+      renderMuteBoards();
+    }
+    function renderMuteBoards() {
+      const fmt = iso => iso ? new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : "";
+      const act = document.getElementById("muteActive"); act.replaceChildren();
+      act.style.display = muteActive.length ? "" : "none";
+      for (const m of muteActive) {
+        const chip = document.createElement("span"); chip.className = "mute-chip";
+        chip.textContent = `🔇 ${m.name} · ${m.until ? "until " + fmt(m.until) : "muted"}`;
+        const x = document.createElement("button"); x.textContent = "✕"; x.title = "Turn back on";
+        x.onclick = () => setCompanyMute(m.name, false, (m.boards || [])[0]);
+        chip.append(x); act.append(chip);
+      }
+      const q = document.getElementById("muteSearch").value.trim().toLowerCase();
+      const ats = document.getElementById("muteAts").value;
+      const rows = muteBoards.filter(b => (ats === "ALL" || b.ats === ats) &&
+        (!q || String(b.company).toLowerCase().includes(q) || String(b.slug).toLowerCase().includes(q)));
+      document.getElementById("muteBoardCount").textContent = `${muteBoards.length} boards · ${muteBoards.filter(b => b.muted).length} muted`;
+      const box = document.getElementById("muteList"); box.replaceChildren();
+      const shown = rows.slice(0, 400);
+      for (const b of shown) {
+        const row = document.createElement("label"); row.className = "mute-row" + (b.muted ? " muted" : "");
+        const co = document.createElement("span"); co.className = "mute-co"; co.textContent = b.company; co.title = b.slug;
+        const at = document.createElement("span"); at.className = "mute-ats"; at.textContent = b.ats;
+        const ad = document.createElement("span"); ad.className = "mute-until"; ad.textContent = b.added === "built-in" ? "built-in" : (b.added ? "found " + fmt(b.added) : "");
+        const cb = document.createElement("input"); cb.type = "checkbox"; cb.checked = !b.muted;
+        cb.title = b.muted ? "Muted. Tick to scan it again" : "Scanned. Untick to mute";
+        cb.onchange = () => setCompanyMute(b.company, !cb.checked, b.key);
+        row.append(co, at, ad, cb); box.append(row);
+      }
+      if (rows.length > shown.length) {
+        const p = document.createElement("p"); p.className = "subtext"; p.style.padding = "6px 10px";
+        p.textContent = `Showing ${shown.length} of ${rows.length}. Search to narrow it down.`;
+        box.append(p);
+      }
+    }
+    async function setCompanyMute(company, mute, board) {
+      const days = muteDaysChoice();
+      try {
+        const r = await fetch("/api/mutes", { method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ company, mute, days: days || null, board: board || null }) });
+        const d = await r.json();
+        if (!r.ok || !d.ok) throw new Error(d.error || `HTTP ${r.status}`);
+      } catch (e) { alert("Couldn't update the mute: " + e.message); return; }
+      await loadMuteBoards();
+      await loadState();
+    }
+    async function muteCompanyFromJob(dedupKey) {
+      const job = state.jobs.find(j => j.dedup_key === dedupKey);
+      if (!job) return;
+      const days = muteDaysChoice();
+      if (!confirm(`Mute ${job.company} for ${muteDaysLabel(days)}?\n\nIts jobs leave your feed and the auto-apply queue, and its board isn't scanned. Turn it back on any time under Sources.`)) return;
+      await setCompanyMute(job.company, true, null);
     }
 
     // Small popovers (run settings): one open at a time, closed by an outside click or Escape.
@@ -1342,14 +1461,51 @@
       render(lastKnownScrollY);
     }
 
-    async function triggerRun(profileId) {
+    function setScanButtons(scanning, profileId) {
       const btn = document.getElementById("runAllBtn");
-      const lookback = state.config.lookback_hours || 24;
       const label = document.getElementById("runAllLabel");
-      const hubBtns = document.querySelectorAll(".hub-list button");
-      label.textContent = `Scanning ${profileId === "ALL" ? "all hubs" : profileId} (${lookback}h)…`;
-      btn.disabled = true;
-      hubBtns.forEach(b => { b.disabled = true; });
+      const lookback = (state.config && state.config.lookback_hours) || 24;
+      label.textContent = scanning
+        ? `Scanning ${!profileId || profileId === "ALL" ? "all hubs" : profileId} (${lookback}h)…`
+        : "Scan all hubs";
+      btn.disabled = scanning;
+      document.querySelectorAll(".hub-list button").forEach(b => { b.disabled = scanning; });
+    }
+
+    // The scan runs on the server; this only watches it, so leaving the page doesn't stop it.
+    let scanWatchTimer = null;
+    function watchScan(profileId) {
+      setScanButtons(true, profileId);
+      clearInterval(scanWatchTimer);
+      scanWatchTimer = setInterval(async () => {
+        let st;
+        try { st = await (await fetch("/api/run/status")).json(); } catch (e) { return; }
+        if (st.running) return;
+        clearInterval(scanWatchTimer);
+        scanWatchTimer = null;
+        try {
+          const fresh = await (await fetch("/api/state")).json();
+          state.jobs = fresh.jobs;
+          state.meta = fresh.meta;
+        } catch (e) { console.error("Refresh after scan failed:", e); }
+        setScanButtons(false);
+        populateCompanyDropdown();
+        updateMultiCounts();
+        render();
+        if (st.error) alert(`Scan did not complete.\n\n${st.error}`);
+      }, 3000);
+    }
+
+    async function resumeScanWatchIfRunning() {
+      try {
+        const st = await (await fetch("/api/run/status")).json();
+        if (st.running) watchScan(st.profile_id);
+      } catch (e) { /* older server: nothing to resume */ }
+    }
+
+    async function triggerRun(profileId) {
+      const lookback = state.config.lookback_hours || 24;
+      setScanButtons(true, profileId);
       try {
         const res = await fetch("/api/run", {
           method: "POST",
@@ -1357,19 +1513,12 @@
           body: JSON.stringify({ profile_id: profileId, lookback_hours: lookback })
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}: the scan failed on the server (details in server.log)`);
-        const updated = await res.json();
-        state.jobs = updated.jobs;
-        state.meta = updated.meta;
+        const st = await res.json();
+        watchScan(st.profile_id || profileId);
       } catch (err) {
         console.error("Run error:", err);
+        setScanButtons(false);
         alert(`Scan did not complete.\n\n${err.message}`);
-      } finally {
-        label.textContent = "Scan all hubs";
-        btn.disabled = false;
-        hubBtns.forEach(b => { b.disabled = false; });
-        populateCompanyDropdown();
-        updateMultiCounts();
-        render();
       }
     }
 
@@ -1526,6 +1675,23 @@
       }).sort((a, b) => (b.resume_catered ? 1 : 0) - (a.resume_catered ? 1 : 0));
     }
 
+    // Stuck jobs (a run couldn't finish them) wait on the Staged page; held (company limit) and muted ones are skipped.
+    const _STUCK_STATUSES = new Set(["validation_blocked", "submit_attempted", "auth_failed", "error", "staged_captcha_gate",
+      "needs_email_code", "custom_auth_wall", "lost_link_redirect", "skipped_cover_letter_required", "rate_limited", "application_limit_reached"]);
+    function queueBucket(j) {
+      if (typeof isCompanyMutedNow === "function" && isCompanyMutedNow(j.company)) return "muted";
+      const modeSel = document.getElementById("autoApplySubmitMode");
+      const limitSel = document.getElementById("companyLimitModeSelect");
+      const cap = { strict_1: 1, balanced_4: 4 }[limitSel ? limitSel.value : "balanced_4"] ?? Infinity;
+      if ((!modeSel || modeSel.value === "submit") && cap !== Infinity && state.jobs.filter(x => x.status === "APPLIED" &&
+          String(x.company || "").toLowerCase() === String(j.company || "").toLowerCase()).length >= cap) return "held";
+      if (/careers\.google\.com|google\.com\/about\/careers/i.test(j.url || "")) return "held";  // Google: Staged page, Google tab
+      if (j.same_title_hold && (!modeSel || modeSel.value === "submit")) return "stuck";  // same title applied < 60 days: Staged
+      if ((j.blocked_count || 0) > 0 && _STUCK_STATUSES.has(j.last_attempt_status || "")) return "stuck";
+      return "fresh";
+    }
+    function getRunnableQueueJobs() { return getBatchQueueCandidateJobs().filter(j => queueBucket(j) === "fresh"); }
+
     function renderQueueManager() {
       const box = document.getElementById("queueManager");
       if (!box) return;
@@ -1534,7 +1700,7 @@
       box.innerHTML = items.length
         ? `<div style="font-size:12px;opacity:.75;margin-bottom:6px">${items.length} in queue (ignores all feed filters). ✕ removes it from the queue and keeps the job.</div>` +
           items.map(j => `<div style="display:flex;gap:8px;align-items:center;padding:4px 0;border-top:1px solid var(--border,#3333)">
-            <span style="flex:1;font-size:12.5px"><strong>${esc(j.company)}</strong> — ${esc(j.title)}${j.blocked_count ? ` <em style="opacity:.7">(${j.blocked_count} failed)</em>` : ""}</span>
+            <span style="flex:1;font-size:12.5px"><strong>${esc(j.company)}</strong> — ${esc(j.title)}${queueBucket(j) === "stuck" ? ` <em style="opacity:.7">(Staged)</em>` : ""}</span>
             <button type="button" onclick="removeFromQueue('${j.dedup_key}', event)" title="Remove from queue">✕</button></div>`).join("")
         : `<div style="font-size:12.5px">Queue is empty.</div>`;
     }
@@ -1563,8 +1729,7 @@
           : `Only auto-apply eligible (${totalElig})`;
       }
       if (!btn || window._batchQueueRunning) return;
-      const candidates = getBatchQueueCandidateJobs();
-      btn.textContent = `Run queue (${candidates.length})`;
+      btn.textContent = `Run queue (${getRunnableQueueJobs().length})`;
     }
 
     function isTruePmOpsRole(j, mode) {
@@ -1825,6 +1990,7 @@
                   <button class="icon-pill-btn ${j.status === 'SAVED' ? 'active-star' : ''}" onclick="setJobStatus('${j.dedup_key}', 'SAVED')" title="Favorite / Save for Auto-Apply Queue">${j.status === "SAVED" ? "★" : "☆"}</button>
                   <button class="icon-pill-btn" onclick="setActiveJob('${j.dedup_key}'); openTailorModal('${j.dedup_key}')" title="Inspect prompt">⧉</button>
                   <button class="icon-pill-btn ${j.status === 'APPLIED' ? 'active-applied' : ''}" onclick="setJobStatus('${j.dedup_key}', 'APPLIED')" title="Toggle Applied Status">✓</button>
+                  <button class="icon-pill-btn" onclick="muteCompanyFromJob('${j.dedup_key}')" title="Mute this company (stop scanning it for a while)">🔇</button>
                   <button class="icon-pill-btn danger" onclick="setJobStatus('${j.dedup_key}', 'HIDDEN')" title="Hide Job">✕</button>
                 </div>
               </div>
@@ -2322,7 +2488,8 @@
     // and only one application runs at a time.
     async function runBatchAutoApplyQueue() {
       if (window._batchQueueRunning) return;
-      const candidates = getBatchQueueCandidateJobs();
+      const candidates = getRunnableQueueJobs();
+      if (candidates.length === 0 && getBatchQueueCandidateJobs().length) { alert("Nothing new to run. Stuck jobs are on the Staged page."); return; }
       if (candidates.length === 0) {
         alert("No matching Low-Friction ATS jobs in the selected queue.\n\nTip: Click ★ on any Greenhouse, Lever, Ashby, or SmartRecruiters roles to favorite them, or switch the Queue dropdown to 'High-Fit & $150k+ Window'.");
         return;
@@ -2335,7 +2502,13 @@
       if (btn) btn.disabled = true;
 
       const total = candidates.length;
-      const tally = { submitted: 0, needsYou: 0, resumeFailed: 0 };
+      const tally = { submitted: 0, needsYou: 0, resumeFailed: 0, held: 0 };
+      // Same per-company limit the server enforces: a job over it would only be filled and held, never sent,
+      // so skip it before spending a Gemini resume and a browser run on it (it stays favorited for later).
+      const limitSel = document.getElementById("companyLimitModeSelect");
+      const companyCap = { strict_1: 1, balanced_4: 4 }[limitSel ? limitSel.value : "balanced_4"] ?? Infinity;
+      const heldByCompanyLimit = (j) => submitMode === "submit" && companyCap !== Infinity &&
+        state.jobs.filter(x => x.status === "APPLIED" && String(x.company || "").toLowerCase() === String(j.company || "").toLowerCase()).length >= companyCap;
       const ui = { stage: "", job: null, pos: 0, since: Date.now(), next: null };
       const mmss = (ms) => { const t = Math.max(0, Math.floor(ms / 1000)); return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`; };
       const paint = () => {
@@ -2354,7 +2527,7 @@
 
       const startResume = (j) => {
         const info = { since: Date.now(), done: false };
-        info.promise = (j.resume_catered ? Promise.resolve(true) : writeResumeOnly(j, submitMode))
+        info.promise = (isCompanyMutedNow(j.company) ? Promise.resolve("muted") : heldByCompanyLimit(j) ? Promise.resolve("held") : j.resume_catered ? Promise.resolve(true) : writeResumeOnly(j, submitMode))
           .catch(() => false)
           .then(ok => { info.done = true; return ok; });
         return info;
@@ -2372,6 +2545,15 @@
           // This resume is finished, so the next one can start now: still only one Gemini at a time.
           pending = i + 1 < list.length ? startResume(list[i + 1]) : null;
           ui.next = pending;
+          if (ok === "muted" || isCompanyMutedNow(j.company)) {
+            console.log(`[BatchQueue] ${j.company} was muted; skipped.`);
+            continue;
+          }
+          if (ok === "held" || heldByCompanyLimit(j)) {
+            tally.held++;
+            console.log(`[BatchQueue] ${j.company}: at the ${companyCap}-per-company limit; skipped (still favorited).`);
+            continue;
+          }
           if (!ok) {
             if (isRetry) tally.resumeFailed++; else retry.push(j);
             console.warn(`[BatchQueue] No resume for ${j.company}${isRetry ? " (second try); skipped" : "; retrying at the end"}.`);
@@ -2406,7 +2588,8 @@
       } finally {
         clearInterval(ticker);
         window._batchQueueRunning = false;
-        const summary = `✅ Done: ${tally.submitted} submitted · ${tally.needsYou} need you · ${tally.resumeFailed} resume failed`;
+        const summary = `✅ Done: ${tally.submitted} submitted · ${tally.needsYou} staged · ${tally.resumeFailed} resume failed` +
+          (tally.held ? ` · ${tally.held} skipped (company limit)` : "");
         console.log(`[BatchQueue] ${summary}`);
         if (btn) {
           btn.disabled = false;
@@ -2634,7 +2817,8 @@
       }
     });
 
-    loadState();
+    loadState().then(resumeScanWatchIfRunning);
+    loadMuteBoards();  // so a running queue knows which companies are muted
     const urlParams = new URLSearchParams(window.location.search);
     if (urlParams.get('panel') === 'settings') {
       setTimeout(() => togglePanel('visualSettings'), 400);

@@ -17,6 +17,19 @@ from auto_applier import persona
 scheduler = AsyncIOScheduler()
 PORT = int(os.getenv("PORT", 8050))
 
+def _reload_applier_modules():
+    """Reload every filler module so edits go live on the next application (one list for every apply path)."""
+    import importlib
+    import sys
+    applier_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "auto_applier")
+    if applier_dir not in sys.path:
+        sys.path.insert(0, applier_dir)
+    for name in ("resume_bridge", "email_code_fetcher", "ollama_helper", "question_engine", "self_healer",
+                 "recon_custom_portals", "universal_filler", "workday_filler", "eightfold_portal", "eightfold_filler",
+                 "oracle_filler", "amazon_filler", "playwright_fillers"):
+        importlib.reload(importlib.import_module(name))
+
+
 async def execute_snapshot(trigger_source: str = "Scheduled 10:00 AM", profile_id: str = "ALL"):
     import asyncio
     import importlib
@@ -24,14 +37,25 @@ async def execute_snapshot(trigger_source: str = "Scheduled 10:00 AM", profile_i
     import database as _db_mod
     importlib.reload(_db_mod)
     start = time.time()
+    stages = {}
+    def _lap(name, t0):
+        stages[name] = round(time.time() - t0, 1)
     cfg = _db_mod.get_config()
+    t0 = time.time()
     jobs, health = await run_all_scrapers(cfg, profile_id)
-    new_count = _db_mod.upsert_jobs(jobs)
+    _lap("scrape", t0)
+    # DB work runs in a thread so the dashboard keeps answering during a scan
+    t0 = time.time()
+    new_count = await asyncio.to_thread(_db_mod.upsert_jobs, jobs)
+    _lap("save", t0)
+    t0 = time.time()
     try:
-        _db_mod.rescore_fit(only_missing=True)
+        await asyncio.to_thread(_db_mod.rescore_fit, only_missing=True)
     except Exception as e:
         print(f"[fit] scoring new rows skipped: {e}")
+    _lap("fit", t0)
     recon_summary = {}
+    t0 = time.time()
     try:
         applier_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "auto_applier")
         if applier_dir not in sys.path:
@@ -40,9 +64,10 @@ async def execute_snapshot(trigger_source: str = "Scheduled 10:00 AM", profile_i
         importlib.reload(recon_custom_portals)
         from recon_custom_portals import recon_custom_portals_in_db
         recon_summary = await asyncio.to_thread(recon_custom_portals_in_db)
-        _db_mod.sync_persistent_applied_ledger()
-    except Exception:
-        pass
+        await asyncio.to_thread(_db_mod.sync_persistent_applied_ledger)
+    except Exception as e:
+        print(f"[recon] link check / ledger sync failed: {e!r}")
+    _lap("link_check", t0)
     meta = {
         "last_run": datetime.now().strftime("%Y-%m-%d %I:%M %p"),
         "trigger": trigger_source,
@@ -54,12 +79,16 @@ async def execute_snapshot(trigger_source: str = "Scheduled 10:00 AM", profile_i
             "umbrella1_unwrapped": recon_summary.get("umbrella1_unwrapped_count", 0),
             "umbrella2_qualified": recon_summary.get("umbrella2_qualified_count", 0),
             "total_gained": recon_summary.get("total_new_auto_applies_gained", 0),
+            "probed_now": recon_summary.get("probed_now", 0),
+            "from_cache": recon_summary.get("from_cache", 0),
         },
+        "stage_sec": stages,
     }
+    print(f"[scan] {trigger_source}: {meta['duration_sec']}s total, stages {stages}")
     save_meta(meta)
     try:
         import source_health
-        source_health.record(health)
+        await asyncio.to_thread(source_health.record, health)
     except Exception as e:
         print(f"[source health] skipped: {e}")
 
@@ -80,7 +109,7 @@ def reschedule_daily_job():
     cfg = get_config()
     hh, mm = map(int, cfg.get("schedule_time", "10:00").split(":"))
     scheduler.add_job(
-        execute_snapshot,
+        _guarded_scan,
         "cron",
         hour=hh,
         minute=mm,
@@ -96,6 +125,15 @@ def reschedule_daily_job():
         id="board_discovery",
         replace_existing=True,
     )
+
+
+async def _guarded_scan(trigger_source: str = "Scheduled Daily Run", profile_id: str = "ALL"):
+    """Scheduled/startup scans share the manual scan's flag, so two scans never run at once."""
+    if _SCAN["running"]:
+        print(f"[scan] {trigger_source} skipped: a scan is already running")
+        return
+    _SCAN.update(running=True, profile_id=profile_id, started=time.time(), finished=None, error=None)
+    await _run_scan_bg(profile_id, trigger_source)
 
 
 async def _discovery_if_due():
@@ -120,7 +158,7 @@ async def lifespan(app: FastAPI):
     cfg = get_config()
     if cfg.get("scan_on_startup", False):
         import asyncio
-        asyncio.create_task(execute_snapshot(trigger_source="Startup Auto-Scan", profile_id="ALL"))
+        asyncio.create_task(_guarded_scan(trigger_source="Startup Auto-Scan", profile_id="ALL"))
     yield
     scheduler.shutdown()
 
@@ -148,7 +186,44 @@ def serve_staged():
 
 
 _STAGED_OPEN = {"staged_ready"}
-_STAGED_STUCK = {"validation_blocked", "submit_attempted", "skipped_cover_letter_required", "auth_failed", "error", "rate_limited"}
+_STAGED_STUCK = {"validation_blocked", "submit_attempted", "skipped_cover_letter_required", "auth_failed", "error", "rate_limited",
+                 "staged_captcha_gate", "needs_email_code", "custom_auth_wall", "lost_link_redirect"}
+
+
+_WHY = {"validation_blocked": "Stopped on a required question it could not answer",
+        "submit_attempted": "Pressed Submit, but no confirmation page appeared",
+        "auth_failed": "Sign-in failed", "custom_auth_wall": "The site needs a sign-in or account first",
+        "needs_sign_in": "Waiting for you to sign in", "needs_email_code": "Waiting on an emailed verification code",
+        "rate_limited": "The site rate-limited the applier; try again later", "staged_captcha_gate": "A CAPTCHA appeared",
+        "skipped_cover_letter_required": "The form requires a cover letter file",
+        "lost_link_redirect": "The job link led away from the application",
+        "application_limit_reached": "The employer's application limit was reached", "error": "The applier hit an error"}
+
+
+def _why_stopped(r: dict) -> str:
+    """One plain-English line on why a run stopped: Ollama's screenshot diagnosis when it wrote one, else the stop
+    reason plus the first question it could not answer (or the first error)."""
+    import re
+    st = r.get("status") or ""
+    if st == "staged_ready":
+        return ""
+    qs = [str(m.get("question") or "").split("\n")[0].strip() for m in r.get("missing_fields") or [] if isinstance(m, dict)]
+    qs = [q for i, q in enumerate(qs) if q and q.lower() not in ("form field", "field", "required") and q not in qs[:i]][:2]
+    summ = re.sub(r"\s+", " ", str(r.get("error_summary") or "")).strip()
+    errs = r.get("errors") or []
+    errs = [str(e) for e in ([errs] if isinstance(errs, str) else errs) if str(e).strip()]
+    if st == "error" and errs and "has been closed" in errs[0]:
+        return "The applier window closed before it finished"
+    if summ and not summ.startswith("Application blocked by"):
+        summ = re.sub(r"^The (?:job )?application(?: form)?(?: for .*?)? (?:is|was) blocked (?:due to|because of) ", "Blocked by ", summ)
+        summ = summ[0].upper() + summ[1:]
+        if qs and not any(q[:25].lower() in summ.lower() for q in qs):
+            summ = summ.rstrip(". ") + ": " + "; ".join(q[:80] for q in qs)
+        return (summ[:240] + "…") if len(summ) > 240 else summ
+    base = _WHY.get(st, st.replace("_", " ").capitalize())
+    if qs:
+        return f"{base}: " + "; ".join(q[:90] for q in qs)
+    return f"{base}: {errs[0][:140]}" if errs and st in ("error", "submit_attempted", "auth_failed") else base
 
 
 @app.get("/api/staged")
@@ -168,12 +243,22 @@ def api_staged(stuck_days: int = 21):
     for r in history:
         latest[metrics._key(r.get("company"), r.get("job_title"))] = r
     cutoff = (datetime.now() - timedelta(days=stuck_days)).isoformat()
+    ready_cutoff = (datetime.now() - timedelta(days=21)).isoformat()  # drafts older than 3 weeks are stale postings
+    hidden = set()
+    try:  # jobs you hid on the dashboard leave Staged too
+        import sqlite3
+        with sqlite3.connect(f"file:{os.path.join(os.path.dirname(os.path.abspath(__file__)), 'career_radar_v4.db')}?mode=ro", uri=True) as c:
+            hidden = {metrics._key(co, ti) for co, ti in c.execute("SELECT company, title FROM jobs WHERE status = 'HIDDEN'")}
+    except Exception as e:
+        print(f"[staged] hidden jobs not read: {e}")
     out = []
     for k, r in latest.items():
         st = r.get("status") or ""
-        if k in applied or st not in _STAGED_OPEN | _STAGED_STUCK:
+        if k in applied or k in hidden or st not in _STAGED_OPEN | _STAGED_STUCK:
             continue
         if st in _STAGED_STUCK and str(r.get("timestamp") or "") < cutoff:
+            continue
+        if st in _STAGED_OPEN and str(r.get("timestamp") or "") < ready_cutoff:
             continue
         shot = os.path.basename(r.get("screenshot_path") or "")
         shot_ok = bool(shot) and os.path.exists(os.path.join(_SCREENSHOTS_DIR, shot))
@@ -188,10 +273,116 @@ def api_staged(stuck_days: int = 21):
             "errors": [str(e)[:300] for e in r.get("errors") or []],
             "screenshot": f"/auto-applier/staged_screenshots/{shot}" if shot_ok else "",
             "duration_sec": r.get("duration_sec"),
+            "why": _why_stopped(r),
         })
+    # Queued (starred) jobs held because the same title at that company was applied to in the last 60 days
+    try:
+        import sqlite3
+        import database as _db_mod
+        listed = {(x["original_url"] or x["url"]).split("#")[0] for x in out}
+        recent = _db_mod.recent_title_applications()
+        with _db_mod._connect_db() as c:
+            c.row_factory = sqlite3.Row
+            for j in c.execute("SELECT company, title, url, original_url, ats, first_seen FROM jobs WHERE status = 'SAVED'"):
+                j = dict(j)
+                since = _db_mod.same_title_hold(j, recent)
+                u = (j.get("original_url") or j.get("url") or "").split("#")[0]
+                if not since or u in listed or metrics._key(j["company"], j["title"]) in hidden:
+                    continue
+                listed.add(u)
+                dated = since[:1].isdigit()
+                out.append({"group": "ready", "status": "held_same_title", "timestamp": f"{since}T00:00:00" if dated else "", "company": j["company"] or "",
+                            "title": j["title"] or "", "ats": j.get("ats") or "", "url": j.get("url") or u, "original_url": u, "mode": "",
+                            "resume": "", "resume_source": "", "fields": [], "skipped": [],
+                            "errors": [f"Already applied to this title at {j['company']} {'on ' + since if dated else '(' + since + ')'}; held so it is not sent twice."],
+                            "screenshot": "", "duration_sec": None})
+    except Exception as e:
+        print(f"[staged] same-title holds not read: {e}")
     out.sort(key=lambda x: str(x["timestamp"] or ""), reverse=True)
     return {"items": out, "ready": sum(x["group"] == "ready" for x in out), "stuck": sum(x["group"] == "stuck" for x in out),
             "stuck_days": stuck_days}
+
+_GOOGLE_RE = None
+
+
+def _is_google_job(company: str, url: str) -> bool:
+    import re
+    global _GOOGLE_RE
+    if _GOOGLE_RE is None:
+        _GOOGLE_RE = re.compile(r"^(google( llc| cloud)?|youtube)$")  # hire through Google Careers (DeepMind, Waymo, GFiber do not)
+    u = (url or "").lower()
+    return "careers.google.com" in u or "google.com/about/careers" in u or bool(_GOOGLE_RE.match((company or "").strip().lower()))
+
+
+def _rank_portal_jobs(match, limit: int):
+    """Ranks the feed's open jobs that `match(company, url)` for a hand-picked shortlist: fit, then pay in your range,
+    Austin / a preferred hub, a core title, starred. One row per company+title."""
+    import re
+    import sqlite3
+    import database as _db_mod
+    prof = persona.profile() or {}
+    hubs = [h.lower() for h in ((prof.get("contact") or {}).get("preferred_hub_locations") or ["Austin"])]
+    prefs = prof.get("work_preferences") or {}
+    lo, hi = int(prefs.get("desired_salary_min") or 150000), int(prefs.get("desired_salary_target") or 175000)
+    with _db_mod._connect_db() as c:
+        c.row_factory = sqlite3.Row
+        rows = c.execute("SELECT dedup_key, company, title, url, location, salary_min, salary_max, salary_display, fit_score, "
+                         "posted_at, status, coalesce(resume_catered, 0) AS resume_catered FROM jobs "
+                         "WHERE status NOT IN ('HIDDEN', 'APPLIED')").fetchall()
+    picks, seen = [], set()
+    for r in rows:
+        j = dict(r)
+        if not match(j["company"], j["url"]):
+            continue
+        k = _db_mod._make_norm_job_key(j["company"], j["title"])
+        if k in seen:
+            continue
+        seen.add(k)
+        why, score = [], float(j.get("fit_score") or 0)
+        smin, smax = int(j.get("salary_min") or 0), int(j.get("salary_max") or 0)
+        if smax and smin <= hi and smax >= lo:
+            score += 10; why.append("pay fits your range")
+        loc = (j.get("location") or "").lower()
+        if "austin" in loc:
+            score += 8; why.append("Austin")
+        elif any(h in loc for h in hubs):
+            score += 4; why.append("preferred hub")
+        if re.search(r"\bprogram manag|\boperations manag|strategy and operations", (j["title"] or "").lower()):
+            score += 6; why.append("core title")
+        if (j.get("status") or "") == "SAVED":
+            score += 3; why.append("starred")
+        picks.append({"dedup_key": j["dedup_key"], "company": j["company"], "title": j["title"], "url": j["url"],
+                      "location": j.get("location") or "", "salary": j.get("salary_display") or "", "fit": j.get("fit_score") or 0,
+                      "posted_at": j.get("posted_at") or "", "score": round(score, 1), "why": why,
+                      "resume_ready": bool(j.get("resume_catered"))})
+    picks.sort(key=lambda x: (x["score"], x["posted_at"]), reverse=True)
+    return len(picks), picks[:max(1, limit)]
+
+
+@app.get("/api/google-picks")
+def api_google_picks(limit: int = 12):
+    """Google allows 3 applications per rolling 30 days (support.google.com/googlecareers/answer/6095391), so its
+    roles never enter the bulk queue: this ranks them for a hand-picked best 3, applied from your own Chrome."""
+    import database as _db_mod
+    recent = _db_mod.recent_title_applications(days=30)
+    used = sorted(({"title": k.split("::", 1)[1], "date": "date not recorded" if v[2] else v[0][:10]} for k, v in recent.items()
+                   if _is_google_job(k.split("::", 1)[0], v[1])), key=lambda x: x["date"])
+    total, picks = _rank_portal_jobs(_is_google_job, limit)
+    return {"cap": 3, "used": used, "left": max(0, 3 - len(used)), "total": total, "picks": picks}
+
+
+@app.get("/api/amazon-picks")
+def api_amazon_picks(limit: int = 25):
+    """Amazon roles (owner ruling 2026-12-22: existing account, you sign in, supervised runs only, never bulk)."""
+    import sys
+    if _APPLIER_DIR not in sys.path:
+        sys.path.insert(0, _APPLIER_DIR)
+    import amazon_filler
+    total, picks = _rank_portal_jobs(lambda co, u: amazon_filler.is_amazon_url(u), limit)
+    for p in picks:  # only a resume built for THIS Amazon role (its own folder), never the base one or a same-name file
+        p["resume_ready"] = bool(amazon_filler.role_resume(p["url"]))
+    return {"total": total, "picks": picks}
+
 
 @app.get("/")
 def serve_dashboard():
@@ -202,8 +393,67 @@ def api_get_state():
     import importlib
     import database as _db_mod
     importlib.reload(_db_mod)
-    return {"jobs": _db_mod.list_jobs(), "meta": _db_mod.get_meta(), "config": _db_mod.get_config(),
+    jobs = _db_mod.list_jobs()
+    try:
+        import company_mutes
+        mutes = company_mutes.Matcher()
+        if mutes:  # muted companies leave the feed (and the auto-apply queue); saved / applied ones stay
+            jobs = [j for j in jobs if j.get("status") in ("SAVED", "APPLIED") or not mutes.company(j.get("company"))]
+    except Exception as e:
+        print(f"[Mutes] ignored, could not read company_mutes.json: {e}")
+    return {"jobs": jobs, "meta": _db_mod.get_meta(), "config": _db_mod.get_config(),
             "portal_email": persona.portal_email()}
+
+
+_ATS_LABEL = {"greenhouse": "Greenhouse", "lever": "Lever", "ashby": "Ashby", "smartrecruiters": "SmartRecruiters",
+              "workday": "Workday", "workable": "Workable", "recruitee": "Recruitee"}
+
+
+@app.get("/api/scan-boards")
+def api_scan_boards():
+    """Every job board a scan reads, with its company name, plus the muted companies."""
+    import importlib
+    import company_mutes
+    import discovered_targets
+    from taxonomy import ATS_TARGETS
+    importlib.reload(company_mutes)
+    builtin = ATS_TARGETS
+    targets = discovered_targets.merged(builtin)
+    meta = discovered_targets.load().get("_meta", {})
+    builtin_keys = {discovered_targets._key(a, t) for a in _ATS_LABEL for t in builtin.get(a, [])}
+    mutes = company_mutes.Matcher()
+    boards = []
+    for ats, label in _ATS_LABEL.items():
+        for t in targets.get(ats, []):
+            key = discovered_targets._key(ats, t)
+            m = meta.get(key) or {}
+            if ats == "workday":
+                company = t.get("name") or m.get("company") or t.get("tenant")
+                names = [t.get("name"), t.get("tenant"), m.get("company")]
+            else:
+                company = m.get("company") or str(t)
+                names = [m.get("company"), str(t)]
+            boards.append({"key": key, "ats": label, "company": company, "slug": t if isinstance(t, str) else f"{t.get('host')}/{t.get('site')}",
+                           "added": "built-in" if key in builtin_keys else (m.get("first_seen") or "")[:10],
+                           "muted": mutes.board(key, names)})
+    boards.sort(key=lambda b: (str(b["company"]).lower(), b["ats"]))
+    return {"boards": boards, "mutes": [dict(v, key=k) for k, v in sorted(mutes.mutes.items(), key=lambda kv: kv[1].get("name", "").lower())]}
+
+
+@app.post("/api/mutes")
+def api_set_mute(payload: dict = Body(...)):
+    """{"company": "Jobgether", "days": 30 | null (until turned back on), "board": "lever:jobgether", "mute": true|false}"""
+    import importlib
+    import company_mutes
+    importlib.reload(company_mutes)
+    name = str(payload.get("company") or "").strip()
+    if not name:
+        return {"ok": False, "error": "company is required"}
+    if payload.get("mute", True):
+        days = payload.get("days")
+        entry = company_mutes.mute(name, float(days) if days else None, board=payload.get("board"))
+        return {"ok": True, "muted": entry}
+    return {"ok": True, "unmuted": company_mutes.unmute(name, board=payload.get("board"))}
 
 @app.get("/api/source-health")
 def api_source_health():
@@ -219,19 +469,47 @@ def api_source_health():
     return out
 
 
+# A manual scan runs on the server, not inside the browser request, so leaving the page
+# (Metrics, Staged, a reload) doesn't stop it. The page polls /api/run/status.
+_SCAN = {"running": False, "profile_id": None, "started": None, "finished": None, "error": None}
+_SCAN_TASK = None
+
+
+async def _run_scan_bg(profile_id: str, trigger_source: str = ""):
+    try:
+        await execute_snapshot(trigger_source=trigger_source or f"Manual ({profile_id})", profile_id=profile_id)
+        _SCAN["error"] = None
+    except Exception as e:
+        print(f"[scan] manual scan failed: {e!r}")
+        _SCAN["error"] = str(e) or e.__class__.__name__
+    finally:
+        _SCAN["running"] = False
+        _SCAN["finished"] = time.time()
+
+
 @app.post("/api/run")
 async def api_run_snapshot(payload: dict = Body(...)):
+    global _SCAN_TASK
+    import asyncio
     import importlib
     import database as _db_mod
     importlib.reload(_db_mod)
+    if _SCAN["running"]:
+        return {"started": False, **_SCAN}
     profile_id = payload.get("profile_id", "ALL")
     lookback = payload.get("lookback_hours")
     if lookback:
         cfg = _db_mod.get_config()
         cfg["lookback_hours"] = int(lookback)
         _db_mod.save_config(cfg)
-    meta = await execute_snapshot(trigger_source=f"Manual ({profile_id})", profile_id=profile_id)
-    return {"meta": meta, "jobs": _db_mod.list_jobs()}
+    _SCAN.update(running=True, profile_id=profile_id, started=time.time(), finished=None, error=None)
+    _SCAN_TASK = asyncio.create_task(_run_scan_bg(profile_id))
+    return {"started": True, **_SCAN}
+
+
+@app.get("/api/run/status")
+def api_run_status():
+    return dict(_SCAN)
 
 @app.post("/api/job/status")
 def api_set_status(payload: dict = Body(...)):
@@ -448,6 +726,23 @@ async def api_compile_resume_pdf(payload: dict = Body(...)):
         except Exception as save_err:
             print(f"[Warning] Failed to save local compiled resume copy: {save_err}")
 
+        # Amazon: also keep this build in the role's own folder (titles collapse to shared filenames)
+        if job_id and saved_pdf_path:
+            try:
+                import sys
+                import database as _dbm
+                if _APPLIER_DIR not in sys.path:
+                    sys.path.insert(0, _APPLIER_DIR)
+                import amazon_filler
+                with _dbm._connect_db() as _c:
+                    _r = _c.execute("SELECT url, coalesce(original_url, '') FROM jobs WHERE dedup_key = ?", (str(job_id),)).fetchone()
+                for _u in (_r or ()):
+                    if amazon_filler.role_id(_u):
+                        amazon_filler.keep_role_resume(_u, saved_pdf_path)
+                        break
+            except Exception as amz_err:
+                print(f"[Warning] Amazon role resume copy failed for {job_id}: {amz_err}")
+
         # Mark job as catered in database
         if job_id:
             try:
@@ -560,6 +855,22 @@ async def api_auto_apply(payload: dict = Body(...)):
                 "dashboard_url": "/staged",
             }
 
+        # Owner rule 2026-12-22: same company + same title applied to in the last 60 days is held for the Staged
+        # page (no browser run); "Approve & submit" there still sends it.
+        if submit_mode == "submit" and _is_google_job(comp_name, job_url_str or job_orig_url_str):
+            return {"status": "ok", "job_status": job.get("status"), "pacing_hold_reason": "Google: 3 applications per 30 days",
+                    "report": {"status": "held_same_title", "company": comp_name, "job_title": job_title_str, "url": job_url_str,
+                               "fields_filled": [], "warnings": ["Google roles are applied from the Staged page's Google tab (3 per 30 days), never auto-applied."],
+                               "errors": []},
+                    "screenshot_url": "", "dashboard_url": "/staged"}
+        held_since = _db_mod.same_title_hold(job) if submit_mode == "submit" else ""
+        if held_since:
+            return {"status": "ok", "job_status": job.get("status"), "pacing_hold_reason": f"Same title applied {held_since}",
+                    "report": {"status": "held_same_title", "company": comp_name, "job_title": job_title_str, "url": job_url_str,
+                               "fields_filled": [], "warnings": [f"Held in Staged: applied to {job_title_str} at {comp_name} ({held_since})."],
+                               "errors": []},
+                    "screenshot_url": "", "dashboard_url": "/staged"}
+
         # Guardrail: Per-Company Application Pacing Check
         applied_at_company = 0
         if comp_name:
@@ -581,33 +892,8 @@ async def api_auto_apply(payload: dict = Body(...)):
     if applier_dir not in sys.path:
         sys.path.insert(0, applier_dir)
 
-    import importlib
-    import resume_bridge
-    import email_code_fetcher
-    import ollama_helper
-    import question_engine
-    import self_healer
-    import recon_custom_portals
-    import universal_filler
-    import workday_filler
-    import eightfold_portal
-    import eightfold_filler
-    import oracle_filler
-    import playwright_fillers
-    importlib.reload(resume_bridge)
-    importlib.reload(email_code_fetcher)
-    importlib.reload(ollama_helper)
-    importlib.reload(question_engine)
-    importlib.reload(self_healer)
-    importlib.reload(recon_custom_portals)
-    importlib.reload(universal_filler)
-    importlib.reload(workday_filler)
-    importlib.reload(eightfold_portal)
-    importlib.reload(eightfold_filler)
-    importlib.reload(oracle_filler)
-    importlib.reload(playwright_fillers)
+    _reload_applier_modules()
     from playwright_fillers import AutoApplierEngine
-    from generate_review_dashboard import build_dashboard
 
     def _run_sync():
         if _PATCHRIGHT_SEQUENTIAL_LOCK.locked():
@@ -616,6 +902,11 @@ async def api_auto_apply(payload: dict = Body(...)):
         if not acquired:
             return _busy_report(job.get("company", ""), job.get("title", ""), job.get("url", ""))
         try:
+            # A same-title job may have been sent while this request waited for the browser: check again
+            if submit_mode == "submit" and _db_mod.same_title_hold(dict(job, status=_db_mod.get_job_status(dedup_key) or job.get("status"))):
+                return {"status": "held_same_title", "company": comp_name, "job_title": job_title_str, "url": job_url_str,
+                        "fields_filled": [], "errors": [],
+                        "warnings": ["Held in Staged: the same title at this company was applied to while this one waited."]}
             # Clear abort signal once we own the lock
             try:
                 sig_path = os.path.join(applier_dir, "logs", "abort_previous_wait.signal")
@@ -629,10 +920,6 @@ async def api_auto_apply(payload: dict = Body(...)):
                 company=job.get("company", ""),
                 job_title=job.get("title", "")
             )
-            try:
-                build_dashboard()
-            except Exception:
-                pass
             return rep
         finally:
             _PATCHRIGHT_SEQUENTIAL_LOCK.release()
@@ -996,33 +1283,16 @@ async def api_auto_apply_by_url(payload: dict = Body(...)):
     applier_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "auto_applier")
     if applier_dir not in sys.path:
         sys.path.insert(0, applier_dir)
-    import ollama_helper
-    import question_engine
-    import self_healer
-    import universal_filler
-    import workday_filler
-    import playwright_fillers
-    import generate_review_dashboard
-    importlib.reload(ollama_helper)
-    importlib.reload(question_engine)
-    importlib.reload(self_healer)
-    importlib.reload(universal_filler)
-    importlib.reload(workday_filler)
-    importlib.reload(playwright_fillers)
-    importlib.reload(generate_review_dashboard)
+    _reload_applier_modules()  # same set as the dashboard path (this one used to skip several)
     from playwright_fillers import AutoApplierEngine
-    from generate_review_dashboard import build_dashboard
 
     def _run():
         if not _PATCHRIGHT_SEQUENTIAL_LOCK.acquire(timeout=_LOCK_WAIT_SECONDS):
             return _busy_report(company, title, url)
         try:
-            eng = AutoApplierEngine(headless=False, dry_run=False)
+            # supervised: the Staged page's runs, where you are watching and may finish a stuck form by hand
+            eng = AutoApplierEngine(headless=False, dry_run=False, supervised=bool(payload.get("supervised")))
             rep = eng.apply_to_job(url=url, company=company, job_title=title)
-            try:
-                build_dashboard()
-            except Exception:
-                pass
             return rep
         finally:
             _PATCHRIGHT_SEQUENTIAL_LOCK.release()

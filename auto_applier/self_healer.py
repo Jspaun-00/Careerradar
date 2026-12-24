@@ -215,6 +215,7 @@ class SelfHealer:
         company: str = "",
         field_label: str = "",
         target_is_guess: bool = False,
+        no_guess: bool = False,
     ) -> TupleResult:
         """
         Interacts with React-Select, Aria, and Shadow-DOM (SmartRecruiters <spl-select>/<spl-autocomplete>)
@@ -434,9 +435,11 @@ class SelfHealer:
                         company=company,
                         required=True,
                     )
-                    qe_guess = getattr(_live_qe, "_last_answer_source", "") in ("ollama_fallback", "fallback_guess")
+                    qe_guess = getattr(_live_qe, "_last_answer_source", "") in ("ollama_fallback", "fallback_guess", "needs_human")
                     target_idx = self._pick_best_option_index(options_data, target_text) if target_text else None
-                    if qe_guess and target_idx is not None and not target_is_guess:
+                    if no_guess and qe_guess:
+                        match_idx = target_idx  # (vision healer) never a live-drawer guess
+                    elif qe_guess and target_idx is not None and not target_is_guess:
                         # The caller's resolved (profile/rule) value beats a live-drawer guess.
                         match_idx = target_idx
                     elif det_re_ans and det_re_ans != "__NEEDS_LIVE_OPTIONS__":
@@ -456,7 +459,7 @@ class SelfHealer:
                 if target_is_guess and match_idx is not None:
                     self.last_pick_was_guess = True
             is_country_drawer = bool(options_data and options_data[0].strip().lower() == "afghanistan")
-            if match_idx is None and options_data and not is_country_drawer:
+            if match_idx is None and options_data and not is_country_drawer and not no_guess:
                 # Live Drawer Fallback: ask local Ollama (qwen2.5:3b) to pick the best option directly from the open drawer!
                 try:
                     from ollama_helper import ask_ollama_question_fallback
@@ -472,7 +475,7 @@ class SelfHealer:
                     match_idx = self._pick_best_option_index(options_data, ol_choice)
                     if match_idx is not None:
                         self.last_pick_was_guess = True
-            if match_idx is None and options_data and not is_country_drawer:
+            if match_idx is None and options_data and not is_country_drawer and not no_guess:
                 # Safe non-negative option fallback when menu is open on screen (blocks both prefix & mid-sentence negations)
                 self.last_pick_was_guess = True
                 mid_neg_cues = ("have not", "haven't", "not had", "not led", "no significant", "no formal", "do not agree", "don't agree", "i decline")

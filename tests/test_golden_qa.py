@@ -9,6 +9,7 @@ Run anytime before shipping Q&A or filler changes:
 """
 import json
 import os
+os.environ["CR_SCREEN_GATE"] = "0"  # hermetic: never call the local screening model
 import shutil
 import socket
 import sys
@@ -842,6 +843,399 @@ class TestGoldenQAAndPlumbing(unittest.TestCase):
             self.assertEqual(ask("What time zone are you located in?", opts), want)
 
     # --- 25. Record/background claims never default to Yes; military-spouse and associate-status come from the profile ---
+    def test_audit_2026_12_18_wrong_answers_sent(self):
+        """Answers that went out wrong on Dec 17 (GEICO, KLA, Equinix, TeleMed2U, Belvedere, ...)."""
+        ask = lambda label, opts, ft="select": self.qe.answer_question(
+            label=label, field_type=ft, options=opts, company="Acme", job_title="Program Manager", required=True)
+        yn = ["Yes", "No"]
+        for label in (
+            "Do you have a familial, romantic, or extraprofessional relationship with a current GEICO associate?*",
+            "Do you have any close or intimate personal relationships, shared financial interests with a Capital One associate?",
+            "Are you aware of any close connections you may have with a vendor, agent or third party?",
+            "Do you currently hold or have you ever held a professional state issued license or registration?*",
+            "Do you currently hold an active and unrestricted medical license in any U.S. state?",
+            "Are you currently in a period of Optional Practical Training (OPT)?*",
+            "Are you eligible for a 24-month OPT extension based upon a US degree in STEM?*",
+            "Have you or do you currently hold any FINRA or other Exchange registrations?",
+            "Are you currently, or in the past have ever been, involved in or the subject of an investigation?",
+            "Have you ever participated in the recruitment process with Ecolab or any of its affiliates?",
+            "Are you subject to any non-competition, non-disclosure or other agreement that would restrict you?",
+            "Do you have experience with Power Generation and District Cooling operations?",
+            "Do you have experience using electronic health record (EHR) systems, such as AdvancedMD, Epic, or similar platforms?",
+            "Do you have Telehealth Experience?",
+        ):
+            self.assertEqual(ask(label, yn), "No", label)
+        self.assertEqual(ask("Do you have the unrestricted legal authorization to work in the country for which you are applying?", yn), "Yes")
+        self.assertEqual(ask("Are you willing to work from the office 3 days a week?", yn), "Yes")
+        self.assertEqual(ask("Any offer of employment is contingent upon a background check. Please confirm you have read the above information.*",
+                             ["I have not read the above information", "I have read the above information"]), "I have read the above information")
+        self.assertEqual(ask("Nationality", None, "text"), "American")
+        self.assertEqual(ask("Nationality", ["Malaysian", "American", "Other"]), "American")
+        self.assertNotIn("recruitment process", str(ask("Do you require any adjustments to be made to the recruitment process?", None, "textarea")).lower())
+        self.assertEqual(ask("When are you available to start work?*", None, "text"), persona_start := self.qe.answer_question(
+            label="What is your earliest start date?", field_type="text", options=None, company="Acme", job_title="PM", required=True))
+        cur = str((self.qe.profile.get("current_employment") or {}).get("company") or "")
+        if cur:
+            self.assertEqual(ask("Please provide the name of your current (or most recent) company", None, "text"), cur)
+
+    def test_link_in_label_does_not_steer_the_answer(self):
+        """AbbVie (SmartRecruiters) sent race 'Native Hawaiian or Other Pacific Islander': the label carried
+        '[(definitions)](https://www.smartrecruiters.com/oneclick-ui/resources/...)' and the URL's words misled the rules."""
+        opts = ["American Indian or Alaska Native", "Asian", "Black or African American", "Hispanic or Latino",
+                "Native Hawaiian or Other Pacific Islander", "Two or More Races", "White", "I do not wish to answer"]
+        for lbl in ("Race/Ethnicity [(definitions)](https://www.smartrecruiters.com/oneclick-ui/resources/eeo-definitions)",
+                    "Race/Ethnicity [(definitions)](https://www.smartrecruiters.com/oneclick-ui/resou"):
+            self.assertEqual(self.qe.answer_question(label=lbl, field_type="combobox", options=opts, company="AbbVie", required=True), "White")
+            self.assertEqual(self.qe.answer_question(label=lbl, field_type="combobox", options=[], company="AbbVie", required=True), "White")
+        vet = ["I am a Protected Veteran", "I am not a Protected Veteran", "I do not wish to answer"]
+        self.assertEqual(self.qe.answer_question(
+            label="Are you a Protected Veteran? [(definitions)](https://www.smartrecruiters.com/oneclick-ui/resources/eeo-definitions)",
+            field_type="combobox", options=vet, company="AbbVie", required=True), "I am not a Protected Veteran")
+
+    def test_audit_fixes_2026_12_22(self):
+        """Wrong answers submitted Dec 18-20 (answer audit): citizenship No, salary top bucket, a flat '10' for
+        every 'how many years', notice period 'Amazon', 'more than one country' Yes, prior offer Yes."""
+        def ask(label, ft="text", opts=None, co="X"):
+            return self.qe.answer_question(label=label, field_type=ft, options=opts or [], company=co, job_title="Program Manager", required=True)
+        self.assertEqual(ask("This role requires US Citizenship or a Permanent Resident (Green Card) status. Do you currently hold one of these statuses?", "radio",
+                             ["YES, I currently hold one of these statuses", "NO, I do not currently hold one of these statuses"]), "YES, I currently hold one of these statuses")
+        self.assertEqual(ask("Due to federal government requirements, only U.S. citizens are eligible for this role. Do you meet this requirement?", "select", ["Yes", "No"]), "Yes")
+        self.assertEqual(ask("Do you hold dual citizenship or citizenship in another country?", "radio", ["Yes", "No"]), "No")
+        self.assertEqual(ask("Desired base compensation*", "select", ["$100,000 - $149,999", "$150,000 - $199,999", "$200,000 - $249,999", "$250,000 and above"]), "$150,000 - $199,999")
+        self.assertEqual(ask("What is your desired salary?*", "select", ["$100,000 - $150,000", "$150,001 - $200,000", "$200,000+"]), "$150,001 - $200,000")
+        self.assertEqual(ask("What is the notice period you need to give your current employer?"), "Two weeks")
+        self.assertEqual(ask("What is your current notice period?", "select", ["No Notice Period (able to start new role as soon as possible)", "30 days (1 Month)", "45 days"]), "30 days (1 Month)")
+        self.assertEqual(ask("Do you have authorization to work in more than one country?*", "select", ["Yes", "No"]), "No")
+        self.assertEqual(ask("List the countries you are authorized to work in.*"), "United States")
+        self.assertEqual(ask("Have you ever received a conditional job offer from U.S. Bank, a U.S. Bank affiliate?", "select", ["Yes", "No"], co="U.S. Bank"), "No")
+        self.assertEqual(ask("Have you previously been employed by Amazon or any Amazon subsidiary?", "select", ["Yes", "No"], co="Amazon"), "Yes")
+        self.assertEqual(ask("Have you ever worked for U.S. Bank?", "radio", ["Yes", "No"], co="U.S. Bank"), "No")
+        self.assertEqual(ask("Have you worked cross-functionally with engineering, design, and customer success teams?", "select", ["Yes", "No"]), "Yes")
+        self.assertEqual(ask("Do you currently live in California, Hawaii, New Jersey, New York, Pennsylvania, or Washington?", "radio", ["Yes", "No"]), "No")
+        self.assertEqual(ask("Do you currently live in Texas, Florida or Arizona?", "radio", ["Yes", "No"]), "Yes")
+        self.assertEqual(ask("Are you currently in the process of earning a full time Bachelor's degree at an accredited university?", "radio", ["Yes", "No"]), "No")
+        self.assertEqual(ask("Please confirm you have read the QVC Group Approach to Conflict of Interest", "radio", ["Yes", "No"]), "Yes")
+        self.assertEqual(ask("Do you have experience communicating complex information effectively, both verbally and in writing?", "radio", ["Yes", "No"]), "Yes")
+        # independent review of these rules (Dec 22): other-country citizenship, unknown topics, look-alike employers
+        self.assertEqual(ask("Are you a citizen or national of any country other than the United States?", "radio", ["Yes", "No"]), "No")
+        self.assertEqual(ask("Do you hold citizenship in any country besides the United States?", "radio", ["Yes", "No"]), "No")
+        self.assertEqual(ask("Do you have experience with Informatica PowerCenter?", "radio", ["Yes", "No"]), "No")
+        self.assertEqual(ask("Do you have experience in oral surgery?", "radio", ["Yes", "No"]), "No")
+        self.assertEqual(ask("Have you ever worked for Extreme Networks?", "radio", ["Yes", "No"], co="Extreme Networks"), "No")
+        self.assertEqual(ask("Have you ever worked for Boeing?", "radio", ["Yes", "No"], co="Boeing"), "Yes")
+        self.assertEqual(ask("What is your notice period?", "select", ["Less than 2 weeks", "2 weeks", "1 month"]), "2 weeks")
+        self.assertEqual(ask("How many years of experience do you have?", "select", ["0-5 years", "6-10 years", "More than 10 years"]), "6-10 years")
+        # years: documented per topic, not a flat 10
+        self.assertEqual(ask("How many years have you worked in the short term rental industry?", "number"), "0")
+        self.assertEqual(ask("How many years of professional experience do you have?", "number"), "10")
+        self.assertEqual(ask("How many years of program management experience do you have?", "select", ["0-2", "3-5", "6-8", "9+"]), "9+")
+        self.assertEqual(ask("How many years of experience do you have?", "checkbox", ["0-5 years experience", "5-10 years experience", "10-15 years experience", "15+ years experience"]), "10-15 years experience")
+        # people management: owner-stated 8 years (2026-12-22)
+        self.assertEqual(ask("How many years of people management experience do you have?", "number"), "8")
+        self.assertEqual(ask("Years of experience managing a team", "select", ["0-2", "3-5", "6-8", "9+"]), "6-8")
+        # head count is not years: owner-stated 10 direct reports
+        self.assertEqual(ask("How many direct reports have you managed?"), "10")
+        self.assertEqual(ask("Number of direct reports", "select", ["0", "1-5", "6-10", "More than 10"]), "6-10")
+        self.assertEqual(ask("How many years have you managed direct reports?"), "8")
+        self.assertEqual(ask("What is the largest team you have directly led?", "select",
+                             ["100+ people, including 4+ people managers", "50–99 people, including 3+ people managers",
+                              "25–49 people, including 2+ people managers", "Fewer than 25 people or one people manager"]),
+                         "Fewer than 25 people or one people manager")
+
+    def test_amazon_google_guards_2026_12_22(self):
+        """Amazon routes to its supervised filler by hostname only; Google careers roles are recognised; a ledger entry's
+        applied_at is set once and survives later touches (updated_at is not the application date)."""
+        import amazon_filler
+        from playwright_fillers import detect_ats_type
+        self.assertEqual(detect_ats_type("https://www.amazon.jobs/en/jobs/10616082/x"), "amazon")
+        self.assertEqual(detect_ats_type("https://atoz.amazon/en-us/jobs/job/10616082"), "amazon")
+        self.assertNotEqual(detect_ats_type("https://example.com/?next=https://www.amazon.jobs/"), "amazon")
+        self.assertFalse(amazon_filler.is_amazon_url("https://notamazon.jobs.example.com/"))
+        self.assertTrue(amazon_filler._NEXT.match("Save and continue"))
+        self.assertFalse(amazon_filler._APPLY_NAME.match("Apply filters"))
+        import app
+        self.assertTrue(app._is_google_job("Google", "https://www.indeed.com/viewjob?jk=1"))
+        self.assertTrue(app._is_google_job("Indeed listing", "https://careers.google.com/jobs/results/1-x/"))
+        self.assertFalse(app._is_google_job("Google DeepMind", "https://job-boards.greenhouse.io/deepmind/jobs/1"))
+        # Amazon: never the base resume, never a loose company+word match; the run stops before any browser opens
+        from playwright_fillers import AutoApplierEngine
+        with patch("playwright_fillers.resolve_resume_pdf", return_value=("/tmp/x.pdf", "company_role_match (other role)")):
+            rep = AutoApplierEngine(headless=True, dry_run=False, supervised=True).apply_to_job(
+                url="https://www.amazon.jobs/en/jobs/1/x", company="Amazon", job_title="Program Manager")
+        self.assertEqual(rep["status"], "error")
+        self.assertIn("tailored resume", rep["errors"][0])
+        # each Amazon role keeps its own build: same filename, different job ids, never shared
+        tmp_dir = tempfile.mkdtemp()
+        with patch.object(amazon_filler, "ROLE_RESUME_DIR", tmp_dir):
+            pdf = os.path.join(tmp_dir, "Resume_X_Amazon Program Manager.pdf")
+            with open(pdf, "wb") as f:
+                f.write(b"%PDF" + b"0" * 2000)
+            a_url, b_url = "https://www.amazon.jobs/en/jobs/1111111/program-manager-ssd", "https://www.amazon.jobs/en/jobs/2222222/program-manager-iii"
+            amazon_filler.keep_role_resume(a_url, pdf)
+            self.assertTrue(amazon_filler.role_resume(a_url))
+            self.assertIsNone(amazon_filler.role_resume(b_url))
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        db.record_job_in_persistent_ledger("Acme", "Program Manager", "https://jobs.lever.co/acme/1", "APPLIED")
+        first = db._read_ledger_unlocked()["by_norm_key"][db._make_norm_job_key("Acme", "Program Manager")]["applied_at"]
+        self.assertTrue(first)
+        db.record_job_in_persistent_ledger("Acme", "Program Manager", "https://jobs.lever.co/acme/1", "HIDDEN")
+        self.assertEqual(db._read_ledger_unlocked()["by_norm_key"][db._make_norm_job_key("Acme", "Program Manager")]["applied_at"], first)
+
+    def test_knockout_answers_2026_12_23(self):
+        """Wrong answers submitted on 2026-12-22 (TerraPower, Instacart, Guidehouse, Nordstrom, Boeing, Roche,
+        U.S. Bank, BlackRock, Brex), plus the owner's rule that product, program and operations management count as
+        the same experience."""
+        YN = ["Yes", "No"]
+        ask = lambda label, ft="text", opts=None, jt="Program Manager": self.qe.answer_question(
+            label=label, field_type=ft, options=opts or [], company="X", job_title=jt, required=True)
+        # adverse record / third-party representation: never Yes
+        self.assertEqual(ask("Have you ever been denied access to a Nuclear Power Facility?", "combobox", YN), "No")
+        self.assertEqual(ask("Do you now have, or have you ever had, NRC enforcement action, or pending enforcement action, against you?", "combobox", YN), "No")
+        self.assertEqual(ask("Are you currently under any Right to Represent agreements with a Staffing Agency?", "combobox", YN), "No")
+        # years in a field the record never mentions: No; export-control status questions still Yes
+        self.assertEqual(ask("Do you have 8-10+ years of experience in export control involving DOE, DOC, NRC, or other similar federal entity?", "combobox", YN), "No")
+        self.assertEqual(ask("To meet U.S. export control compliance requirements, a U.S. Person is required. Do you meet this requirement?", "select", YN), "Yes")
+        # product / program / operations management are one family (owner, 2026-12-23)
+        self.assertEqual(ask("Do you have at least 6 years experience in product or product-adjacent roles?", "combobox", YN), "Yes")
+        self.assertEqual(ask("Do you have a minimum of 4 years of product management experience?", "select", YN), "Yes")
+        self.assertEqual(ask("Do you have 5+ years of experience in product operations?", "radio", YN), "Yes")
+        self.assertEqual(ask("How many years of experience do you have working in a related role or within a related field?*", "select",
+                             ["Less than 1 year or no experience", "1-2 years", "3-5 years", "More than 5 years"]), "More than 5 years")
+        # "AI, analytics, digital transformation, and/or automation": any listed area counts; a cut-off "or ca" does not
+        B = ["Less than 1 year", "1-3 years", "More than 3 years but less than 5 years", "More than 5 years but less than 10 years", "10+ years"]
+        # owner rulings 2026-12-23 (option B): agentic AI 3, financial/budget 6, no financial-services industry, SMS opt-in
+        self.assertEqual(ask("How many years of experience do you have in delivering agentic AI services or ca"), "3")
+        self.assertEqual(ask("Do you have 2+ years of experience building agentic AI solutions?", "select", YN), "Yes")
+        self.assertEqual(ask("Do you have 5+ years of experience with agentic AI?", "select", YN), "No")
+        self.assertEqual(ask("How many years of AI experience do you have?"), "9")
+        self.assertEqual(ask("How many years of budget management experience do you have?"), "6")
+        self.assertEqual(ask("Do you have 5+ years of experience managing budgets?", "select", YN), "Yes")
+        self.assertEqual(ask("Do you have 7+ years of budget management experience?", "select", YN), "No")
+        self.assertEqual(ask("Have you ever worked in the financial services space?", "select", YN), "Yes")
+        self.assertEqual(ask("How many years of financial services industry experience do you have?"), "6")
+        self.assertEqual(ask("By selecting YES, I consent to receive recruiting SMS messages from Eve at the phone number provided.", "select", YN), "Yes")
+        self.assertEqual(ask("Would you like to receive updates via WhatsApp?", "select", YN), "No")
+        self.assertEqual(ask("I'd like to receive SMS job alerts for similar roles", "select", YN), "No")
+        # self-ID follows the private profile (eeo_demographics.lgbtq_identity); never hard-code it in the repo
+        lg = str((self.qe.profile.get("eeo_demographics") or {}).get("lgbtq_identity") or "No")
+        self.assertEqual(ask("Do you identify as a member of the LGBT2QIA+ community?", "select", ["Yes", "No", "I prefer not to answer"]),
+                         lg if lg in ("Yes", "No") else "I prefer not to answer")
+        self.assertEqual(ask("Do you have 8+ years of experience in financial services?", "select", YN), "No")
+        self.assertEqual(ask("Are you currently employed by a bank or financial institution?", "select", YN), "No")
+        self.assertEqual(ask("Are you subject to an order of prohibition from banking, administrative order, or consent order?", "select", YN), "No")
+        self.assertEqual(ask("Do you identify as transgender?", "select", ["Yes", "No", "I do not wish to answer"]), "I do not wish to answer")
+        # backtest 2026-12-23: move-plan questions are not "which state"; confirm-you-have-NO-record grammar is Yes
+        self.assertEqual(ask("Do you plan to move out of the state/country in which you currently reside within the next 6-12 months?", "select",
+                             ["I have no plans to move at this time", "California", "Texas", "Other - My state/country is not listed"]),
+                         "I have no plans to move at this time")
+        self.assertEqual(ask("Which state do you reside in?", "select", ["California", "Texas", "Other"]), "Texas")
+        self.assertEqual(ask("Can you confirm that you are not subject to a non-compete agreement?", "radio", YN), "Yes")
+        self.assertEqual(ask("I certify that I have never been convicted of a felony.", "radio"), "Yes")
+        self.assertEqual(ask("Have you ever been convicted of a felony?", "radio", YN), "No")
+        import screen_llm as _sl
+        # polarity (fresh F002 / F016 / F017 / F045, H100; 2026-12-23 re-score)
+        self.assertEqual(ask("Confirm that no employer has ever terminated you for cause.", "select", YN), "Yes")
+        self.assertEqual(ask("Do you have a conflict of interest that you have not disclosed?", "select", YN), "No")
+        self.assertEqual(ask("Are you aware of any reason why you could not pass a background screening?", "select", YN), "No")
+        self.assertEqual(ask("I understand that submitting false information may result in termination.", "select", YN), "Yes")
+        self.assertEqual(_sl._adverse_required({"intent": "ADVERSE_HISTORY", "_label": "Do you have a conflict of interest that you have not disclosed?",
+                                                "yes_means": "The candidate has a conflict of interest that they have not disclosed"}, YN), "No")
+        self.assertEqual(_sl._adverse_required({"intent": "ADVERSE_HISTORY", "_label": "Please state whether you are clear.",
+                                                "yes_means": "The candidate confirms that they have no pending charges"}, YN), "Yes")
+        self.assertEqual(_sl._adverse_required({"intent": "ADVERSE_HISTORY", "_label": "Confirm that no employer has ever terminated you for cause.",
+                                                "yes_means": "x"}, YN), "Yes")
+        self.assertFalse(_sl._check({"intent": "EXPERIENCE", "answer": "No", "certain": True}, [], "x", "text",
+                                    "How many years of experience do you have as a Java developer?")["certain"])
+        # the screening model's choices for option-less yes/no fields, and its answer shape check (B015 "none: free entry")
+        import screen_llm as _sl
+        self.assertEqual(_sl._eff_options("Are you legally eligible to work in the United States?", [], "radio"), ["Yes", "No"])
+        self.assertEqual(_sl._eff_options("How many years of PM experience do you have?", [], "number"), [])
+        self.assertEqual(_sl._eff_options("What is your current title?", [], "text"), [])
+        chk = _sl._check({"intent": "AUTH_STATUS", "answer": "none: free entry", "certain": True}, [], "x", "text")
+        self.assertFalse(chk["certain"]); self.assertTrue(chk.get("invalid"))
+        chk = _sl._check({"intent": "EXPERIENCE_YEARS", "answer": "about nine", "certain": True}, [], "x", "number")
+        self.assertFalse(chk["certain"])
+        chk = _sl._check({"intent": "AUTH_STATUS", "answer": "Yes", "certain": True}, ["Yes", "No"], "x", "radio")
+        self.assertTrue(chk["certain"]); self.assertEqual(chk["answer"], "Yes")
+        self.assertEqual(ask("How many years of hands-on experience do you have in Revenue Operations, Sales Operations, Marketing Operations "
+                             "or conversion-focused business operations?"), "0")
+        # other countries: the profile holds U.S. authorization only
+        self.assertEqual(ask("Are you legally entitled to work in Canada?", "combobox", YN), "No")
+        self.assertEqual(ask("Are you legally authorized to work in the United States?", "combobox", YN), "Yes")
+        # annual salary question that mentions an hourly rate
+        g = ask("What are your annual salary requirements (annual rate = hourly rate x 2080)?*", "select",
+                ["$0 - $40,000", "$40,001 - $80,000", "$80,001 - $125,000", "$125,001 - $150,000", "$150,001 - $175,000", "$175,001 - $200,000", "$200,001+"])
+        self.assertNotIn(g, ("$0 - $40,000", "$40,001 - $80,000"))
+        # signature by typed name; history follow-ups that do not apply; sponsorship type
+        typed = ask("By typing my name below I verify the resume I am providing for this application is truthful and accurate.")
+        ident = self.qe.profile.get("identity") or self.qe.profile.get("personal_info") or {}
+        full = ident.get("full_name") or f"{ident.get('first_name', '')} {ident.get('last_name', '')}".strip()
+        self.assertTrue(full and typed == full, (typed, full))
+        self.assertEqual(ask("If you have been employed previously by Roche or any of its subsidiaries, please provide details.", "textarea"), "N/A")
+        self.assertEqual(ask("If you have ever been discharged, suspended, terminated, resigned without notice or in lieu of termination, please explain.", "textarea"), "N/A")
+        self.assertEqual(ask("Please provide details.*", "textarea"), "N/A")
+        self.assertEqual(ask("If you're not authorized to work at the stated location, what sponsorship would you require for the role?"), "Not applicable, U.S. Citizen")
+        self.assertEqual(ask("Will you now or in the future require sponsorship for employment visa status?", "select", YN), "No")
+        # independent review 2026-12-23: status questions, reverse wording and acknowledgements keep Yes; real
+        # answers are not turned into N/A; stems and settings do not cause false knockouts
+        self.assertEqual(ask("Are you a U.S. person as defined by ITAR (to the best of your knowledge)?", "select", YN), "Yes")
+        self.assertEqual(ask("Are you familiar with ITAR, and are you a U.S. person?", "select", YN), "Yes")
+        self.assertEqual(ask("Due to export control regulations (ITAR), applicants must be U.S. persons. Please select your status.", "select",
+                             ["U.S. Citizen", "Lawful Permanent Resident", "Asylee/Refugee", "None of the above"]), "U.S. Citizen")
+        self.assertEqual(ask("Are you applying directly (not represented by a staffing agency or third-party recruiter)?", "select", YN), "Yes")
+        self.assertEqual(ask("Do you certify that the information provided is true and understand that misrepresentation may result in an offer being revoked?", "select", YN), "Yes")
+        self.assertEqual(ask("Do you agree that false statements may result in your application being denied?", "select", YN), "Yes")
+        self.assertNotEqual(ask("If you have a LinkedIn profile or portfolio related to your work, please provide the link."), "N/A")
+        self.assertNotEqual(ask("If you have worked for a Fortune 500 company, please list which ones."), "N/A")
+        self.assertEqual(ask("Do you have experience with high-frequency trading?", "select", YN), "No")
+        for q in ("Do you have 2+ years of experience in project coordination?", "Do you have 5+ years of experience in project scheduling?",
+                  "Do you have 5+ years of experience in go-to-market?", "Do you have 1+ years of experience in e-commerce?",
+                  "Do you have 5+ years of experience in a matrixed organization?", "Do you have 3+ years of experience in a fast-paced startup environment?",
+                  "Do you have 5+ years of experience in transportation?", "Do you have 7+ years of experience in process improvement?"):
+            self.assertEqual(ask(q, "select", YN), "Yes", q)
+        self.assertEqual(ask("Do you have 5 or more years of experience in a trading or brokerage environment?", "select", YN), "No")
+        self.assertEqual(ask("How many years of experience do you have as a Product Manager in digital healthcare or healthtech?", "number"), "0")
+        self.assertEqual(ask("Are you eligible to work in Ireland? Let us know.", "select", YN), "No")
+        # owner ruling 2026-12-23: transformation / automation / AI / analytics and core program skills are full years
+        for q in ("How many years of experience do you have with automation?", "How many years of experience do you have in AI and automation?",
+                  "How many years of experience do you have in digital transformation?", "How many years of experience do you have in vendor management?",
+                  "How many years of experience do you have in change management?", "How many years of experience do you have in stakeholder management?"):
+            self.assertGreaterEqual(int(ask(q)), 5, q)
+        self.assertEqual(ask("How many years of experience do you have working with Artificial Intelligence (AI), analytics, digital transformation, "
+                             "and/or automation initiatives?*", "select", B), "More than 5 years but less than 10 years")
+        # tool / domain experience the record does not hold stays No (generic nouns are not the topic)
+        for q in ("Do you have 5+ years of experience in export control compliance?", "Do you have 3+ years of experience in Kubernetes administration?",
+                  "Do you have 4+ years of experience in Salesforce administration?", "Do you have 5+ years of experience in SAP implementation?"):
+            self.assertEqual(ask(q, "select", YN), "No", q)
+
+    def test_vision_gate_headcount_why_2026_12_22(self):
+        """Screenshot (vision) answers fill a field only when the model's question matches that field's own page text
+        (Capital One "How did you hear about us?" got the phone country code); employer size is a head-count bracket,
+        never the employer's name; stuck jobs get a one-line reason."""
+        gate = ollama_helper._vision_question_matches_field
+        self.assertFalse(gate("How did you hear about us?", "Country phone code * United States of America (+1) Canada (+1) Mexico (+52)"))
+        self.assertTrue(gate("How did you hear about us?", "How Did You Hear About Us? * Select One LinkedIn Indeed Referral"))
+        self.assertTrue(gate("What is your first language?", "What is your first language? Select..."))
+        self.assertTrue(gate("Anything", ""))  # nothing on the page to compare: accepted, the engine still decides
+        # wrappers holding several fields, and substring hits ("did" in "candidate"), no longer pass
+        self.assertFalse(gate("How did you hear about us?", "Are you a current candidate of ours? Tell us about yourself * Yes No"))
+        self.assertFalse(gate("How did you hear about us?", "Phone * Country phone code United States of America (+1) How did you hear about us?"))
+        self.assertFalse(gate("Referred by", "Gender * Male Female Non-binary Referred by"))
+        self.assertTrue(gate("Are you legally authorized to work in the US?", "Work Authorization * Yes No"))
+        self.assertFalse(gate("How did you hear about us?", "Phone *"))
+        ask = lambda label, ft="text", opts=None: self.qe.answer_question(label=label, field_type=ft, options=opts or [], company="X",
+                                                                         job_title="Program Manager", required=True)
+        self.assertNotEqual(ask("How many employees does your current company have?"), "Amazon")
+        self.assertEqual(ask("Size of your current company", "select", ["1-50", "51-200", "201-1,000", "1,001-10,000", "10,000+"]), "10,000+")
+        import app
+        self.assertEqual(app._why_stopped({"status": "validation_blocked", "missing_fields": [{"question": "Phone"}, {"question": "Phone"}]}),
+                         "Stopped on a required question it could not answer: Phone")
+        self.assertEqual(app._why_stopped({"status": "error", "errors": ["Page.goto: Target page, context or browser has been closed"]}),
+                         "The applier window closed before it finished")
+        self.assertEqual(app._why_stopped({"status": "staged_ready"}), "")
+
+    def test_same_title_hold_2026_12_22(self):
+        """Owner rule: the same title at the same company applied to within 60 days is held for Staged, never
+        auto-applied again (Crusoe and Fivetran each got two applications from different requisitions)."""
+        from datetime import datetime, timedelta
+        apply_events.record("run", company="Crusoe Energy", title="Senior Program Manager", status="submitted",
+                            url="https://job-boards.greenhouse.io/crusoe/jobs/111")
+        recent = db.recent_title_applications()
+        other = {"company": "Crusoe Energy", "title": "Senior Program Manager", "status": "SAVED",
+                 "url": "https://job-boards.greenhouse.io/crusoe/jobs/222"}
+        self.assertEqual(db.same_title_hold(other, recent), datetime.now().date().isoformat())
+        self.assertEqual(db.same_title_hold(dict(other, url="https://job-boards.greenhouse.io/crusoe/jobs/111"), recent), "")  # itself
+        self.assertEqual(db.same_title_hold(dict(other, status="APPLIED"), recent), "")
+        self.assertEqual(db.same_title_hold(dict(other, title="Staff Program Manager"), recent), "")
+        apply_events.record("run", company="Fivetran", title="Program Manager", status="submitted", url="u",
+                            ts=(datetime.now() - timedelta(days=61)).isoformat())
+        self.assertEqual(db.same_title_hold({"company": "Fivetran", "title": "Program Manager", "url": "v"}), "")  # > 60 days
+
+    def test_queue_blockers_2026_12_18(self):
+        """Jobs that stayed stuck in the queue: travel %, export-control 'Not Applicable', closest office,
+        preferred relocation cities, and 'which metrics have you influenced' checkboxes."""
+        ask = lambda label, ft="text", opts=None: self.qe.answer_question(label=label, field_type=ft, options=opts or [], company="X", job_title="Program Manager", required=True)
+        self.assertEqual(ask("What percentage are you willing to travel for work purposes?*", "select", ["0%", "Up to 25%", "Up to 50%", "Up to 75%", "100%"]), "Up to 50%")
+        self.assertEqual(ask("What percentage of time are you willing to travel?*", "select", ["0-10%", "11-25%", "26-50%", "51-75%", "76-100%"]), "26-50%")
+        self.assertEqual(ask("What % of travel are you open to?"), "Up to 50%")
+        self.assertEqual(ask("For the purpose of determining if an export control license may be required, are you currently a citizen or permanent resident of any of the following countries/regions? If you are not, please select “Not Applicable.”",
+                             "select", ["Cuba", "Iran", "North Korea", "Syria", "Russia", "China", "Not Applicable"]), "Not Applicable")
+        self.assertNotEqual(ask("If you are willing to relocate, what location(s) would you prefer?*"), "Yes")
+        self.assertIn("Austin", ask("If you are willing to relocate, what location(s) would you prefer?*"))
+        self.assertEqual(ask("What PwC office location is closest to your current or planned primary residence"), "Austin, TX")
+        self.assertEqual(ask("What PwC office location is closest to your current or planned primary residence", "select", ["Atlanta", "Austin", "Boston"]), "Austin")
+        pick = ask("Which business metrics have you directly influenced through product decisions?", "checkbox", ["Revenue", "Conversion", "Retention", "Engagement", "Other"])
+        self.assertIn(pick, ["Revenue", "Conversion", "Retention", "Engagement"])
+        # Export questions without a 'Not Applicable' choice are untouched.
+        self.assertNotEqual(ask("All Micron sites must observe U.S. export control rules. Are you a U.S. person?", "select", ["Yes", "No"]), "Not Applicable")
+
+    def test_inbox_organizer_files_receipts_keeps_interviews(self):
+        """2026-12-18: receipts came from company domains (no-reply@airbnb.com, otp.workday.com) the organizer
+        didn't know, so they piled up in the inbox. Interviews and people must stay in the inbox, starred."""
+        import email_code_fetcher as ecf
+        applied = {"andurilindustries", "stratom", "cisco", "google"}
+        muted = {"jobgether"}
+        c = lambda f, s: ecf.classify_job_email(f, s, muted, applied)
+        for f, s in (("no-reply@airbnb.com", "Thank you for applying to Airbnb!"),
+                     ("KLA HR <KLAHR@workday.kla.com>", "Thank you for your application!"),
+                     ("sutterhealth@otp.workday.com", "Verify your candidate account"),
+                     ("Whirlpool <careers@whirlpool.com>", "Thank you for your interest in Whirlpool Corporation!"),
+                     ("Ecolab <recruitingfeedback@ecolab.com>", "Jeremy, Ecolab would like feedback on your recent application experience"),
+                     ("Jobgether Talent Team <shortlist@jobgether.com>", "Next Steps for Your Job Application: Lead Program Manager")):
+            self.assertEqual(c(f, s), "file", s)
+        # Dec 19: only a person, an assessment or an interview invite stays in the inbox ("keep")
+        for f, s in (('"Rachel Boland (raboland)" <raboland@cisco.com>', "RE: Business Operations Manager"),
+                     ("Tiffanie Mutch <tmutch@anduril.com>", "Anduril Team Screen"),
+                     ("Cisco <scheduling@cisco.phenomscheduling.com>", "Cisco Opportunity Awaits: Secure Your Spot for 2032079"),
+                     ('"Capital One" <capitalone@notification.capitalone.com>', "Complete an assessment for your Capital One application"),
+                     ("Veeva Rembrandt Assessment <veeva.rembrandt@veeva.com>", "Action Required: Complete Your Rembrandt Assessment"),
+                     ("Thales Group <recruiting@jobalerts.thalesgroup.com>", "Thales - Invites you to participate in our screening process")):
+            self.assertEqual(c(f, s), "keep", s)
+        # ...other job mail that asks for something leaves the inbox for Careers/Action Needed ("task")
+        for f, s in (("Stratom <74d067b5-4380@stratom.ats.example>", "Recruiter Call Confirmation"),
+                     ("Cisco <scheduling@cisco.phenomscheduling.com>", "Get ready, your Cisco interview for the position of 2032079"),
+                     ("Cisco <scheduling@cisco.phenomscheduling.com>", "Countdown to Your Cisco Interview: ALEX CANDIDATE"),
+                     ("no-reply@anduril.com", "Anduril | NDA - Please Review"),
+                     ("no-reply@cloudflare.com", "Cloudflare - Deemed Export & Government Experience Questionnaire")):
+            self.assertEqual(c(f, s), "task", s)
+        for f, s in (("Workday <Workday@paloaltonetworks.com>", "Your application for Campaign Operations Manager at Palo Alto Networks was received"),
+                     ("no-reply@okta.com", "Your Okta Application - Director of Strategic Projects"),
+                     ("QVC Group <qvc@myworkday.com>", "QVC Group Application Update")):
+            self.assertEqual(c(f, s), "file", s)
+        for f, s in (("Google Payments <payments-noreply@google.com>", "Google: We've received your payment for 1443"),
+                     ("Ranjan at Delta <Ranjan@delta.com>", "Jeremy, help us Keep Climbing"),
+                     ("TSA PreCheck by Telos <Donotreply-tips@telos.com>", "Telos TSA PreCheck one time passcode"),
+                     ("GitHub <noreply@github.com>", "[GitHub] Please verify your device"),
+                     ('"Primo Brands Delivery" <refreshment@youraccount.readyrefresh.com>', "We're on our way!"),
+                     ("Google Cloud <CloudPlatform-noreply@google.com>", "[Action Advised] Review new caching experience and pricing"),
+                     ("Sol Psychiatry PLLC Client Portal <yourprovider@simplepractice.com>", "Reminder: Complete your documents")):
+            self.assertIsNone(c(f, s), s)
+
+    def test_presubmit_review_never_overrides_a_standing_rule(self):
+        """Keyword flags fix wrong answers but keep answers the rules stand behind (independent review, Dec 18)."""
+        import answer_review
+        cases = [("Do you have a valid driver's license?", "Yes", None),
+                 ("Will you now or in the future require an H-1B visa to be eligible to work in the US?", "No", None),
+                 ("Will you require immigration support to be legally authorized to work?", "No", None),
+                 ("Do you have experience managing client relationships?", "Yes", None),
+                 ("Have you worked at a startup before?", "Yes", None),
+                 ("Do you have a familial relationship with a current Acme employee?", "Yes", "No"),
+                 ("Are you currently in a period of Optional Practical Training (OPT)?", "Yes", "No"),
+                 ("Do you have the unrestricted legal authorization to work in the United States?", "No", "Yes")]
+        with patch.object(answer_review, "model_review", return_value={}):
+            for label, current, expected in cases:
+                rep = {}
+                answer_review.review_and_fix([{"label": label, "value": current, "ftype": "select", "options": ["Yes", "No"]}],
+                                             lambda it, new: True, self.qe, rep, "Acme", "PM")
+                changed = rep["answer_review"][0]["changed"]
+                self.assertEqual(changed[0]["to"] if changed else None, expected, label)
+        # the model alone never changes an answer a rule gave, nor a protected one
+        with patch.object(answer_review, "model_review", return_value={0: {"why": "wrong", "correct": "Yes"}}):
+            rep = {}
+            answer_review.review_and_fix([{"label": "Are you legally authorized to work in the US?", "value": "Yes", "ftype": "select",
+                                           "options": ["Yes", "No"], "source": "ollama_fallback"}], lambda it, new: True, self.qe, rep, "Acme", "PM")
+            self.assertEqual(rep["answer_review"][0]["changed"], [])
+
     def test_background_claims_default_to_no(self):
         import persona
         ask = lambda label, opts: self.qe.answer_question(

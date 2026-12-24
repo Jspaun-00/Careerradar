@@ -339,9 +339,13 @@ class WorkdayFiller:
                 return
 
             if not self._is_authenticated(page):
+                if self._wd_home_reentry(page, url, report):
+                    continue
                 self._authenticate_workday(page, report, company=company)
                 page.wait_for_timeout(1500)
                 if not self._is_authenticated(page):
+                    if self._wd_home_reentry(page, url, report):
+                        continue
                     report["errors"].append("Authentication not completed on Workday tenant")
                     report["status"] = "auth_failed"
                     return
@@ -550,6 +554,11 @@ class WorkdayFiller:
                     report["status"] = "validation_blocked"
                     return
 
+            # Last look at this step's answers before leaving it (question steps only, once per step)
+            # (also after a retry re-filled the step, so a correction the filler just undid is made again)
+            if not dry_run and len(report["fields_filled"]) > before_fill_cnt and not any(k in step_low for k in ("my information", "my experience", "review")):
+                self._review_workday_step(page, company, job_title, report, before_fill_cnt)
+
             # Click "Save and Continue" to advance to the next wizard step
             next_btn = page.locator("button[data-automation-id='pageFooterNextButton'], button[data-automation-id='bottom-navigation-next-button']").first
             if next_btn.count() > 0 and next_btn.is_visible():
@@ -671,6 +680,10 @@ class WorkdayFiller:
         - Condition B: Error messages clear after user clicks Next / Save on the current page.
         - Condition C: _is_workday_submitted(page) becomes True because the user completed the application.
         """
+        if not getattr(self, "supervised", False):
+            # Auto-apply never waits on a person: the step stays blocked and the job goes to Staged.
+            report.setdefault("warnings", []).append("Stuck: left in Staged for you (auto-apply does not wait).")
+            return False
         try:
             if page.is_closed():
                 return False
@@ -1033,6 +1046,142 @@ class WorkdayFiller:
         clear_tags(page)
         return fixed
 
+    def _review_workday_step(self, page: Page, company: str, job_title: str, report: Dict[str, Any], since_idx: int) -> None:
+        """Before Save and Continue on a question step: keyword rules + the local 7B model check this step's answers and
+        correct what they agree is wrong (answer_review.py). Never waits for a person; never raises."""
+        try:
+            import answer_audit
+            import answer_review
+            _importlib.reload(answer_audit)
+            _importlib.reload(answer_review)
+        except Exception as e:
+            report.setdefault("warnings", []).append(f"Answer review unavailable: {e}")
+            return
+        items: List[Dict[str, Any]] = []
+        for f in (report.get("fields_filled") or [])[since_idx:]:
+            ftype = str(f.get("type") or "")
+            label, value = str(f.get("label") or "").strip(), str(f.get("value") or "").strip()
+            label = re.sub(r"^\[[^\]]*\]\s*", "", label)  # "[Answered error] ..." entries
+            if not label or not value or ftype in ("file", "auth", "checkbox", "checkbox_group", "workday_date", "skills", "workday_experience"):
+                continue
+            kind_ftype = "select" if ftype in ("workday_select", "workday_radio", "select", "radio", "prompt", "error_answer") else ("textarea" if len(value) > 120 else "text")
+            it = {"label": label, "value": value, "report_label": f.get("label"), "ftype": kind_ftype}
+            it["load_options"] = (lambda lbl=label: self._workday_options_for_label(page, lbl))
+            items.append(it)
+
+        src_by_label = {}
+        for e in getattr(self.qe, "answer_log", None) or []:
+            if isinstance(e, dict) and e.get("label"):
+                src_by_label[str(e["label"]).strip()[:75].lower()] = str(e.get("source") or "")
+        for it in items:
+            it["source"] = src_by_label.get(it["label"][:75].lower(), "")
+
+        def apply_fn(it: Dict[str, Any], new: str) -> bool:
+            return self._set_workday_answer(page, it["label"], new)
+
+        try:
+            import answer_review as _ar
+            _ar.review_and_fix(items, apply_fn, self.qe, report, company, job_title)
+        except Exception as e:
+            report.setdefault("warnings", []).append(f"Answer review failed: {str(e)[:120]}")
+        clear_tags(page)
+
+    _WD_TAG_BY_LABEL_JS = r"""(lbl) => {
+        const norm = t => (t || '').replace(/\*/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+        const want = norm(lbl).slice(0, 75);
+        document.querySelectorAll('[data-cr-fix]').forEach(w => w.removeAttribute('data-cr-fix'));
+        const leaves = Array.from(document.querySelectorAll('[data-automation-id^="formField"]'))
+            .filter(w => w.offsetParent !== null && !w.querySelector('[data-automation-id^="formField"]'))
+            .map(w => { const l = w.querySelector('[data-automation-id="formLabel"], label, legend'); return {w, t: norm(l && l.innerText)}; })
+            .filter(x => x.t);
+        // the same question, never a look-alike: exact (first 75 chars), else the recorded label is this label plus its
+        // option text ("Question? Yes No"); and only when exactly one field qualifies
+        let hits = leaves.filter(x => x.t.slice(0, 75) === want);
+        if (!hits.length) hits = leaves.filter(x => x.t.length >= 12 && want.startsWith(x.t));
+        if (hits.length !== 1) return null;
+        const w = hits[0].w;
+        w.setAttribute('data-cr-fix', 'r');
+        let kind = 'text';
+        if (w.querySelector('button[aria-haspopup="listbox"]')) kind = 'listbox';
+        else if (w.querySelector('[data-automation-id="multiSelectContainer"], [data-automation-id="promptIcon"]')) kind = 'prompt';
+        else if (w.querySelector('input[type="radio"]')) kind = 'radio';
+        else if (w.querySelector('input[type="checkbox"]')) kind = 'checkbox';
+        const radios = Array.from(w.querySelectorAll('input[type="radio"]')).map(r => {
+            const l = (r.id && document.querySelector(`label[for="${CSS.escape(r.id)}"]`)) || r.closest('label');
+            return {text: ((l && l.innerText) || r.value || '').trim(), id: r.id || ''};
+        });
+        return {kind, radios};
+    }"""
+
+    def _workday_options_for_label(self, page: Page, label: str) -> List[str]:
+        try:
+            info = page.evaluate(self._WD_TAG_BY_LABEL_JS, label)
+            if not info:
+                return []
+            if info["kind"] == "radio":
+                return [r["text"] for r in info["radios"] if r.get("text")]
+            if info["kind"] != "listbox":
+                return []
+            self._human_click(page, page.locator("[data-cr-fix='r'] button[aria-haspopup='listbox']").first)
+            opts: List[str] = []
+            for _ in range(8):
+                page.wait_for_timeout(250)
+                opts = [o for o in self._visible_option_texts(page) if o.strip().lower() not in ("select one", "select an option", "choose one", "--")]
+                if opts:
+                    break
+            page.keyboard.press("Escape")
+            return opts
+        except Exception:
+            try:
+                page.keyboard.press("Escape")
+            except Exception:
+                pass
+            return []
+
+    def _set_workday_answer(self, page: Page, label: str, answer: str) -> bool:
+        """Sets the field with this label to `answer` (a listbox option, a radio choice, or text). True when it took."""
+        try:
+            info = page.evaluate(self._WD_TAG_BY_LABEL_JS, label)
+            if not info:
+                return False
+            wrap = page.locator("[data-cr-fix='r']").first
+            if info["kind"] == "listbox":
+                self._human_click(page, wrap.locator("button[aria-haspopup='listbox']").first)
+                for _ in range(8):
+                    page.wait_for_timeout(250)
+                    if answer in self._visible_option_texts(page):
+                        break
+                if answer not in self._visible_option_texts(page):
+                    page.keyboard.press("Escape")
+                    return False
+                self._click_option(page, answer)
+                page.wait_for_timeout(400)
+                shown = (wrap.locator("button[aria-haspopup='listbox']").first.inner_text() or "").strip()
+                return shown == answer
+            if info["kind"] == "radio":
+                hit = next((r for r in info["radios"] if r.get("text", "").strip().lower() == answer.strip().lower() and r.get("id")), None)
+                if not hit:
+                    return False
+                target = page.locator(f"label[for={json.dumps(hit['id'])}]").first
+                if target.count() == 0:
+                    target = page.locator(f"[id={json.dumps(hit['id'])}]").first
+                self._human_click(page, target)
+                page.wait_for_timeout(300)
+                return page.locator(f"[id={json.dumps(hit['id'])}]").first.is_checked()
+            if info["kind"] == "text":
+                box = wrap.locator("textarea, input:not([type='hidden']):not([type='file'])").first
+                if box.count() == 0:
+                    return False
+                self._human_type(page, box, answer)
+                return True
+            return False
+        except Exception:
+            try:
+                page.keyboard.press("Escape")
+            except Exception:
+                pass
+            return False
+
     def _is_url_already_applied(self, url: str) -> bool:
         """Checks if this specific job URL has already been recorded as submitted in workday_accounts.json."""
         if not url or not os.path.exists(WORKDAY_VAULT_PATH):
@@ -1311,6 +1460,65 @@ class WorkdayFiller:
         except Exception:
             pass
         return False
+
+    def _on_signed_in_home(self, page: Page) -> bool:
+        """Signed in, but Workday parked us on Candidate Home ('Welcome, <name>' / My Applications)
+        instead of the job's application. Amgen did this after a good sign-in, and the filler read it
+        as a failed sign-in and sat in the 10-minute human wait."""
+        try:
+            if page.locator("[data-automation-id='progressBarActiveStep']").count() > 0:
+                return False
+            pw = page.locator("input[type='password']")
+            if any(pw.nth(i).is_visible() for i in range(min(pw.count(), 3))):
+                return False
+            u = (page.url or "").lower()
+            if "userhome" in u or "candidatehome" in u:
+                return True
+            body = (page.locator("body").inner_text(timeout=3000) or "").lower()[:4000]
+            return "my applications" in body and ("welcome," in body or "candidate home" in body or "my tasks" in body)
+        except Exception:
+            return False
+
+    def _wd_home_reentry(self, page: Page, url: str, report: Dict[str, Any]) -> bool:
+        """From Candidate Home, go back to the job and open its application (at most twice per job).
+        Returns True when it tried, so the step loop looks again instead of declaring auth_failed."""
+        if not url or not self._on_signed_in_home(page):
+            return False
+        tries = report.get("_wd_home_reentries", 0)
+        if tries >= 2:
+            return False
+        report["_wd_home_reentries"] = tries + 1
+        report.setdefault("warnings", []).append("Workday: signed in but landed on Candidate Home; went back to the job's application.")
+        report["errors"] = [e for e in report.get("errors", []) if "authentication could not be completed" not in str(e).lower()
+                            and "authentication not completed" not in str(e).lower()]
+        if report.get("status") == "auth_failed":
+            report["status"] = "pending"
+        try:
+            page.goto(url, wait_until="domcontentloaded", timeout=25000)
+            page.wait_for_timeout(3500)
+            adv = page.locator(
+                "a[data-automation-id='continueButton'], button[data-automation-id='continueButton'], "
+                "a[data-automation-id='adventureButton'], button[data-automation-id='adventureButton'], "
+                "a[data-automation-id='applyButton'], button[data-automation-id='applyButton']"
+            ).first
+            if adv.count() > 0 and adv.is_visible():
+                self._human_click(page, adv)
+                page.wait_for_timeout(2500)
+            for _ in range(6):
+                man = page.locator(
+                    "a[data-automation-id='applyManually'], button[data-automation-id='applyManually'], "
+                    "[data-automation-id='applyManually'], a:has-text('Apply Manually'), button:has-text('Apply Manually')"
+                ).first
+                if man.count() > 0 and man.is_visible():
+                    self._human_click(page, man)
+                    page.wait_for_timeout(4500)
+                    break
+                if page.locator("[data-automation-id='progressBarActiveStep']").count() > 0:
+                    break
+                page.wait_for_timeout(800)
+        except Exception as exc:
+            report.setdefault("warnings", []).append(f"Workday: going back to the job from Candidate Home failed ({type(exc).__name__}).")
+        return True
 
     def _is_authenticated(self, page: Page) -> bool:
         """Determines if the session has passed authentication into the Workday application wizard."""
@@ -1805,6 +2013,14 @@ class WorkdayFiller:
                 if _complete_sign_in_after_verification(preferred_email, final_pws):
                     return
 
+        if not self._is_authenticated(page) and self._on_signed_in_home(page):
+            report["fields_filled"].append({
+                "field": "workday_auth",
+                "label": "Workday Portal Authentication (signed in; on Candidate Home)",
+                "value": f"{preferred_email}",
+                "type": "auth"
+            })
+            return
         if not self._is_authenticated(page):
             try:
                 from ollama_helper import diagnose_blocking_error_with_vision
@@ -2703,18 +2919,9 @@ class WorkdayFiller:
                                 ans = self.qe.answer_question(raw_lbl, "select", valid_opts or opts, company, job_title, required=is_req_select, field_name=c.get("aid", ""))
                                 clicked_opt = False
                                 if ans and opts:
+                                    # No confident match: leave it empty rather than take the first option. If the field is
+                                    # required, Workday flags it and the error pass answers it (rules, then the local model).
                                     best_idx = self.healer._pick_best_option_index(opts, ans)
-                                    if best_idx is None:
-                                        ans_low = ans.strip().lower()
-                                        for i_o, o_txt in enumerate(opts):
-                                            ol = o_txt.strip().lower()
-                                            if ol in ("select one", "select an option", "--", "choose one"):
-                                                continue
-                                            # Never fall back to a 'Yes' or 'I identify as a veteran' option when target intent is negative!
-                                            if ("no" in ans_low or "not " in ans_low) and (ol.startswith("yes") or ol.startswith("i identify as a veteran")):
-                                                continue
-                                            best_idx = i_o
-                                            break
                                     if best_idx is not None:
                                         opt_loc = page.locator("li[role='option']:not([aria-disabled='true'])").nth(best_idx)
                                         if opt_loc.count() > 0:

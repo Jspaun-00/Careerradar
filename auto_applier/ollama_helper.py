@@ -249,6 +249,36 @@ PAGE_CLOSED_RE = re.compile(r"no longer accepting applications|position has been
 OPT_IN_RE = re.compile(r"text message|\bsms\b|whatsapp|newsletter|marketing (?:email|communication|message)|talent community|job alerts?\b", re.I)
 
 
+_GATE_STOP = {"the", "a", "an", "and", "or", "of", "to", "for", "in", "on", "with", "your", "you", "are", "is", "do", "does",
+              "have", "has", "what", "which", "please", "select", "enter", "this", "that", "our", "any", "be", "if", "as", "at",
+              "by", "from", "will", "would", "can", "required", "field", "one", "option", "choose", "yes", "no", "how", "did",
+              "many", "about", "us", "we", "were", "was", "when", "where", "who", "why", "currently", "current", "ever",
+              "provide", "list", "type", "answer", "question", "below", "following", "there", "they", "them", "its", "it", "not"}
+
+
+def _gate_words(text: str) -> set:
+    """Whole content words, trimmed to a 5-letter stem ("authorized" = "authorization")."""
+    return {w[:5] for w in re.findall(r"[a-z][a-z0-9'-]{1,}", (text or "").lower()) if w not in _GATE_STOP and len(w) >= 3}
+
+
+def _vision_question_matches_field(inferred_q: str, context_text: str) -> bool:
+    """True when the model's question for a field is grounded in that field's own label on the page: half of its
+    content words (whole words) appear in the label, i.e. the first line of the field's text. Text from a wrapper that
+    holds several fields is used only when the first line carries no words. Nothing on the page: accepted (the
+    answer engine still decides the value)."""
+    q = _gate_words(inferred_q)
+    lines = [l.strip() for l in re.split(r"[\n*]", context_text or "") if l.strip()]
+    if not q:
+        return True
+    if not lines:
+        return True
+    label = _gate_words(lines[0])
+    pool = label if label else _gate_words(" ".join(lines))
+    if not pool:
+        return True
+    return len(q & pool) / len(q) >= 0.5
+
+
 def heal_unfilled_or_error_fields_with_vision(
     page: Any,
     company: str,
@@ -566,6 +596,11 @@ def heal_unfilled_or_error_fields_with_vision(
         inferred_q = scrub_prompt_injection(str(rep_item.get("inferred_question") or bf["contextText"] or ""))
         suggested_val = scrub_prompt_injection(str(rep_item.get("suggested_value") or "").strip())
 
+        # Gate (owner 2026-12-22): the model sometimes pins a question on the wrong box (Capital One "How did you hear
+        # about us?" got the phone country code). Its question must match the text the page shows around this field.
+        if not _vision_question_matches_field(inferred_q, bf.get("contextText") or ""):
+            report.setdefault("warnings", []).append(f"Vision suggestion skipped (question does not match the field): {inferred_q[:60]}")
+            continue
         is_combo_or_select = bf["role"] == "combobox" or bf["tag"] == "select" or bool(bf["options"])
         effective_ftype = "select" if is_combo_or_select else ("textarea" if bf["tag"] == "textarea" else bf["type"])
         # Security Guardrail #4: Always check Layer 1 deterministic QuestionEngine + STAR bank first using the visually inferred question label!
@@ -578,6 +613,11 @@ def heal_unfilled_or_error_fields_with_vision(
             required=True,
             field_name=bf["name"] or bf["id"],
         )
+        # the engine's own last resorts (its text-model fallback, a "Yes" guess, the blanket "10") are guesses too
+        det_src = getattr(qe, "_last_answer_source", "")
+        if bf["tag"] != "textarea" and (det_src in ("ollama_fallback", "fallback_guess", "needs_human")
+                                        or getattr(qe, "_last_answer_blanket", False)):
+            det_ans = "" if det_ans != "__NEEDS_LIVE_OPTIONS__" else det_ans
         if bf["tag"] == "textarea":
             err_low = (bf.get("errorText") or "").lower()
             curr_val = (bf.get("currentValue") or "").strip()
@@ -648,21 +688,20 @@ def heal_unfilled_or_error_fields_with_vision(
                         )
                     )
                 )
-                if already_failed_same and suggested_val.strip().lower() != det_ans.strip().lower():
+                sug_digits = re.sub(r"\D", "", suggested_val)
+                sug_an, det_an = re.sub(r"[^a-z0-9]", "", suggested_val.lower()), re.sub(r"[^a-z0-9]", "", det_ans.lower())
+                same_content = (sug_digits == det_digits) if len(det_digits) >= 4 else bool(sug_an and det_an and (sug_an in det_an or det_an in sug_an))
+                if already_failed_same and suggested_val.strip().lower() != det_ans.strip().lower() and same_content:
                     use_vision_format_fix = True
 
             if use_vision_format_fix:
-                final_val = suggested_val
+                final_val = suggested_val  # the engine's own answer, re-typed in the format the field asked for
             else:
-                final_val = det_ans if (det_ans and det_ans != "Not applicable") else suggested_val
-            if not final_val or final_val == "Not applicable":
-                final_val = ask_ollama_question_fallback(
-                    label=inferred_q,
-                    field_type=effective_ftype,
-                    options=bf["options"],
-                    company=company,
-                    job_title=job_title,
-                ) or ""
+                # only the answer engine's answer is filled; the model's raw guess never is (owner 2026-12-22)
+                final_val = det_ans if (det_ans and det_ans != "Not applicable") else ""
+            if not final_val:
+                report.setdefault("warnings", []).append(f"Vision found an unfilled field the answer engine cannot answer: {inferred_q[:60]}")
+                continue
         # Structural URL-field safeguard (e.g. CACI Workday Websites -> URL*): never allow non-URL strings like "No"
         # Check only inferred_q, id, name, and type (NOT surrounding contextText which may mention "our website")
         bf_meta_low = f"{inferred_q} {bf.get('id', '')} {bf.get('name', '')}".lower()
@@ -723,7 +762,8 @@ def heal_unfilled_or_error_fields_with_vision(
                     ats=ats,
                     company=company,
                     field_label=inferred_q[:80],
-                    target_is_guess=True,  # vision-LLM suggestion
+                    target_is_guess=False,  # the engine's answer (gated above)
+                    no_guess=True,          # no drawer guess, never "first option" (owner 2026-12-22)
                 )
                 if ok:
                     healed_count += 1
@@ -777,14 +817,7 @@ def heal_unfilled_or_error_fields_with_vision(
                         if best_i is not None and 0 <= best_i < len(bf["options"]):
                             matched_opt = bf["options"][best_i]
                         else:
-                            ol_opt = ask_ollama_question_fallback(
-                                label=inferred_q,
-                                field_type="select",
-                                options=bf["options"],
-                                company=company,
-                                job_title=job_title,
-                            )
-                            matched_opt = ol_opt if (ol_opt and ol_opt in bf["options"]) else None
+                            matched_opt = None  # no model pick: the engine's answer matches no option
                 if not matched_opt or matched_opt not in bf["options"]:
                     continue  # no confident option: leave it for a human rather than picking the first one
                 page.locator(sel).first.select_option(label=matched_opt, timeout=2500)

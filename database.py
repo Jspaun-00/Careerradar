@@ -114,7 +114,13 @@ def _extract_ats_job_key(url: str) -> str:
     except Exception:
         return ""
     if "gh_jid" in qs and qs["gh_jid"]:
+        if "greenhouse.io" in host:  # boards. / job-boards. / embed copies of one job share one key
+            m = re.search(r"^/(?:embed/)?([^/]+)", path)
+            if m and m.group(1).lower() not in ("embed", "job_app", "jobs"):
+                return f"gh::{m.group(1).lower()}::{qs['gh_jid']}"
         return f"gh::{host}::{qs['gh_jid']}"
+    if "greenhouse.io" in host and path.endswith("/embed/job_app") and qs.get("token", "").isdigit():
+        return f"gh::{(qs.get('for') or host).lower()}::{qs['token']}"
     if "greenhouse.io" in host:
         m = re.search(r"/([^/]+)/jobs/(\d+)", path)
         if m:
@@ -151,20 +157,50 @@ def _extract_ats_job_key(url: str) -> str:
     return ""
 
 
+_GENERIC_URL_RE = re.compile(r"^chrome-error:|^about:|/embed/job_(?:app|board)$|/(?:login|signin|sign-in)$|/userhome$", re.I)
+
+
+def _is_generic_url(u: str) -> bool:
+    """A page address that names no job (Greenhouse's post-submit /embed/job_app, a Workday /login,
+    chrome-error://): it must never become a ledger key, or every job reducing to it looks applied."""
+    if not u or "::" in u or not _GENERIC_URL_RE.search(u):
+        return False
+    return not _extract_ats_job_key(u)
+
+
+def _ats_id(key: str) -> str:
+    """Greenhouse job ids are global: 'gh::<host-or-board>::123' -> 'ghid::123'. Other keys unchanged."""
+    m = re.match(r"gh::[^:]+::(\d+)$", key or "")
+    return f"ghid::{m.group(1)}" if m else (key or "")
+
+
+def _primary_ats_key(url: str = "", original_url: str = "") -> str:
+    """The job's ATS id from either link, skipping LinkedIn/Indeed ids (an aggregator copy of a direct job)."""
+    for u in (url, original_url):
+        k = _ats_id(_extract_ats_job_key(u))
+        if k and not k.startswith(("li::", "indeed::")):
+            return k
+    return ""
+
+
 def _url_keys_for_job(url: str = "", original_url: str = "") -> list:
     keys = []
     for raw in (url, original_url):
         for cand in (_clean_url_for_ledger(raw), _canonicalize_url_for_dedup(raw), _extract_ats_job_key(raw)):
-            if cand and cand not in keys:
+            if cand and not _is_generic_url(cand) and cand not in keys:
                 keys.append(cand)
+            gid = _ats_id(cand) if cand else ""
+            if gid.startswith("ghid::") and gid not in keys:
+                keys.append(gid)
     return keys
 
 
 def _norm_key_conflicts_on_req(url_a: str, url_b: str) -> bool:
     """Returns True if both URLs carry distinct ATS job/req IDs (meaning they are genuinely different requisitions)."""
-    ka = _extract_ats_job_key(url_a)
-    kb = _extract_ats_job_key(url_b)
-    return bool(ka and kb and ka != kb)
+    ka = _ats_id(_extract_ats_job_key(url_a))
+    kb = _ats_id(_extract_ats_job_key(url_b))
+    # Only ids from the same system can disagree: a LinkedIn/Indeed id next to an ATS id says nothing.
+    return bool(ka and kb and ka.split("::")[0] == kb.split("::")[0] and ka != kb)
 
 
 def _make_norm_job_key(company: str, title: str) -> str:
@@ -266,6 +302,8 @@ def record_job_in_persistent_ledger(
                     "resume_catered": 1 if (resume_catered or existing.get("resume_catered") or final_status == "APPLIED") else 0,
                     "reason": reason or existing.get("reason", ""),
                     "updated_at": now_iso,
+                    # set once, when the entry first becomes APPLIED (updated_at moves on every touch)
+                    "applied_at": existing.get("applied_at") or (now_iso if final_status == "APPLIED" and existing.get("status") != "APPLIED" else ""),
                 }
         for candidate_u in _url_keys_for_job(u_clean, u_orig_clean):
             if candidate_u and status in ("APPLIED", "HIDDEN"):
@@ -309,6 +347,11 @@ def is_already_applied(company: str = "", title: str = "", url: str = "", origin
     for k in cand_keys:
         if by_url.get(k) == "APPLIED":
             return {"applied": True, "reason": "ledger_url_or_req_id", "matched_key": k}
+    cand_gh = {k for k in cand_keys if k.startswith("ghid::")}
+    if cand_gh:  # older ledger keys carry the host ('gh::boards.greenhouse.io::123'): compare the job id
+        for k, v in by_url.items():
+            if v == "APPLIED" and k.startswith("gh::") and _ats_id(k) in cand_gh:
+                return {"applied": True, "reason": "ledger_url_or_req_id", "matched_key": k}
     if nk:
         entry = (ledger.get("by_norm_key") or {}).get(nk)
         if entry and entry.get("status") == "APPLIED":
@@ -336,6 +379,73 @@ def is_already_applied(company: str = "", title: str = "", url: str = "", origin
             pass
 
     return {"applied": False, "reason": "", "matched_key": ""}
+
+
+SAME_TITLE_HOLD_DAYS = 60
+
+
+def recent_title_applications(days: int = SAME_TITLE_HOLD_DAYS) -> dict:
+    """{company+title key: (newest application time ISO, url)} for applications in the last `days` days. Owner rule
+    (2026-12-22): a second posting of a title already applied to at that company in this window is held in Staged,
+    never auto-applied (Crusoe and Fivetran each got two applications from different requisitions). Dates come from
+    apply_events.jsonl (submits and marked_applied); ledger entries with no event fall back to the ledger's date."""
+    from datetime import timedelta
+    cutoff = (datetime.now() - timedelta(days=days)).isoformat()
+    out = {}
+    def add(company, title, ts, url, approx=False):
+        nk = _make_norm_job_key(company or "", title or "")
+        ts = str(ts or "")[:26]
+        if nk and ts >= cutoff and (nk not in out or ts > out[nk][0]):
+            out[nk] = (ts, url or "", approx)
+    seen = set()
+    try:
+        import sys as _sys
+        _aa = os.path.join(BASE_DIR, "auto_applier")
+        if _aa not in _sys.path:
+            _sys.path.insert(0, _aa)
+        import apply_events
+        with open(apply_events.PATH, "r", encoding="utf-8") as f:
+            for line in f:
+                try:
+                    e = json.loads(line)
+                except Exception:
+                    continue
+                if e.get("status") == "submitted" or e.get("kind") == "marked_applied":
+                    add(e.get("company"), e.get("title"), e.get("ts"), e.get("url"))
+                    seen.add(_make_norm_job_key(e.get("company") or "", e.get("title") or ""))
+    except Exception:
+        pass
+    try:
+        for e in (_read_ledger_unlocked().get("by_norm_key") or {}).values():
+            if str(e.get("status") or "").upper() == "APPLIED":
+                nk = _make_norm_job_key(e.get("company") or "", e.get("title") or "")
+                if nk not in seen:  # ledger stamps are UTC: compare as naive local
+                    # applied_at when recorded; else the last-touch time, which is NOT the application date (approx):
+                    # still held (the safe side) but shown as "date not recorded"
+                    stamp, approx = (e.get("applied_at"), False) if e.get("applied_at") else (e.get("updated_at"), True)
+                    try:
+                        ts = datetime.fromisoformat(str(stamp).replace("Z", "+00:00")).astimezone().replace(tzinfo=None).isoformat()
+                    except Exception:
+                        continue
+                    add(e.get("company"), e.get("title"), ts, e.get("url"), approx)
+    except Exception:
+        pass
+    return out
+
+
+def same_title_hold(job: dict, recent: dict = None) -> str:
+    """Date (YYYY-MM-DD) of the earlier application that holds this job ("date not recorded" for old ledger entries
+    with no event), or "" when it may be auto-applied."""
+    if (job.get("status") or "") == "APPLIED":
+        return ""
+    recent = recent_title_applications() if recent is None else recent
+    hit = recent.get(_make_norm_job_key(job.get("company") or "", job.get("title") or ""))
+    if not hit:
+        return ""
+    mine = {(job.get("url") or "").split("#")[0], (job.get("original_url") or "").split("#")[0]} - {""}
+    if hit[1] and hit[1].split("#")[0] in mine:  # the same posting (its own application is the hit)
+        return ""
+    return "date not recorded" if (len(hit) > 2 and hit[2]) else hit[0][:10]
 
 
 def get_recent_blocked_map() -> dict:
@@ -403,6 +513,7 @@ def sync_persistent_applied_ledger() -> dict:
                             "resume_catered": 1,
                             "reason": st,
                             "updated_at": ts,
+                            "applied_at": ledger["by_norm_key"].get(nk, {}).get("applied_at") or ts,
                         }
                     for u in _url_keys_for_job(u_orig, u_fin):
                         if u:
@@ -489,6 +600,7 @@ def sync_persistent_applied_ledger() -> dict:
                                     "status": final_st,
                                     "resume_catered": 1 if (cat or existing.get("resume_catered") or final_st == "APPLIED") else 0,
                                     "updated_at": now_iso,
+                                    "applied_at": existing.get("applied_at") or (now_iso if final_st == "APPLIED" and existing.get("status") != "APPLIED" else ""),
                                 }
                             url_write_st = final_st
                         else:
@@ -531,6 +643,7 @@ def sync_persistent_applied_ledger() -> dict:
                                 "resume_catered": 1,
                                 "reason": "ats_req_id_match",
                                 "updated_at": now_iso,
+                                "applied_at": now_iso,
                             }
 
                 # Deduplicate cross-hub rows that share the same URL or (company, normalized_title) without merging distinct ATS Req IDs!
@@ -545,13 +658,27 @@ def sync_persistent_applied_ledger() -> dict:
                         dk, comp, tit, url, st, cat, ats, orig_u, desc = r_tup
                         uc = _canonicalize_url_for_dedup(url or "")
                         nk = _make_norm_job_key(comp or "", tit or "")
-                        ats_key = _extract_ats_job_key(url or "") or _extract_ats_job_key(orig_u or "")
+                        # The ATS id from either link (Greenhouse ids normalized); LinkedIn/Indeed ids only as a fallback
+                        ats_key = _primary_ats_key(url or "", orig_u or "")
+                        agg_key = _ats_id(_extract_ats_job_key(url or "") or _extract_ats_job_key(orig_u or ""))
                         if pass_mode == "by_url":
-                            g_key = ats_key or uc or dk
+                            g_key = ats_key or agg_key or uc or dk
                         else:
-                            # Preserve distinct ATS Req IDs that happen to share the same company + title
-                            g_key = f"{nk}||{ats_key}" if (nk and ats_key) else (nk or uc or dk)
+                            # Preserve distinct ATS Req IDs (and distinct LinkedIn/Indeed ids) that share company + title
+                            any_key = ats_key or agg_key
+                            g_key = f"{nk}||{any_key}" if (nk and any_key) else (nk or uc or dk)
                         groups.setdefault(g_key, []).append(r_tup)
+                    if pass_mode == "by_norm_key":
+                        # When a title has exactly one direct-ATS group, its LinkedIn/Indeed/keyless copies join it
+                        # (an aggregator copy of that job). Never merge two aggregator ids with each other.
+                        nks = {k.split("||")[0] for k in groups}
+                        for base in nks:
+                            ats_groups = [k for k in groups if k.startswith(base + "||") and not k.split("||", 1)[1].startswith(("li::", "indeed::"))]
+                            if len(ats_groups) != 1:
+                                continue
+                            agg_groups = [k for k in groups if k == base or (k.startswith(base + "||") and k.split("||", 1)[1].startswith(("li::", "indeed::")))]
+                            for k in agg_groups:
+                                groups[ats_groups[0]].extend(groups.pop(k))
 
                     for g_key, grp in groups.items():
                         if len(grp) > 1:
@@ -937,6 +1064,7 @@ def list_jobs() -> list:
     from evaluator import parse_posted_date
     # Strictly read-only: never write applied_jobs_ledger.json on GET /api/state polls!
     blocked_map = get_recent_blocked_map()
+    recent_titles = recent_title_applications()
     with _connect_db() as conn:
         conn.row_factory = sqlite3.Row
         # Order by posted_at DESC (most recent first) by default
@@ -963,9 +1091,16 @@ def list_jobs() -> list:
             d["blocked_count"] = b_info["count"] if b_info else 0
             d["last_attempt_status"] = b_info["status"] if b_info else ""
             d["last_attempt_error"] = b_info["last_error"] if b_info else ""
+            d["same_title_hold"] = same_title_hold(d, recent_titles)
             jobs_list.append(d)
         jobs_list.sort(key=lambda d: d.get("posted_at") or "", reverse=True)
         return jobs_list
+
+def get_job_status(dedup_key: str) -> str:
+    with _connect_db() as conn:
+        row = conn.execute("SELECT status FROM jobs WHERE dedup_key = ?", (dedup_key,)).fetchone()
+    return row[0] if row else ""
+
 
 def update_job_status(dedup_key: str, status: str):
     with _connect_db() as conn:
@@ -987,7 +1122,9 @@ def update_job_status(dedup_key: str, status: str):
                 same_url_or_req = bool(target_keys and target_keys.intersection(r_keys))
                 same_norm_no_conflict = bool(target_nk and r_nk == target_nk and not _norm_key_conflicts_on_req(target_primary, r_url or r_orig or ""))
                 if same_url_or_req or same_norm_no_conflict:
-                    conn.execute("UPDATE jobs SET status = ? WHERE dedup_key = ?", (status, r_dk))
+                    # Starring or hiding a copy must not pull an already-APPLIED sibling back into the queue
+                    conn.execute("UPDATE jobs SET status = ? WHERE dedup_key = ? AND (status != 'APPLIED' OR ? = 'NEW')",
+                                 (status, r_dk, status))
         if row and status == "APPLIED" and row[5] != "APPLIED":
             try:
                 import sys as _sys
@@ -1045,6 +1182,17 @@ def mark_url_applied_in_db(company: str, title: str, url: str, reason: str = "su
                 conn.execute("UPDATE jobs SET status = 'APPLIED', resume_catered = 1 WHERE dedup_key = ?", (r_dk,))
                 updated += 1
         conn.commit()
+    try:  # the dashboard path logs this in update_job_status; the Staged page path didn't (metrics undercounted)
+        if reason != "submitted":
+            raise StopIteration  # "already applied" finds are not new applications
+        import sys as _sys
+        _aa = os.path.join(os.path.dirname(os.path.abspath(__file__)), "auto_applier")
+        if _aa not in _sys.path:
+            _sys.path.insert(0, _aa)
+        import apply_events
+        apply_events.record("marked_applied", company=company, title=title, url=url)
+    except Exception:
+        pass
     return updated
 
 def update_resume_catered(dedup_key: str):

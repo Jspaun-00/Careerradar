@@ -272,6 +272,7 @@ def inspect_and_unwrap_url(
 
     try:
         resp = client.get(orig_url)
+        result["http_status"] = resp.status_code
         final_url = str(resp.url)
         final_low = final_url.lower()
 
@@ -337,6 +338,28 @@ def inspect_and_unwrap_url(
     return result
 
 
+RECHECK_DAYS = 7
+RECON_CACHE_PATH = os.path.join(BASE_DIR, "logs", "recon_cache.json")
+
+
+def _load_recon_cache() -> Dict[str, Any]:
+    try:
+        with open(RECON_CACHE_PATH, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_recon_cache(cache: Dict[str, Any], keep_urls: set) -> None:
+    """Keeps only URLs still in the DB's candidate set, so the file can't grow forever."""
+    try:
+        from json_store import atomic_write_json
+        atomic_write_json(RECON_CACHE_PATH, {u: v for u, v in cache.items() if u in keep_urls})
+    except Exception as e:
+        print(f"[recon] cache not saved: {e}")
+
+
 def recon_custom_portals_in_db(db_path: str = DEFAULT_DB_PATH) -> Dict[str, Any]:
     """
     Audits all non-Umbrella-1 active jobs in career_radar_v4.db, unwraps disguised Umbrella 1 links
@@ -397,27 +420,50 @@ def recon_custom_portals_in_db(db_path: str = DEFAULT_DB_PATH) -> Dict[str, Any]
 
     summary["total_custom_audited"] = len(candidates)
 
-    # Group by URL so we only probe each unique URL once
+    # Probe each unique URL once, and only when it wasn't checked in the last RECHECK_DAYS: before this cache
+    # every scan re-requested ~500 links one at a time (most of the 3 -> 11+ minute scan growth, Dec 2026).
+    import time as _time
+    from concurrent.futures import ThreadPoolExecutor
+    cache = _load_recon_cache()
+    now = _time.time()
     unique_urls: Dict[str, Dict[str, Any]] = {}
-    with httpx.Client(
-        follow_redirects=True,
-        timeout=10.0,
-        headers={
-            "User-Agent": (
-                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
-            )
-        },
-    ) as client:
-        for item in candidates:
-            u = item.get("url") or ""
-            if u not in unique_urls:
-                unique_urls[u] = inspect_and_unwrap_url(
-                    u,
-                    company=item.get("company") or "",
-                    title=item.get("title") or "",
-                    client=client,
+    to_probe: Dict[str, Dict[str, Any]] = {}
+    for item in candidates:
+        u = item.get("url") or ""
+        if u in unique_urls or u in to_probe:
+            continue
+        hit = cache.get(u)
+        hs = int(((hit or {}).get("res") or {}).get("http_status") or 0)
+        ttl_days = 1 if (hs >= 400 and hs not in (404, 410)) else RECHECK_DAYS  # refusals (Indeed 403s) retried daily
+        if hit and now - float(hit.get("at") or 0) < ttl_days * 86400 and isinstance(hit.get("res"), dict):
+            unique_urls[u] = hit["res"]
+        else:
+            to_probe[u] = item
+    summary["probed_now"] = len(to_probe)
+    summary["from_cache"] = len(unique_urls)
+    if to_probe:
+        with httpx.Client(
+            follow_redirects=True,
+            timeout=10.0,
+            headers={
+                "User-Agent": (
+                    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
                 )
+            },
+        ) as client:
+            def _probe(pair):
+                u, item = pair
+                try:
+                    return u, inspect_and_unwrap_url(u, company=item.get("company") or "", title=item.get("title") or "", client=client)
+                except Exception as e:
+                    return u, {"category": "error", "reason": f"probe_error:{type(e).__name__}"}
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                for u, res in pool.map(_probe, list(to_probe.items())):
+                    unique_urls[u] = res
+                    if not str(res.get("reason") or "").startswith(("http_error", "probe_error")):
+                        cache[u] = {"at": now, "res": res}  # network errors are retried next scan
+    _save_recon_cache(cache, keep_urls=set(unique_urls))
 
     with sqlite3.connect(db_path) as conn:
         for item in candidates:

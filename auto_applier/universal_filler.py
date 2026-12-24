@@ -541,6 +541,7 @@ class UniversalGuestFiller:
                         is_hidden: !vis,
                         required: Boolean(el.required || el.getAttribute('aria-required') === 'true' || rawLabel.includes('*')),
                         currentValue: (el.value || '').trim(),
+                        currentText: el.tagName === 'SELECT' ? ((el.selectedOptions && el.selectedOptions[0] && el.selectedOptions[0].text) || '').trim() : '',
                         options: opts
                     };
                 });
@@ -565,8 +566,9 @@ class UniversalGuestFiller:
             cur_val = meta.get("currentValue") or ""
             tag = meta.get("tag")
             # Skip already populated text inputs unless it's a select still sitting on a placeholder
-            if tag != "select" and cur_val:
-                continue
+            saved_choice = tag == "select" and cur_val and not re.search(r"^(?:|-+|select\b.*|choose\b.*|please select.*|--.*)$", (meta.get("currentText") or "").strip().lower())
+            if (cur_val and tag != "select") or (getattr(self, "keep_saved_answers", False) and saved_choice):
+                continue  # (Amazon keeps its saved profile: a chosen select value is not re-answered either)
 
             label = resolve_disambiguated_label(meta)
             if not label:
@@ -825,8 +827,8 @@ class UniversalGuestFiller:
             self_id = _self_id_label(opt_texts)
             glabel = self_id or glabel
             checked_idx = grp.get("checked", -1)
-            if checked_idx is not None and checked_idx >= 0 and not self_id:
-                continue   # already answered; only self-ID answers are re-checked against the profile
+            if checked_idx is not None and checked_idx >= 0 and (not self_id or getattr(self, "keep_saved_answers", False)):
+                continue   # already answered; only self-ID answers are re-checked (never on Amazon: its saved profile wins)
 
             ans = self.qe.answer_question(
                 label=glabel,

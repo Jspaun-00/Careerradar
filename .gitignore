@@ -50,3 +50,11 @@ discovered_targets.json.bak
 auto_applier/base_resumes/
 discovery_state.json
 discovery_state.json.tmp
+
+# Runtime state
+company_mutes.json
+company_mutes.json.bak
+_old/
+
+# owner facts for screening answers (personal, like applicant_profile.json)
+auto_applier/fact_sheet.json

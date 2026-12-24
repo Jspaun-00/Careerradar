@@ -42,6 +42,9 @@ PROFILE_DIR_SLOT2 = os.path.join(BASE_DIR, "chrome_profile_slot2")
 def detect_ats_type(url: str, ats_label: str = "") -> str:
     u = (url or "").lower()
     a = (ats_label or "").lower()
+    import amazon_filler
+    if amazon_filler.is_amazon_url(url):
+        return "amazon"  # supervised only (amazon_filler)
     if "greenhouse.io" in u or "gh_jid=" in u or "grnh.se" in u or "greenhouse" in a:
         return "greenhouse"
     if "lever.co" in u or "lever" in a:
@@ -257,6 +260,7 @@ _HUMAN_REASONS = {
     "staged_captcha_gate": "CAPTCHA challenge",
     "validation_blocked": "required field(s) not filled",
     "needs_email_code": "email verification code",
+    "needs_sign_in": "sign in to the portal",
 }
 
 
@@ -356,13 +360,19 @@ class AutoApplierEngine:
     Supports Greenhouse, Lever, and Ashby.
     """
 
-    def __init__(self, headless: bool = False, dry_run: bool = True):
+    def __init__(self, headless: bool = False, dry_run: bool = True, supervised: bool = False):
         self.headless = headless
         self.dry_run = dry_run
+        # supervised=False (auto-apply): never wait on a person. A job that gets stuck is left in Staged
+        # (with its screenshot) and the run moves on. supervised=True (the Staged page's "run with me
+        # watching"): the old behaviour, waiting up to 10 minutes for you to finish a stuck form.
+        self.supervised = supervised
         self.qe = QuestionEngine()
         self.healer = SelfHealer()
         self.workday = WorkdayFiller(self.qe, self.healer)
+        self.workday.supervised = supervised
         self.universal = UniversalGuestFiller(self.qe, self.healer)
+        self.universal.supervised = supervised
         os.makedirs(SCREENSHOTS_DIR, exist_ok=True)
         os.makedirs(LOGS_DIR, exist_ok=True)
 
@@ -382,7 +392,13 @@ class AutoApplierEngine:
         )
         # Drafts only (fill, never submit): with no company-tailored resume yet, attach the general base resume.
         # The user chose this on 5 Dec 2026; a real submission still requires the tailored one.
-        if not resume_path and self.dry_run:
+        # Amazon: only the role's own tailored resume (owner 2026-12-22), never the base resume or a loose
+        # company+title-word match (200 Amazon roles: that could attach another Amazon role's resume).
+        if ats == "amazon" and resume_source != "explicit":
+            import amazon_filler
+            resume_path = amazon_filler.role_resume(url)
+            resume_source = "amazon_role_folder" if resume_path else "missing_tailored_resume (this Amazon role)"
+        if not resume_path and self.dry_run and ats != "amazon":
             base_resume = os.path.join(BASE_DIR, "base_resumes", "Jeremy Spaunhurst Resume.pdf")
             if os.path.exists(base_resume):
                 resume_path, resume_source = base_resume, "base_resume (draft only)"
@@ -408,7 +424,8 @@ class AutoApplierEngine:
 
         if not resume_path or not os.path.exists(resume_path):
             report["status"] = "error"
-            report["errors"].append("No compiled resume PDF found.")
+            report["errors"].append("No tailored resume for this Amazon role: build it on the Jobs page first." if ats == "amazon"
+                                    else "No compiled resume PDF found.")
             return report
 
         # Guard: Never re-submit a job that has already been submitted (Req-ID-aware single source of truth)
@@ -485,6 +502,10 @@ class AutoApplierEngine:
                 elif ats == "eightfold":
                     import eightfold_filler
                     eightfold_filler.fill_eightfold(page, url, company, job_title, resume_path, report, self.qe)
+                elif ats == "amazon":
+                    import amazon_filler
+                    amazon_filler.fill_amazon(page, url, company, job_title, resume_path, report, self.universal,
+                                              supervised=bool(getattr(self, "supervised", False)), notify=_notify_needs_human)
                 elif ats == "oracle":
                     import oracle_filler
                     oracle_filler.fill_oracle(page, url, company, job_title, resume_path, report, self.qe, self.universal)
@@ -499,8 +520,10 @@ class AutoApplierEngine:
                 # Layer 3 Vision Self-Healer is strictly error-driven (invoked ONLY after a real validation error in _attempt_live_submit / Workday retry, never pre-submit on optional fields!)
 
                 # Live submit attempt if applicable
+                if report["status"] in ("staged_ready", "pending") and ats in ("greenhouse", "lever", "ashby") and not self.dry_run:
+                    self._review_answers_before_submit(page, ats, company, job_title, report)
                 if report["status"] in ("staged_ready", "submitted", "pending", "skipped_cover_letter_required"):
-                    if not self.dry_run and ats != "workday" and report["status"] != "skipped_cover_letter_required":
+                    if not self.dry_run and ats not in ("workday", "amazon") and report["status"] != "skipped_cover_letter_required":  # Amazon: you press Submit
                         if ats == "eightfold":
                             import eightfold_filler
                             # only the form's own "Submit application" button, never another submit-type control
@@ -598,8 +621,8 @@ class AutoApplierEngine:
         if report.get("status") == "submitted":
             try:
                 import threading
-                from email_code_fetcher import organize_ats_inbox
-                threading.Thread(target=organize_ats_inbox, daemon=True).start()
+                from email_code_fetcher import organize_ats_inbox_soon
+                threading.Thread(target=organize_ats_inbox_soon, daemon=True).start()
             except Exception:
                 pass
         return report
@@ -1674,6 +1697,250 @@ class AutoApplierEngine:
 
         report["status"] = "staged_ready"
 
+    # ---- SmartRecruiters: "Experience" / "Education" sections that need at least one entry ----------------------
+    _SR_DEEP_JS = r"""
+        const deepAll = (root) => { const out = []; const walk = (r) => { for (const n of r.querySelectorAll('*')) { out.push(n); if (n.shadowRoot) walk(n.shadowRoot); } }; if (root.shadowRoot) walk(root.shadowRoot); walk(root); return out; };
+        const deepText = (node) => { let t = ''; const walk = (n) => { if (n.nodeType === 3) { t += n.textContent + ' '; return; } if (n.tagName === 'SCRIPT' || n.tagName === 'STYLE' || n.tagName === 'TEMPLATE') return; if (n.shadowRoot) walk(n.shadowRoot); for (const c of n.childNodes || []) walk(c); }; walk(node); return t.replace(/\s+/g, ' ').trim(); };
+        const up = (n) => n.parentElement || (n.getRootNode && n.getRootNode().host) || null;
+        const vis = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+        const btnText = (b) => (deepText(b) || b.getAttribute('aria-label') || b.getAttribute('label') || '').trim();
+        const isBtn = (b) => b.tagName === 'BUTTON' || b.getAttribute('role') === 'button' || /^(OC|SPL)-BUTTON$/.test(b.tagName) || b.tagName === 'A';
+    """
+
+    def _sr_find_section(self, page, section: str) -> Dict[str, Any]:
+        """Finds the Experience/Education section, tags its Add button, and says whether it already holds an entry."""
+        return page.evaluate("(args) => {" + self._SR_DEEP_JS + r"""
+            const [section, known] = args;
+            const headRe = new RegExp('^' + section + 's?\\s*\\*?\\s*$', 'i');
+            const heads = deepAll(document).filter(el => {
+                if (!vis(el) || ['SCRIPT', 'STYLE', 'OPTION', 'BUTTON'].includes(el.tagName)) return false;
+                const own = Array.from(el.childNodes).filter(c => c.nodeType === 3).map(c => c.textContent).join(' ').replace(/\s+/g, ' ').trim();
+                const lbl = (el.getAttribute('label') || el.getAttribute('title') || '').trim();
+                return headRe.test(own) || headRe.test(lbl);
+            });
+            for (const h of heads) {
+                let box = h;
+                for (let d = 0; d < 8 && box; d++) {
+                    const adds = deepAll(box).filter(b => isBtn(b) && vis(b) && /^\+?\s*add\b/i.test(btnText(b)) && btnText(b).length < 40);
+                    if (adds.length) {
+                        const txt = deepText(box).toLowerCase();
+                        const add = adds[0];
+                        add.setAttribute('data-cr-add', section);
+                        const hasEntry = known.some(k => k && txt.includes(k)) || deepAll(box).some(b => isBtn(b) && /^(edit|delete|remove)\b/i.test(btnText(b)));
+                        const required = /\*/.test(deepText(h) + (h.getAttribute('label') || '')) || (h.nextSibling && /^\s*\*/.test(h.nextSibling.textContent || '')) || /required/i.test(h.className || '');
+                        return { found: true, hasEntry, required: !!required, text: txt.slice(0, 300) };
+                    }
+                    box = up(box);
+                }
+            }
+            return { found: false };
+        }""", [section, [k.lower() for k in self._sr_known_entry_words(section)]])
+
+    def _sr_known_entry_words(self, section: str) -> List[str]:
+        prof = self.qe.profile or {}
+        if section == "education":
+            words = [str(e.get("school") or "") for e in (prof.get("education") or [])]
+        else:
+            words = [str(j.get("company") or "") for j in (prof.get("chronological_history") or [])]
+            words.append(str((prof.get("current_employment") or {}).get("company") or ""))
+        return [w for w in words if len(w) >= 4]
+
+    @staticmethod
+    def _sr_school_location() -> str:
+        try:
+            try:
+                import persona
+            except ImportError:
+                from auto_applier import persona
+            return str(persona.text("school_location") or "")
+        except Exception:
+            return ""
+
+    def _sr_entry_values(self, section: str) -> Dict[str, Any]:
+        prof = self.qe.profile or {}
+        if section == "education":
+            e = (prof.get("education") or [{}])[0]
+            return {"school": e.get("school") or "", "degree": e.get("degree") or "", "major": e.get("discipline") or "",
+                    "location": self._sr_school_location(),
+                    "start": ("08", "2020"), "end": ("05", "2022"), "current": False}
+        j = (prof.get("chronological_history") or [{}])[0]
+        cur = prof.get("current_employment") or {}
+        return {"title": j.get("title") or cur.get("title") or "", "company": j.get("company") or cur.get("company") or "",
+                "location": j.get("location") or "", "description": (j.get("default_description") or "")[:1800],
+                "start": (str(j.get("start_month") or "04").zfill(2), str(j.get("start_year") or "2025")),
+                "end": None if j.get("is_current", True) else (str(j.get("end_month") or "01").zfill(2), str(j.get("end_year") or "")),
+                "current": bool(j.get("is_current", True))}
+
+    def _sr_ensure_section_entries(self, page, report: Dict[str, Any], force: bool = False) -> int:
+        """SmartRecruiters forms can refuse to continue until Experience / Education each have an entry
+        ("Please provide at least one education entry"). Open "+ Add", fill the entry from the profile, save it.
+        Returns how many entries were added. Never raises, never waits on a person."""
+        added = 0
+        for section in ("education", "experience"):
+            try:
+                info = self._sr_find_section(page, section)
+                if not info or not info.get("found") or info.get("hasEntry"):
+                    continue
+                err_txt = page.evaluate("() => {" + self._SR_DEEP_JS + "return deepText(document.body).toLowerCase(); }")
+                needed = info.get("required") or force or (f"{section} entry" in err_txt) or (section == "education" and "education" in err_txt and "at least one" in err_txt)
+                if not needed:
+                    continue
+                if self._sr_add_one_entry(page, section, report):
+                    added += 1
+            except Exception as exc:
+                report.setdefault("warnings", []).append(f"SmartRecruiters: could not add {section} entry ({type(exc).__name__}: {str(exc)[:120]}).")
+        return added
+
+    def _sr_add_one_entry(self, page, section: str, report: Dict[str, Any]) -> bool:
+        vals = self._sr_entry_values(section)
+        # Mark everything already on the page, so the entry form's fields are the unmarked ones after "+ Add".
+        page.evaluate("() => {" + self._SR_DEEP_JS + "deepAll(document).forEach(e => e.setAttribute('data-cr-pre', '1')); }")
+        add = page.locator(f"[data-cr-add='{section}']").first
+        add.scroll_into_view_if_needed(timeout=3000)
+        try:
+            add.click(timeout=4000)
+        except Exception:
+            page.evaluate("(s) => {" + self._SR_DEEP_JS + "const b = deepAll(document).find(e => e.getAttribute('data-cr-add') === s); if (b) ((b.shadowRoot && b.shadowRoot.querySelector('button')) || b).click(); }", section)
+        page.wait_for_timeout(1800)
+        fields = page.evaluate("() => {" + self._SR_DEEP_JS + r"""
+            const out = [];
+            deepAll(document).forEach(el => {
+                if (el.hasAttribute('data-cr-pre')) return;
+                const tag = el.tagName;
+                if (!['INPUT', 'TEXTAREA', 'SELECT'].includes(tag) || !vis(el) && el.type !== 'checkbox') return;
+                if (['hidden', 'file', 'submit', 'button', 'radio'].includes(el.type)) return;
+                let lbl = el.getAttribute('aria-label') || '';
+                if (!lbl && el.id) { const l = el.getRootNode().querySelector(`label[for="${CSS.escape(el.id)}"]`); if (l) lbl = deepText(l); }
+                let n = el;
+                for (let d = 0; d < 6 && !lbl && n; d++) {
+                    n = up(n);
+                    if (!n) break;
+                    lbl = n.getAttribute && (n.getAttribute('label') || n.getAttribute('aria-label')) || '';
+                    if (!lbl && n.querySelector) { const l = n.querySelector('label, legend'); if (l) lbl = deepText(l); }
+                }
+                const i = out.length;
+                el.setAttribute('data-cr-new', String(i));
+                out.push({ i, tag, type: el.type || '', label: (lbl || '').replace(/\s+/g, ' ').trim().slice(0, 80),
+                           ph: el.getAttribute('placeholder') || '', name: (el.name || el.id || '').slice(0, 60),
+                           combo: el.getAttribute('role') === 'combobox' || !!el.getAttribute('aria-autocomplete'),
+                           opts: tag === 'SELECT' ? Array.from(el.options).map(o => o.text.trim()) : [] });
+            });
+            return out;
+        }""")
+        if not fields:
+            report.setdefault("warnings", []).append(f"SmartRecruiters: '+ Add' under {section.title()} opened no fields.")
+            return False
+        months = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+        date_seen = 0
+        filled = []
+        for f in fields:
+            key = f"{f['label']} {f['ph']} {f['name']}".lower()
+            loc = page.locator(f"[data-cr-new='{f['i']}']").first
+            val = None
+            if f["type"] == "checkbox":
+                if vals.get("current") and re.search(r"current|present|still", key):
+                    try:
+                        loc.check(timeout=2000)
+                        filled.append(("I currently work here", "checked"))
+                    except Exception:
+                        pass
+                continue
+            is_date = bool(re.search(r"\bfrom\b|\bto\b|start|\bend|date|month|year|\bmm\b|yyyy", key)) and not re.search(r"descr|summary|comment|attend", key)
+            if is_date:
+                which = "end" if re.search(r"\bto\b|end", key) else ("start" if re.search(r"from|start", key) else ("start" if date_seen == 0 else "end"))
+                pair = vals.get(which)
+                date_seen += 1
+                if not pair:
+                    continue
+                mm, yy = pair
+                if f["tag"] == "SELECT":
+                    want = yy if re.search(r"year", key) or any(o.strip() == yy for o in f["opts"]) else months[int(mm) - 1]
+                    opt = next((o for o in f["opts"] if o.strip().lower() == want.lower() or o.strip().lower().startswith(want.lower()[:3])), None)
+                    if opt:
+                        loc.select_option(label=opt)
+                        filled.append((f["label"] or which, opt))
+                    continue
+                ph = f["ph"].lower()
+                if "year" in key and "month" not in key and "/" not in ph:
+                    val = yy
+                elif "month" in key and "year" not in key:
+                    val = mm
+                elif "yyyy-mm" in ph:
+                    val = f"{yy}-{mm}"
+                elif f["type"] == "month":
+                    val = f"{yy}-{mm}"
+                else:
+                    val = f"{mm}/{yy}"
+            elif section == "education":
+                if re.search(r"school|institution|university|college", key):
+                    val = vals["school"]
+                elif re.search(r"degree|qualification", key):
+                    val = vals["degree"]
+                elif re.search(r"major|field|study|discipline|subject", key):
+                    val = vals["major"]
+                elif re.search(r"location|city", key):
+                    val = vals.get("location") or ""
+            else:
+                if re.search(r"title|position|role", key):
+                    val = vals["title"]
+                elif re.search(r"company|employer|organi", key):
+                    val = vals["company"]
+                elif re.search(r"location|city|office", key):
+                    val = vals["location"]
+                elif re.search(r"descr|summary|responsib", key):
+                    val = vals["description"]
+            if not val:
+                continue
+            if f["tag"] == "SELECT":
+                opt = next((o for o in f["opts"] if o.strip().lower() == str(val).lower()), None) or next((o for o in f["opts"] if str(val).lower()[:6] in o.lower()), None)
+                if opt:
+                    loc.select_option(label=opt)
+                    filled.append((f["label"], opt))
+                continue
+            self._human_type(page, loc, str(val))
+            if f["combo"] or re.search(r"school|institution|company|location|city", key):
+                page.wait_for_timeout(1300)
+                picked = page.evaluate("(v) => {" + self._SR_DEEP_JS + r"""
+                    const want = v.toLowerCase();
+                    const opts = deepAll(document).filter(o => (o.getAttribute('role') === 'option' || /autocomplete-option|dropdown-item/.test(o.className || '')) && vis(o));
+                    const hit = opts.find(o => deepText(o).toLowerCase() === want) || opts.find(o => deepText(o).toLowerCase().startsWith(want)) || opts.find(o => deepText(o).toLowerCase().includes(want));
+                    if (hit) { hit.setAttribute('data-cr-opt', '1'); return deepText(hit); }
+                    return null;
+                }""", str(val))
+                if picked:
+                    try:
+                        page.locator("[data-cr-opt='1']").first.click(timeout=2500)
+                    except Exception:
+                        pass
+                    page.evaluate("() => {" + self._SR_DEEP_JS + "deepAll(document).forEach(e => e.removeAttribute('data-cr-opt')); }")
+                else:
+                    try:
+                        loc.press("Escape")
+                    except Exception:
+                        pass
+            filled.append((f["label"] or f["ph"], str(val)[:60]))
+        # Save the entry: the new (unmarked) Save/Done button.
+        saved = page.evaluate("() => {" + self._SR_DEEP_JS + r"""
+            const b = deepAll(document).find(e => !e.hasAttribute('data-cr-pre') && isBtn(e) && vis(e) && /^(save|done|add|confirm|apply|ok)$/i.test(btnText(e)));
+            if (!b) return false;
+            b.setAttribute('data-cr-save', '1');
+            return true;
+        }""")
+        if saved:
+            try:
+                page.locator("[data-cr-save='1']").first.click(timeout=4000)
+            except Exception:
+                page.evaluate("() => {" + self._SR_DEEP_JS + "const b = deepAll(document).find(e => e.getAttribute('data-cr-save') === '1'); if (b) ((b.shadowRoot && b.shadowRoot.querySelector('button')) || b).click(); }")
+            page.wait_for_timeout(1500)
+        page.evaluate("() => {" + self._SR_DEEP_JS + "deepAll(document).forEach(e => { e.removeAttribute('data-cr-pre'); e.removeAttribute('data-cr-new'); e.removeAttribute('data-cr-save'); }); }")
+        after = self._sr_find_section(page, section)
+        ok = bool(after.get("hasEntry")) or (after.get("found") and not saved and bool(filled))
+        for lbl, v in filled:
+            report["fields_filled"].append({"field": f"sr_{section}", "label": f"[{section.title()}] {lbl}", "value": v, "type": "input"})
+        report.setdefault("warnings", []).append(
+            f"SmartRecruiters: added {section} entry ({len(filled)} fields{', saved' if saved else ', no Save button found'}; {'confirmed' if after.get('hasEntry') else 'not confirmed on page'}).")
+        return ok
+
     def _fill_smartrecruiters(
         self,
         page: Page,
@@ -1713,6 +1980,18 @@ class AutoApplierEngine:
         ident = self.qe.profile["identity"]
         contact = self.qe.profile["contact"]
         links = self.qe.profile["links"]
+
+        # 1a. "Easy Apply" autofill box at the top: SmartRecruiters reads the resume dropped there and fills in
+        #     Experience and Education (forms like Turner & Townsend's refuse to continue without an Education entry,
+        #     and this filler has no Add-experience / Add-education steps of its own).
+        try:
+            file_inputs = page.locator("input[type='file']:not([accept^='image'])")  # never the profile-photo input
+            if file_inputs.count() >= 2:
+                self._human_upload_file(page, file_inputs.first, resume_path)
+                page.wait_for_timeout(8000)  # parsing takes a few seconds; the sections fill in when it's done
+                report.setdefault("warnings", []).append("SmartRecruiters: resume sent to Easy Apply autofill (fills Experience/Education).")
+        except Exception:
+            pass
 
         # 1. Upload Resume PDF to dropzone (spl-dropzone-file-input-1)
         res_inp = page.locator("input#spl-dropzone-file-input-1, input[type='file']").last
@@ -1790,6 +2069,9 @@ class AutoApplierEngine:
                 loc_auto.press("ArrowDown")
                 loc_auto.press("Enter")
             report["fields_filled"].append({"field": "location", "label": "City", "value": "Austin, TX", "type": "combobox"})
+
+        # 3b. Required Experience / Education entries (Easy Apply autofill may already have filled them).
+        self._sr_ensure_section_entries(page, report)
 
         # 4. If we are currently on Step 1 (Personal Info page with a 'Next' button), remove Joveo chatbot overlay and advance to Step 2 ('Preliminary questions') FIRST!
         try:
@@ -2496,6 +2778,134 @@ class AutoApplierEngine:
 
         report["status"] = "staged_ready"
 
+    _REVIEW_SKIP_LABELS = re.compile(
+        r"^(?:legal |full |first |last |preferred (?:first )?)?name|^e-?mail|^phone|^resume|^cv\b|linkedin|github|website|portfolio|"
+        r"^location|^country|^address|^city|^state\b|^zip|^postal|^current (?:company|location)", re.I)
+
+    def _review_answers_before_submit(self, page: Page, ats: str, company: str, job_title: str, report: Dict[str, Any]) -> None:
+        """Last check before Submit: keyword rules + the local 7B model read this form's questions and answers and
+        correct what they agree is wrong (see answer_review.py). Never waits for a person; never raises."""
+        try:
+            self._review_answers_before_submit_inner(page, ats, company, job_title, report)
+        except Exception as e:
+            report.setdefault("warnings", []).append(f"Answer review failed: {str(e)[:120]}")
+
+    def _review_answers_before_submit_inner(self, page: Page, ats: str, company: str, job_title: str, report: Dict[str, Any]) -> None:
+        try:
+            import importlib
+            import answer_audit
+            import answer_review
+            importlib.reload(answer_audit)
+            importlib.reload(answer_review)
+        except Exception as e:
+            report.setdefault("warnings", []).append(f"Answer review unavailable: {e}")
+            return
+        from workday_filler import WorkdayFiller
+        items: List[Dict[str, Any]] = []
+        for f in report.get("fields_filled") or []:
+            ftype, field = str(f.get("type") or ""), str(f.get("field") or "")
+            label, value = str(f.get("label") or "").strip(), str(f.get("value") or "").strip()
+            if not label or not value or ftype in ("file", "checkbox", "location", "auth") or self._REVIEW_SKIP_LABELS.search(label):
+                continue
+            it: Dict[str, Any] = {"label": label, "value": value, "report_label": f.get("label"), "type": ftype, "field": field,
+                                  "ftype": "select" if ftype in ("combobox", "select", "radio", "button_pair") else ("textarea" if ftype == "textarea" or len(value) > 120 else "text")}
+            if ats == "greenhouse" and ftype == "combobox" and field:
+                sel = f"[id=\"{field}\"]"
+                it["selector"] = sel
+                it["load_options"] = (lambda sel=sel: self._read_react_select_options(page, sel))
+            elif ats == "greenhouse" and ftype in ("input", "textarea", "text", "select") and field:
+                it["selector"] = f"[id=\"{field}\"], [name=\"{field}\"]"
+            elif ats == "lever" and ftype == "radio" and field:
+                it["options"] = page.evaluate("""(n) => Array.from(document.querySelectorAll(`input[type="radio"][name="${CSS.escape(n)}"]`))
+                    .map(r => ((r.closest('label') && r.closest('label').innerText) || r.value || '').trim()).filter(Boolean)""", field) or None
+            elif ats == "ashby" and ftype == "button_pair" and field.startswith("ashby_yesno_"):
+                it["options"] = ["Yes", "No"]
+            items.append(it)
+
+        src_by_label = {}
+        for e in getattr(self.qe, "answer_log", None) or []:
+            if isinstance(e, dict) and e.get("label"):
+                src_by_label[str(e["label"]).strip()[:75].lower()] = str(e.get("source") or "")
+        for it in items:
+            it["source"] = src_by_label.get(it["label"][:75].lower(), "")
+
+        def apply_fn(it: Dict[str, Any], new: str) -> bool:
+            ftype, field = it["type"], it["field"]
+            if ats == "greenhouse" and it.get("selector") and ftype == "combobox":
+                return self._pick_react_select_exact(page, it["selector"], new)
+            if ats == "greenhouse" and it.get("selector"):
+                loc = page.locator(it["selector"]).first
+                if loc.count() == 0:
+                    return False
+                if loc.evaluate("e => e.tagName") == "SELECT":
+                    loc.select_option(label=new)
+                else:
+                    WorkdayFiller._human_type(page, loc, new)
+                return True
+            if ats == "lever" and ftype == "radio" and field:
+                return bool(page.evaluate("""({n, t}) => {
+                    const tl = t.trim().toLowerCase();
+                    const r = Array.from(document.querySelectorAll(`input[type="radio"][name="${CSS.escape(n)}"]`))
+                        .find(r => ((r.closest('label') && r.closest('label').innerText) || r.value || '').trim().toLowerCase() === tl);
+                    if (!r) return false; r.click(); return r.checked; }""", {"n": field, "t": new}))
+            if ats == "ashby" and ftype == "button_pair" and field.startswith("ashby_yesno_"):
+                idx = field.rsplit("_", 1)[-1]
+                btn = page.locator(f"[data-agy-entry-idx='{idx}'] button", has_text=re.compile(f"^{re.escape(new)}$", re.I)).first
+                if btn.count() == 0:
+                    return False
+                WorkdayFiller._human_click(page, btn)
+                return True
+            return False  # other kinds: reviewed and logged, not changed
+
+        try:
+            summary = answer_review.review_and_fix(items, apply_fn, self.qe, report, company, job_title)
+            if summary.get("changed"):
+                page.wait_for_timeout(400)
+        except Exception as e:
+            report.setdefault("warnings", []).append(f"Answer review failed: {str(e)[:120]}")
+
+    @staticmethod
+    def _pick_react_select_exact(page: Page, selector: str, text: str) -> bool:
+        """Clicks exactly this option in a Greenhouse react-select (no fallback to another option); True when it shows."""
+        from workday_filler import WorkdayFiller
+        loc = page.locator(selector).first
+        if loc.count() == 0:
+            return False
+        WorkdayFiller._human_click(page, loc)
+        page.wait_for_timeout(350)
+        opt = page.locator(".select__menu .select__option, [role='listbox'] [role='option']").filter(
+            has_text=re.compile(r"^\s*" + re.escape(text.strip()) + r"\s*$")).first
+        if opt.count() == 0:
+            page.keyboard.press("Escape")
+            return False
+        WorkdayFiller._human_click(page, opt)
+        page.wait_for_timeout(300)
+        shown = page.evaluate("""(sel) => { const el = document.querySelector(sel); if (!el) return '';
+            const c = el.closest('.select__control') || el.closest('[class*="select__"]') || el.parentElement;
+            const v = c && (c.querySelector('.select__single-value') || c.querySelector('[class*="singleValue"]'));
+            return v ? v.innerText.trim() : ''; }""", selector) or ""
+        return shown.strip().lower() == text.strip().lower()
+
+    @staticmethod
+    def _read_react_select_options(page: Page, selector: str) -> List[str]:
+        """Opens a Greenhouse react-select just long enough to read its choices."""
+        try:
+            loc = page.locator(selector).first
+            if loc.count() == 0:
+                return []
+            loc.click(timeout=2000)
+            page.wait_for_timeout(350)
+            opts = page.evaluate("""() => Array.from(document.querySelectorAll('.select__menu .select__option, [role="listbox"] [role="option"]'))
+                .filter(o => o.offsetParent !== null).map(o => (o.innerText || '').trim()).filter(Boolean)""") or []
+            page.keyboard.press("Escape")
+            return opts[:60]
+        except Exception:
+            try:
+                page.keyboard.press("Escape")
+            except Exception:
+                pass
+            return []
+
     def _attempt_live_submit(self, page: Page, report: Dict[str, Any], submit_locator=None) -> None:
         """
         Submits the populated form in the browser window when dry_run=False.
@@ -2515,7 +2925,7 @@ class AutoApplierEngine:
         if active_challenge_popup:
             report["captcha_detected"] = True
             report["status"] = "staged_captcha_gate"
-            if not self.headless:
+            if not self.headless and getattr(self, "supervised", False):
                 self._wait_for_human_or_confirmation(page, report, max_wait_sec=120)
             return
 
@@ -2528,7 +2938,21 @@ class AutoApplierEngine:
             "button:has-text('Submit application'), "
             "input[type='submit'], "
             "button[type='submit']:not(:has-text('Upload')):not(:has-text('Yes')):not(:has-text('No'))"
-        ).first
+        )
+        # Use the first VISIBLE match: Lever puts a hidden #hcaptchaSubmitBtn ahead of the real button,
+        # and taking .first blindly made every Lever job silently fall into the 10-minute human wait.
+        _visible_btn = None
+        try:
+            for _i in range(min(submit_btn.count(), 12)):
+                _cand = submit_btn.nth(_i)
+                if _cand.is_visible():
+                    _visible_btn = _cand
+                    break
+        except Exception:
+            _visible_btn = None
+        if _visible_btn is None:
+            report.setdefault("warnings", []).append("No visible submit button found; left for you to submit.")
+        submit_btn = _visible_btn if _visible_btn is not None else submit_btn.first
         if submit_btn.count() > 0 and submit_btn.is_visible():
             if submit_btn.get_attribute("aria-disabled") == "true" or submit_btn.get_attribute("data-disabled") == "true" or not submit_btn.is_enabled():
                 report["status"] = "staged_ready"
@@ -2608,13 +3032,24 @@ class AutoApplierEngine:
                 report["status"] = "needs_email_code"
                 return
 
+            # Clicking Submit can pop an hCaptcha/reCAPTCHA puzzle (Lever): that needs you, not field healing.
+            try:
+                if page.evaluate("""() => Array.from(document.querySelectorAll('iframe[src*="bframe"], iframe[src*="hcaptcha.com/captcha"]')).some(f => {
+                        const r = f.getBoundingClientRect(); return r.width > 200 && r.height > 250 && f.offsetParent !== null; })"""):
+                    report["captcha_detected"] = True
+                    report["status"] = "staged_captcha_gate"
+                    return
+            except Exception:
+                pass
+
             # If still on the form after clicking Submit, run up to 2 active Vision + DOM Self-Healing passes
             # (handles both inline field errors AND top-of-page error banners) BEFORE returning to apply_to_job's screenshot & single human wait!
             report["status"] = "validation_blocked"
             for _heal_pass in range(2):
                 try:
                     from ollama_helper import heal_unfilled_or_error_fields_with_vision
-                    fixed = heal_unfilled_or_error_fields_with_vision(
+                    sr_added = self._sr_ensure_section_entries(page, report) if report.get("ats") == "smartrecruiters" else 0
+                    fixed = sr_added + heal_unfilled_or_error_fields_with_vision(
                         page,
                         report.get("company", ""),
                         report.get("job_title", ""),
@@ -2727,6 +3162,16 @@ class AutoApplierEngine:
             return False
 
     def _wait_for_human_or_confirmation(self, page: Page, report: Dict[str, Any], max_wait_sec: int = 600) -> None:
+        """Amazon (you press Submit): never injects codes or presses Submit, and counts as submitted only on Amazon's
+        own thank-you page (its applications dashboard also says "Application submitted")."""
+        self._wait_for_human_or_confirmation_impl(page, report, max_wait_sec)
+        if report.get("ats") == "amazon" and report.get("status") == "submitted":
+            import amazon_filler
+            if page.is_closed() or not amazon_filler.confirmed(page):
+                report["status"] = "staged_ready"
+                report.setdefault("warnings", []).append("Amazon submission not confirmed by a thank-you page; mark it applied yourself if you sent it.")
+
+    def _wait_for_human_or_confirmation_impl(self, page: Page, report: Dict[str, Any], max_wait_sec: int = 600) -> None:
         """
         Polls for up to max_wait_sec when Greenhouse asks for an 8-character email verification code.
         Supports THREE ways to complete the code (works both interactively and overnight):
@@ -2736,7 +3181,9 @@ class AutoApplierEngine:
         """
         code_file = os.path.join(LOGS_DIR, "pending_security_code.txt")
         abort_sig_file = os.path.join(LOGS_DIR, "abort_previous_wait.signal")
-        _notify_needs_human(report, max_wait_sec)
+        supervised = getattr(self, "supervised", False)
+        if supervised:
+            _notify_needs_human(report, max_wait_sec)
         # Clear any stale code file from prior run
         if os.path.exists(code_file):
             try:
@@ -2783,10 +3230,18 @@ class AutoApplierEngine:
         except Exception:
             pass
 
-        blocked = blocked_field_keys(page) if report.get("status") == "validation_blocked" else []
+        you_submit = report.get("ats") == "amazon"  # never press Submit or inject codes for you
+        import amazon_filler as _amz
+        blocked = blocked_field_keys(page) if report.get("status") == "validation_blocked" and not you_submit else []
         filled_polls, auto_resubmits, last_sig = 0, 0, None
         for elapsed in range(max_wait_sec):
             if page.is_closed():
+                break
+            # Auto-apply never waits on you: ~20 s covers the automatic self-heal retries below (at 3 s and 12 s);
+            # an emailed security code gets up to 2 minutes because it is fetched from Gmail automatically.
+            if not supervised and elapsed >= (120 if report.get("status") == "needs_email_code" else 20):
+                if report.get("status") not in ("submitted",):
+                    report.setdefault("warnings", []).append("Stuck: left in Staged for you (auto-apply does not wait).")
                 break
             # You filled the fields the form flagged but didn't press Submit: press it for you (max 3 times).
             if blocked and auto_resubmits < 3:
@@ -2823,7 +3278,7 @@ class AutoApplierEngine:
             # Flush any live human-edited fields captured while the form is mounted through record_learned_answer()
             if elapsed % 2 == 1:
                 self._flush_human_edits(page, report)
-            if self._check_is_submitted(page):
+            if (_amz.confirmed(page) if you_submit else self._check_is_submitted(page)):
                 report["status"] = "submitted"
                 try:
                     page.wait_for_timeout(2500)
@@ -2832,7 +3287,7 @@ class AutoApplierEngine:
                 break
 
             # Dynamically detect if the page transitioned to a Greenhouse / ATS security code challenge at any point
-            if report.get("status") != "needs_email_code" and elapsed % 3 == 0:
+            if not you_submit and report.get("status") != "needs_email_code" and elapsed % 3 == 0:
                 try:
                     b_low = (page.locator("body").inner_text() or "").lower()
                     # Employer-side application caps ("we limit the number of applications... reached this limit"): no human can fix these
@@ -2846,7 +3301,7 @@ class AutoApplierEngine:
                     pass
 
             # Self-Unsticking Retry: If status is validation_blocked, attempt one extra Vision + DOM self-heal pass and re-click Submit if any field was fixed or if human resolved the error
-            if report.get("status") == "validation_blocked" and elapsed in (3, 12):
+            if not you_submit and report.get("status") == "validation_blocked" and elapsed in (3, 12):
                 try:
                     from ollama_helper import heal_unfilled_or_error_fields_with_vision
                     fixed_now = heal_unfilled_or_error_fields_with_vision(
@@ -2876,7 +3331,7 @@ class AutoApplierEngine:
 
             # 1. Automatic Gmail cascade every 4 seconds (after 5s initial arrival delay):
             #    Primary: Official Gmail Plugin OAuth CLI -> Fallback 1: Apps Script -> Fallback 2: IMAP App Password
-            if report.get("status") == "needs_email_code" and elapsed >= 5 and elapsed % 4 == 1:
+            if not you_submit and report.get("status") == "needs_email_code" and elapsed >= 5 and elapsed % 4 == 1:
                 try:
                     auto_code = (
                         fetch_greenhouse_code_via_gmail_cli()
@@ -2895,7 +3350,7 @@ class AutoApplierEngine:
                     pass
 
             # 2. Check if a security code was supplied via pending_security_code.txt (UI or chat bridge)
-            if os.path.exists(code_file):
+            if not you_submit and os.path.exists(code_file):
                 try:
                     with open(code_file, "r", encoding="utf-8") as cf:
                         code_val = cf.read().strip()
@@ -3013,5 +3468,3 @@ class AutoApplierEngine:
             pass
 
 
-def CSS_escape_py(val: str) -> str:
-    return re.sub(r"([ !\"#$%&'()*+,\./:;<=>?@\[\\\]^`{|}~])", r"\\\1", val or "")

@@ -9,7 +9,8 @@ from jobspy import scrape_jobs
 from jobspy.indeed import Indeed
 from taxonomy import ATS_TARGETS
 import discovered_targets
-from evaluator import strict_location_match, enrich_job, SALARY_REGEX, _parse_dollar
+import company_mutes
+from evaluator import strict_location_match, enrich_job, SALARY_REGEX, _parse_dollar, parse_posted_date
 import logging
 import threading
 import time
@@ -737,6 +738,9 @@ def _unwrap_career_page_cached(url: str) -> str:
     return _UNWRAP_CACHE[url]
 
 
+_LINKEDIN_BLOCK = {"until": 0.0, "reason": ""}  # shared by every hub's sweep (they run in parallel threads)
+
+
 def _run_hub_jobspy_sweep(profile: dict, config: dict):
     lookback = int(config.get("lookback_hours", 24))
     hub_companies = ATS_TARGETS["targeted_company_sweeps"].get(profile["id"], [])
@@ -760,9 +764,15 @@ def _run_hub_jobspy_sweep(profile: dict, config: dict):
     seen_keys = set()
     active_sites = ["indeed", "linkedin"]
     started = time.time()
+    if time.time() < _LINKEDIN_BLOCK["until"]:
+        # Another hub's sweep already got a 429 in this scan: the 5 hub sweeps run at once, so without this
+        # shared breaker each one kept asking LinkedIn and every scan ended rate-limited (30 of 30, Dec 2026).
+        active_sites.remove("linkedin")
+        collected.errors.append(f"LinkedIn {_LINKEDIN_BLOCK['reason']}: this sweep ran on Indeed only")
 
     def linkedin_off(reason):
         # Circuit breaker: once LinkedIn says "slow down", more requests only extend the block. Finish on Indeed.
+        _LINKEDIN_BLOCK.update(until=time.time() + 3600, reason=reason)
         if "linkedin" in active_sites:
             active_sites.remove("linkedin")
             collected.errors.append(f"LinkedIn {reason}: rest of this sweep ran on Indeed only")
@@ -772,6 +782,8 @@ def _run_hub_jobspy_sweep(profile: dict, config: dict):
             time.sleep(SWEEP_PAUSE_S)
         if "linkedin" in active_sites and any("429" in m for m in _JOBSPY_ALARM.since(started, "LinkedIn")):
             linkedin_off("HTTP 429 (rate-limited)")
+        if "linkedin" in active_sites and time.time() < _LINKEDIN_BLOCK["until"]:
+            linkedin_off(_LINKEDIN_BLOCK["reason"] or "rate-limited in another hub's sweep")  # a parallel sweep hit 429
         q_started = time.time()
         try:
             # Query LinkedIn guest search directly for exact post times (e.g. "3 hours ago", "9 hours ago")
@@ -914,17 +926,42 @@ async def run_all_scrapers(config: dict, target_profile_id: str = "ALL"):
     limits = httpx.Limits(max_connections=250, max_keepalive_connections=50)
     health_state = source_health.load()
     paused = []
+    try:
+        mutes = company_mutes.Matcher()
+    except Exception as e:
+        print(f"[Scan] company_mutes.json unreadable, nothing muted this scan: {e}")
+        mutes = company_mutes.Matcher({})
+    disc_meta = {}
+    if mutes:
+        try:
+            disc_meta = discovered_targets.load().get("_meta", {})
+        except Exception:
+            disc_meta = {}
+    muted_boards = []
+
+    def board_muted(ats, target, *names):
+        if not mutes:
+            return False
+        key = discovered_targets._key(ats, target)
+        return mutes.board(key, [(disc_meta.get(key) or {}).get("company"), *names])
 
     # ~900 boards: started all at once they exhaust the connection pool and time out (PoolTimeout). Cap the
     # boards read at once overall, and per board family (all Ashby / Lever / Greenhouse boards share one server).
     gate_all = asyncio.Semaphore(SCAN_CONCURRENCY)
     gate_family: dict = {}
 
-    async def _gated(coro_fn, family):
+    scan_t0 = time.time()
+    timing: dict = {}  # name -> (seconds working, seconds since scan start when it finished)
+
+    async def _gated(coro_fn, family, name=""):
         fam = gate_family.setdefault(family, asyncio.Semaphore(FAMILY_CONCURRENCY.get(family, PER_FAMILY_CONCURRENCY)))
         async with fam:
             async with gate_all:
-                return await coro_fn()
+                t0 = time.time()
+                try:
+                    return await coro_fn()
+                finally:
+                    timing[name] = (round(time.time() - t0, 1), round(time.time() - scan_t0, 1))
 
     def queue(coro_fn, name):
         # Sources that failed the same lasting way 3 scans running (board gone, access blocked) rest for a week.
@@ -932,7 +969,7 @@ async def run_all_scrapers(config: dict, target_profile_id: str = "ALL"):
             paused.append(name)
             return
         family = name.split(":")[0] if ":" in name else name
-        tasks.append(_gated(coro_fn, family))
+        tasks.append(_gated(coro_fn, family, name))
         task_names.append(name)
 
     async with httpx.AsyncClient(follow_redirects=True, limits=limits, timeout=httpx.Timeout(20.0, pool=60.0)) as client:
@@ -942,19 +979,29 @@ async def run_all_scrapers(config: dict, target_profile_id: str = "ALL"):
                 queue(lambda ef=ef, p=p: scrape_eightfold_direct(client, ef, p, config), f"{ef['name']} ({p['id']})")
 
         if active_profiles:
-            for slug in targets.get("greenhouse", []):
+            def slug_boards(ats):
+                for slug in targets.get(ats, []):
+                    if board_muted(ats, slug, slug):
+                        muted_boards.append(f"{ats}:{slug}")
+                    else:
+                        yield slug
+
+            for slug in slug_boards("greenhouse"):
                 queue(lambda slug=slug: scrape_greenhouse(client, slug, active_profiles, config), f"GH:{slug}")
-            for slug in targets.get("lever", []):
+            for slug in slug_boards("lever"):
                 queue(lambda slug=slug: scrape_lever(client, slug, active_profiles, config), f"LV:{slug}")
-            for slug in targets.get("ashby", []):
+            for slug in slug_boards("ashby"):
                 queue(lambda slug=slug: scrape_ashby(client, slug, active_profiles, config), f"Ashby:{slug}")
-            for slug in targets.get("smartrecruiters", []):
+            for slug in slug_boards("smartrecruiters"):
                 queue(lambda slug=slug: scrape_smartrecruiters(client, slug, active_profiles, config), f"SR:{slug}")
             for wd in targets.get("workday", []):
+                if board_muted("workday", wd, wd.get("name"), wd.get("tenant")):
+                    muted_boards.append(f"workday:{wd.get('name')}")
+                    continue
                 queue(lambda wd=wd: scrape_workday(client, wd, active_profiles, config), f"WD:{wd['name']}")
-            for slug in targets.get("workable", []):
+            for slug in slug_boards("workable"):
                 queue(lambda slug=slug: scrape_workable(client, slug, active_profiles, config), f"WK:{slug}")
-            for slug in targets.get("recruitee", []):
+            for slug in slug_boards("recruitee"):
                 queue(lambda slug=slug: scrape_recruitee(client, slug, active_profiles, config), f"RC:{slug}")
 
             # Microsoft / Starbucks / Qualcomm: their job API refuses plain HTTP, so these read the careers pages in a browser
@@ -973,12 +1020,33 @@ async def run_all_scrapers(config: dict, target_profile_id: str = "ALL"):
     # Freshness: drop postings older than the lookback window. Jobs with an unknown date are kept.
     cutoff = datetime.now() - timedelta(hours=int(config.get("lookback_hours", 24)))
 
+    muted_jobs = 0
+    # Where the scan's time went: per family, the summed work and when its last board finished
+    fam_t: dict = {}
+    for n, (work, done) in timing.items():
+        f = n.split(":")[0] if ":" in n else n.split(" (")[0]
+        w, d, c = fam_t.get(f, (0.0, 0.0, 0))
+        fam_t[f] = (w + work, max(d, done), c + 1)
+    slowest = sorted(timing.items(), key=lambda kv: -kv[1][0])[:8]
+    print("[Scan] timing by family (work s / last done at s / sources): " +
+          "; ".join(f"{f} {w:.0f}/{d:.0f}/{c}" for f, (w, d, c) in sorted(fam_t.items(), key=lambda kv: -kv[1][1])))
+    print("[Scan] slowest sources: " + "; ".join(f"{n} {w}s" for n, (w, _d) in slowest))
+
     for name, res in zip(task_names, settled):
         if isinstance(res, Exception):
             health_log.append({"source": name, "status": "WARN", "count": 0, "error": str(res)[:120]})
             continue
         kept = stale = bad = 0
         for raw in res:
+            # Drop old postings before the (comparatively slow) enrichment: ~3,000 per scan were enriched only
+            # to be thrown away. Same test as below, on the raw date.
+            try:
+                pre_iso = parse_posted_date(raw.get("posted_raw") or raw.get("posted_at"))[0] if isinstance(raw, dict) else None
+            except Exception:
+                pre_iso = None
+            if pre_iso and _is_older_than(pre_iso, cutoff):
+                stale += 1
+                continue
             try:
                 job = enrich_job(raw, config)
             except Exception as e:  # one malformed posting must never abort the whole scan
@@ -986,6 +1054,9 @@ async def run_all_scrapers(config: dict, target_profile_id: str = "ALL"):
                 print(f"[Scan] {name}: skipped unparseable posting ({type(e).__name__}: {str(e)[:80]})")
                 continue
             if job["role_track"] not in enabled_tracks:
+                continue
+            if mutes and mutes.company(job.get("company")):
+                muted_jobs += 1
                 continue
             if _is_older_than(job.get("posted_at"), cutoff):
                 stale += 1
@@ -1007,6 +1078,9 @@ async def run_all_scrapers(config: dict, target_profile_id: str = "ALL"):
     for name in paused:
         health_log.append({"source": name, "status": "PAUSED", "count": 0,
                            "error": f"Skipped until {source_health.paused_until(name, health_state)}: failed {source_health.PAUSE_AFTER} scans in a row"})
+
+    if muted_boards or muted_jobs:
+        print(f"[Scan] Muted companies: skipped {len(muted_boards)} board(s), dropped {muted_jobs} job(s)")
 
     # Promote the direct boards behind kept jobs (mostly LinkedIn/Indeed finds) so the next scan reads them directly.
     try:
